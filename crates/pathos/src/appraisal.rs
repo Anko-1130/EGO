@@ -16,14 +16,15 @@ pub struct AppraisalEngine;
 impl AppraisalEngine {
     pub fn evaluate(&self, event: &AffectEvent) -> Result<AppraisalResult, EventValidationError> {
         event.validate()?;
-        let risk = event.threat_estimate * event.potential_impact * event.urgency;
+        // Urgency changes response timing, not whether a hazard exists.
+        let risk = event.threat_estimate * event.potential_impact;
         let severe_threat_penalty = (risk * (0.5 + 0.5 * event.reliability)).clamp(0.0, 1.0);
 
         let curiosity = event.novelty
             * event.information_gain
             * event.goal_relevance
             * event.reliability
-            * (1.0 - severe_threat_penalty * 0.85);
+            * (1.0 - severe_threat_penalty);
 
         let boredom = (1.0 - event.progress)
             * event.repetition
@@ -127,6 +128,20 @@ mod tests {
         let result = AppraisalEngine.evaluate(&input).unwrap();
         assert!(result.impulses.alarm > 0.9);
         assert!(result.impulses.curiosity < 0.2);
+    }
+
+    #[test]
+    fn severe_non_urgent_risk_still_raises_alarm() {
+        let mut input = event();
+        input.threat_estimate = 1.0;
+        input.potential_impact = 1.0;
+        input.urgency = 0.0;
+
+        let result = AppraisalEngine.evaluate(&input).unwrap();
+
+        assert!(result.impulses.alarm > 0.9);
+        assert!(result.impulses.anticipation < 0.2);
+        assert!(result.reasons.contains(&Some(ReasonCode::ThreatSignal)));
     }
 
     #[test]
