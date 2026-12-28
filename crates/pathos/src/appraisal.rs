@@ -7,7 +7,7 @@ pub struct AppraisalResult {
     pub impulses: EmotionChannels,
     pub dimension_targets: AffectDimensions,
     pub evidence_confidence: f32,
-    pub reasons: [Option<ReasonCode>; 7],
+    pub reasons: [Option<ReasonCode>; 8],
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -52,9 +52,12 @@ impl AppraisalEngine {
                 .then_some(ReasonCode::PredictionMismatch),
             (boredom >= 0.05).then_some(ReasonCode::Stagnation),
             (alarm >= 0.05).then_some(ReasonCode::ThreatSignal),
-            (event.uncertainty >= 0.5 && risk > 0.0).then_some(ReasonCode::UncertainEvidence),
+            (event.uncertainty >= 0.5 && anticipation >= 0.05)
+                .then_some(ReasonCode::UncertainEvidence),
             (frustration >= 0.05).then_some(ReasonCode::RepeatedObstruction),
             (satisfaction >= 0.05).then_some(ReasonCode::GoalProgress),
+            (event.urgency >= 0.5 && anticipation >= 0.05)
+                .then_some(ReasonCode::TimePressure),
         ];
 
         Ok(AppraisalResult {
