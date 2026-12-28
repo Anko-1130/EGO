@@ -97,7 +97,7 @@ impl DriveArbitrator {
     }
 
     pub fn arbitrate(&mut self, drives: &[Drive], now_ms: u64) -> ArbitrationResult {
-        let mut scores = Vec::with_capacity(7);
+        let mut scores: Vec<DriveScore> = Vec::with_capacity(7);
 
         // DriveKind is a closed seven-value enum. Keep only the strongest
         // unexpired instance of each kind, even if a caller supplies duplicates.
@@ -107,9 +107,7 @@ impl DriveArbitrator {
             }
 
             let score = drive_score(drive);
-            if let Some(existing) = scores.iter_mut().find(|item: &&mut DriveScore| {
-                item.kind == drive.kind
-            }) {
+            if let Some(existing) = scores.iter_mut().find(|item| item.kind == drive.kind) {
                 if score > existing.score {
                     existing.score = score;
                     existing.expires_at_ms = drive.expires_at_ms;
@@ -171,13 +169,8 @@ impl DriveArbitrator {
 
             let chosen = self.choose_primary(best, current_score, now_ms);
 
-            if chosen == Some(DriveKind::Protect) {
-                // A formerly active protection drive has fallen below its
-                // emergency threshold; it is not retained by hysteresis.
-                self.set_primary(best_action(&scores, self.config.minimum_primary_score), now_ms);
-            } else {
-                self.set_primary(chosen, now_ms);
-            }
+            // Protect is handled above and never enters ordinary hysteresis.
+            self.set_primary(chosen, now_ms);
 
             if let Some(kind) = self.current_primary {
                 if let Some(score) = score_for(&scores, kind) {
@@ -199,9 +192,6 @@ impl DriveArbitrator {
                     },
                     score: verify.unwrap_or(0.0),
                 });
-                if selected.len() == 1 && selected[0].kind == DriveKind::Verify {
-                    self.set_primary(Some(DriveKind::Verify), now_ms);
-                }
             }
         }
 
@@ -271,9 +261,10 @@ impl DriveArbitrator {
 }
 
 fn drive_score(drive: &Drive) -> f32 {
-    let intensity = finite_unit(drive.intensity);
+    // DriveGenerator already scales priority by intensity; multiplying by
+    // intensity again would unintentionally square the intensity signal.
     let confidence_factor = 0.75 + 0.25 * finite_unit(drive.confidence);
-    finite_unit(drive.priority) * confidence_factor * intensity.max(0.0).min(1.0)
+    finite_unit(drive.priority) * confidence_factor
 }
 
 fn score_for(scores: &[DriveScore], kind: DriveKind) -> Option<f32> {
