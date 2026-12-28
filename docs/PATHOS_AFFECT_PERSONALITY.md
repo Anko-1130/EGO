@@ -81,6 +81,7 @@ An AffectEvent describes observed evidence. AppraisalContext adds forecast and l
 - forecast_confidence in [0, 1]
 - temporal_proximity in [0, 1]
 - learnability in [0, 1]
+- information_gap in [0, 1]
 - learning_progress in [0, 1]
 - task_value in [0, 1]
 
