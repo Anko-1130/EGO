@@ -153,7 +153,7 @@ impl AppraisalEngine {
             * boredom_signal
             * event.goal_relevance
             * event.reliability
-            * personality.persistence_sensitivity())
+            * personality.boredom_sensitivity())
             .clamp(0.0, 1.0);
 
         // Urgency changes response timing, not whether a hazard exists.
@@ -211,6 +211,7 @@ impl AppraisalEngine {
             * event.goal_relevance
             * event.reliability
             * (0.65 + 0.35 * event.controllability)
+            * (0.8 + 0.2 * frustration_parts.blocked_progress)
             * personality.frustration_sensitivity())
             .clamp(0.0, 1.0);
 
@@ -226,7 +227,7 @@ impl AppraisalEngine {
             * event.outcome_confidence
             * event.reliability
             * (0.65 + 0.35 * satisfaction_parts.prediction_success)
-            * personality.persistence_sensitivity()
+            * personality.satisfaction_sensitivity()
             * (0.65 + 0.20 * satisfaction_parts.prediction_success
                 + 0.15 * satisfaction_parts.learning_progress)
             * personality.reactivity_sensitivity())
