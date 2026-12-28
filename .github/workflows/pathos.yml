@@ -14,12 +14,18 @@ jobs:
     name: Format, test, and lint PATHOS
     runs-on: ubuntu-latest
     steps:
-      # Check out the branch ref rather than a transient event SHA. The
-      # GitHub API-based file commits can advance the branch while older runs
-      # are queued; resolving the branch keeps queued CI runs fetchable.
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref_name }}
+      # This repository uses Git's SHA-256 object format. Initialize that
+      # format explicitly; actions/checkout currently initializes SHA-1.
+      - name: Checkout SHA-256 repository
+        env:
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git init --object-format=sha256
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --depth=1 origin "${GITHUB_REF}"
+          git checkout --detach FETCH_HEAD
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
