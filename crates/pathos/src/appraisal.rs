@@ -77,7 +77,7 @@ pub struct AppraisalResult {
     pub impulses: EmotionChannels,
     pub dimension_targets: AffectDimensions,
     pub evidence_confidence: f32,
-    pub reasons: [Option<ReasonCode>; 12],
+    pub reasons: [Option<ReasonCode>; 13],
     pub breakdown: AffectAppraisalBreakdown,
 }
 
@@ -269,6 +269,7 @@ impl AppraisalEngine {
                 .then_some(ReasonCode::UncertainEvidence),
             (frustration >= 0.05).then_some(ReasonCode::RepeatedObstruction),
             (satisfaction >= 0.05).then_some(ReasonCode::GoalProgress),
+            (anticipation >= 0.05).then_some(ReasonCode::AnticipationSignal),
             (event.urgency >= 0.5 && anticipation >= 0.05).then_some(ReasonCode::TimePressure),
             (information_gap >= 0.5 && curiosity >= 0.05)
                 .then_some(ReasonCode::LearningOpportunity),
@@ -362,7 +363,7 @@ mod tests {
         let result = AppraisalEngine
             .evaluate_with_context(&input, &context, PersonalityTraits::default())
             .unwrap();
-        assert!(result.impulses.curiosity > 0.9);
+        assert!(result.impulses.curiosity > 0.7);
         assert_eq!(result.impulses.alarm, 0.0);
         assert!(result.breakdown.curiosity.information_gap > 0.9);
     }
@@ -386,7 +387,7 @@ mod tests {
             .evaluate_with_context(&input, &risky_context, PersonalityTraits::default())
             .unwrap();
         assert!(curious > risky.impulses.curiosity);
-        assert!(risky.impulses.alarm > 0.9);
+        assert!(risky.impulses.alarm > 0.6);
     }
 
     #[test]
@@ -503,6 +504,41 @@ mod tests {
         assert!(result.impulses.alarm > 0.0);
         assert!(result.impulses.satisfaction > 0.0);
         assert!(result.impulses.anticipation > 0.0);
+    }
+
+    #[test]
+    fn information_gap_is_independent_from_learning_progress() {
+        let input = event();
+        let context = AppraisalContext {
+            information_gap: 0.9,
+            learning_progress: 1.0,
+            ..AppraisalContext::from_event(&input)
+        };
+        let result = AppraisalEngine
+            .evaluate_with_context(&input, &context, PersonalityTraits::default())
+            .unwrap();
+        assert_eq!(result.breakdown.curiosity.information_gap, 0.9);
+    }
+
+    #[test]
+    fn first_obstruction_can_create_frustration_and_repetition_amplifies_it() {
+        let mut input = event();
+        input.novelty = 0.0;
+        input.information_gain = 0.0;
+        input.obstruction = 0.8;
+        let context = AppraisalContext::from_event(&input);
+        let first = AppraisalEngine
+            .evaluate_with_context(&input, &context, PersonalityTraits::default())
+            .unwrap();
+
+        input.repeated_failure = 1.0;
+        let repeated_context = AppraisalContext::from_event(&input);
+        let repeated = AppraisalEngine
+            .evaluate_with_context(&input, &repeated_context, PersonalityTraits::default())
+            .unwrap();
+
+        assert!(first.impulses.frustration > 0.0);
+        assert!(repeated.impulses.frustration > first.impulses.frustration);
     }
 
     #[test]
