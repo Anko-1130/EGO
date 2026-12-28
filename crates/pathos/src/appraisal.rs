@@ -136,7 +136,7 @@ mod tests {
         input.urgency = 1.0;
         input.uncertainty = 1.0;
 
-        let result = AppraisalEngine.evaluate(&input);
+        let result = AppraisalEngine.evaluate(&input).unwrap();
         assert!(result.impulses.alarm < 0.6);
         assert!(result.impulses.anticipation > 0.09);
     }
