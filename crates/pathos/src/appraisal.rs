@@ -134,6 +134,7 @@ impl AppraisalEngine {
             * event.reliability
             * information_gap_readiness
             * personality.curiosity_sensitivity()
+            * personality.reactivity_sensitivity()
             * (1.0 - severe_threat_penalty))
             .clamp(0.0, 1.0);
 
@@ -147,7 +148,7 @@ impl AppraisalEngine {
         let boredom_signal = (0.45 * boredom_parts.low_novelty
             + 0.30 * boredom_parts.low_information
             + 0.25 * boredom_parts.low_progress)
-            * (0.75 + 0.25 * context.task_value);
+            * (0.75 + 0.25 * boredom_parts.task_disengagement);
         let boredom = (boredom_parts.stagnation
             * boredom_signal
             * event.goal_relevance
@@ -166,12 +167,15 @@ impl AppraisalEngine {
                 * (0.4 + 0.6 * event.uncertainty)
                 * (1.0 - 0.5 * event.reliability)
                 + 0.15 * event.uncertainty * event.prediction_error)
+                * (0.8 + 0.2 * (1.0 - event.controllability))
                 .clamp(0.0, 1.0),
         };
         let alarm = (risk
             * (0.35 + 0.65 * event.reliability)
             * (0.8 + 0.2 * event.urgency)
-            * personality.alarm_sensitivity())
+            * (0.8 + 0.2 * alarm_parts.irreversibility)
+            * personality.alarm_sensitivity()
+            * personality.reactivity_sensitivity())
             .clamp(0.0, 1.0);
 
         let anticipation_parts = AnticipationBreakdown {
@@ -190,7 +194,8 @@ impl AppraisalEngine {
             + anticipation_parts.uncertainty * 0.6
             + anticipation_parts.preparation * 0.35)
             * event.goal_relevance
-            * personality.anticipation_sensitivity())
+            * personality.anticipation_sensitivity()
+            * personality.reactivity_sensitivity())
             .clamp(0.0, 1.0);
 
         let frustration_parts = FrustrationBreakdown {
@@ -221,6 +226,8 @@ impl AppraisalEngine {
             * event.reliability
             * (0.65 + 0.35 * satisfaction_parts.prediction_success)
             * personality.persistence_sensitivity()
+            * (0.65 + 0.20 * satisfaction_parts.prediction_success
+                + 0.15 * satisfaction_parts.learning_progress)
             * personality.reactivity_sensitivity())
             .clamp(0.0, 1.0);
 
