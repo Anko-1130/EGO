@@ -46,7 +46,14 @@ impl DriveGenerator {
     ) -> Vec<Drive> {
         let affect = state.effective_channels();
         let uncertainty = state.dimensions.uncertainty;
-        let confidence = (1.0 - uncertainty * 0.5).clamp(0.0, 1.0);
+        let confidence = (state.evidence_confidence * (1.0 - uncertainty * 0.5))
+            .clamp(0.0, 1.0);
+        let minimum_intensity = if self.minimum_intensity.is_finite() {
+            self.minimum_intensity.clamp(0.0, 1.0)
+        } else {
+            0.02
+        };
+        let expires_at_ms = now_ms.saturating_add(self.lifetime_ms.clamp(1, 300_000));
         let protect = affect.alarm * 0.95;
         let verify = (affect.alarm * (0.45 + uncertainty * 0.55)
             + affect.anticipation * uncertainty * 0.2)
@@ -66,7 +73,7 @@ impl DriveGenerator {
             .into_iter()
             .filter_map(|(kind, intensity, reason_codes)| {
                 let intensity = finite_unit(intensity);
-                if intensity < self.minimum_intensity {
+                if intensity < minimum_intensity {
                     return None;
                 }
                 let priority = match kind {
@@ -86,7 +93,7 @@ impl DriveGenerator {
                     priority,
                     reason_codes,
                     origin_event_ids: origin_event_ids.to_vec(),
-                    expires_at_ms: now_ms.saturating_add(self.lifetime_ms),
+                    expires_at_ms,
                 })
             })
             .collect()
