@@ -303,7 +303,7 @@ impl AppraisalEngine {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppraisalError {
     InvalidEvent(EventValidationError),
     InvalidContext(ContextValidationError),
@@ -325,7 +325,6 @@ impl std::error::Error for AppraisalError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::personality::PersonalityProfile;
 
     fn event() -> AffectEvent {
         AffectEvent {
