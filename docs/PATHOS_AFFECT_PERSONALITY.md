@@ -122,7 +122,7 @@ The initial contract distinguishes:
 
 Public reading is permitted. Unknown ownership is denied. Private user or third-party resources require matching owner consent. Execution requires an isolated sandbox. A curiosity score, Drive priority, or emotional state cannot override these checks.
 
-A PermissionGrant must be created only by an adapter backed by an authenticated consent record. The Rust type is a contract, not a cryptographic proof that consent was actually obtained. The eventual PECP/tool-execution adapter must enforce the decision before any read or side effect; this crate does not itself access files, accounts, devices, or external services.
+ExplorationRequest metadata and PermissionGrant creation are restricted to crate-internal code; external callers cannot label an arbitrary resource as public or mint a consent grant. A future PECP adapter must classify resource ownership from trusted metadata and create grants only from authenticated consent records. The Rust type is a contract, not a cryptographic proof that consent was actually obtained. The eventual PECP/tool-execution adapter must enforce the decision before any read or side effect; this crate does not itself access files, accounts, devices, or external services.
 
 ## 6. Interaction and temporal behavior
 
