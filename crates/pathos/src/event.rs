@@ -33,13 +33,19 @@ impl AffectEvent {
             return Err(EventValidationError::new("event_id", "must not be empty"));
         }
         if self.event_id.len() > 256 {
-            return Err(EventValidationError::new("event_id", "must be at most 256 bytes"));
+            return Err(EventValidationError::new(
+                "event_id",
+                "must be at most 256 bytes",
+            ));
         }
         if self.source.trim().is_empty() {
             return Err(EventValidationError::new("source", "must not be empty"));
         }
         if self.source.len() > 128 {
-            return Err(EventValidationError::new("source", "must be at most 128 bytes"));
+            return Err(EventValidationError::new(
+                "source",
+                "must be at most 128 bytes",
+            ));
         }
 
         let values = [
@@ -87,7 +93,11 @@ impl EventValidationError {
 
 impl Display for EventValidationError {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "invalid event field '{}': {}", self.field, self.reason)
+        write!(
+            formatter,
+            "invalid event field '{}': {}",
+            self.field, self.reason
+        )
     }
 }
 
