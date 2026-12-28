@@ -215,9 +215,7 @@ impl DriveArbitrator {
         current_score: Option<f32>,
         now_ms: u64,
     ) -> Option<DriveKind> {
-        let Some((best_kind, best_score)) = best else {
-            return None;
-        };
+        let (best_kind, best_score) = best?;
 
         let Some(current_kind) = self.current_primary else {
             return Some(best_kind);
