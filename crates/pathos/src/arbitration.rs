@@ -488,10 +488,7 @@ mod tests {
     #[test]
     fn verify_only_is_returned_as_primary_without_becoming_action_state() {
         let mut arbitrator = DriveArbitrator::default();
-        let result = arbitrator.arbitrate(
-            &[drive(DriveKind::Verify, 0.8, 0.72, 10_000)],
-            100,
-        );
+        let result = arbitrator.arbitrate(&[drive(DriveKind::Verify, 0.8, 0.72, 10_000)], 100);
 
         assert_eq!(result.primary, Some(DriveKind::Verify));
         assert_eq!(result.selected[0].role, ArbitrationRole::Primary);
@@ -530,10 +527,7 @@ mod tests {
         assert_eq!(arbitrator.config.switch_margin, 1.0);
         assert_eq!(arbitrator.config.minimum_dwell_ms, 300_000);
 
-        let result = arbitrator.arbitrate(
-            &[drive(DriveKind::Protect, 0.9, 0.9, 10_000)],
-            100,
-        );
+        let result = arbitrator.arbitrate(&[drive(DriveKind::Protect, 0.9, 0.9, 10_000)], 100);
         assert_eq!(result.primary, Some(DriveKind::Protect));
     }
 
