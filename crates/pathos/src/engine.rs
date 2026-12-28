@@ -8,6 +8,7 @@ use crate::drive::{Drive, DriveEvidence, DriveGenerator};
 use crate::dynamics::{AffectDynamics, DynamicsConfig, DynamicsError};
 use crate::event::{AffectEvent, EventValidationError};
 use crate::model::AffectState;
+use crate::personality::{PersonalityError, PersonalityProfile, PersonalityTraits};
 
 #[derive(Debug, Clone, Copy)]
 pub struct EngineConfig {
@@ -218,9 +219,9 @@ impl AffectEngine {
             });
         }
 
-        let appraisal = self
-            .appraisal
-            .evaluate_with_context(&event, &context, self.personality.traits())?;
+        let appraisal =
+            self.appraisal
+                .evaluate_with_context(&event, &context, self.personality.traits())?;
 
         self.dynamics
             .advance_to(&mut self.state, event.occurred_at_ms)?;
