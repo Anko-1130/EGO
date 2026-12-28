@@ -56,8 +56,7 @@ impl AppraisalEngine {
                 .then_some(ReasonCode::UncertainEvidence),
             (frustration >= 0.05).then_some(ReasonCode::RepeatedObstruction),
             (satisfaction >= 0.05).then_some(ReasonCode::GoalProgress),
-            (event.urgency >= 0.5 && anticipation >= 0.05)
-                .then_some(ReasonCode::TimePressure),
+            (event.urgency >= 0.5 && anticipation >= 0.05).then_some(ReasonCode::TimePressure),
         ];
 
         Ok(AppraisalResult {
