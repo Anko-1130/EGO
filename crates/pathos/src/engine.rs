@@ -129,7 +129,9 @@ impl AffectEngine {
     /// The caller supplies monotonic time; this method does not execute actions.
     pub fn arbitrate_drives(&mut self, now_ms: u64) -> ArbitrationResult {
         let evidence: Vec<DriveEvidence> = self.recent_evidence.iter().cloned().collect();
-        let drives = self.drive_generator.generate(&self.state, now_ms, &evidence);
+        let drives = self
+            .drive_generator
+            .generate(&self.state, now_ms, &evidence);
         self.arbitrator.arbitrate(&drives, now_ms)
     }
 
@@ -330,8 +332,7 @@ mod tests {
 
         assert_eq!(result.primary, Some(DriveKind::Protect));
         assert!(result.selected.iter().any(|selection| {
-            selection.kind == DriveKind::Verify
-                && selection.role == crate::ArbitrationRole::Guard
+            selection.kind == DriveKind::Verify && selection.role == crate::ArbitrationRole::Guard
         }));
     }
 
