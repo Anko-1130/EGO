@@ -1,9 +1,9 @@
 use std::collections::{HashSet, VecDeque};
 
 use crate::appraisal::{AffectAppraisalBreakdown, AppraisalEngine, AppraisalError};
+use crate::arbitration::{ArbitrationConfig, ArbitrationResult, DriveArbitrator};
 use crate::context::{AppraisalContext, ContextValidationError};
 use crate::personality::{PersonalityError, PersonalityProfile, PersonalityTraits};
-use crate::arbitration::{ArbitrationConfig, ArbitrationResult, DriveArbitrator};
 use crate::drive::{Drive, DriveEvidence, DriveGenerator};
 use crate::dynamics::{AffectDynamics, DynamicsConfig, DynamicsError};
 use crate::event::{AffectEvent, EventValidationError};
