@@ -28,7 +28,7 @@ impl Default for EngineConfig {
             recent_event_capacity: 8,
             drive_generator: DriveGenerator::default(),
             arbitration: ArbitrationConfig::default(),
-            personality: PersonalityProfile::default(),
+            personality: PersonalityProfile::ego_seed(),
         }
     }
 }
@@ -413,6 +413,12 @@ mod tests {
         assert!(result.selected.iter().any(|selection| {
             selection.kind == DriveKind::Verify && selection.role == crate::ArbitrationRole::Guard
         }));
+    }
+
+    #[test]
+    fn default_engine_starts_with_ego_seed_personality() {
+        let engine = AffectEngine::default();
+        assert_eq!(engine.personality(), PersonalityProfile::ego_seed());
     }
 
     #[test]
