@@ -21,13 +21,13 @@ pub enum ResourceScope {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExplorationRequest {
-    pub resource_id: String,
-    pub scope: ResourceScope,
-    pub action: ExplorationAction,
-    pub reversible: bool,
+    pub(crate) resource_id: String,
+    pub(crate) scope: ResourceScope,
+    pub(crate) action: ExplorationAction,
+    pub(crate) reversible: bool,
     /// Code execution is permitted only when the executor can attest isolation.
-    pub isolated_sandbox: bool,
-    pub now_ms: u64,
+    pub(crate) isolated_sandbox: bool,
+    pub(crate) now_ms: u64,
 }
 
 /// A narrowly scoped consent record supplied by a trusted PECP / permission
@@ -44,7 +44,8 @@ pub struct PermissionGrant {
 }
 
 impl PermissionGrant {
-    pub fn from_verified_consent(
+    #[allow(dead_code)] // Used by the future authenticated PECP consent adapter.
+    pub(crate) fn from_verified_consent(
         resource_id: String,
         scope: ResourceScope,
         action: ExplorationAction,
