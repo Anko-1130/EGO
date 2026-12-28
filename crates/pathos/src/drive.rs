@@ -1,4 +1,4 @@
-use crate::model::{finite_unit, AffectState, ReasonCode};
+use crate::model::{finite_unit, AffectState, EmotionChannels, ReasonCode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DriveKind {
@@ -11,6 +11,14 @@ pub enum DriveKind {
     Consolidate,
 }
 
+/// A bounded record of the event that contributed to the current affect state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DriveEvidence {
+    pub event_id: String,
+    pub impulses: EmotionChannels,
+    pub reason_codes: Vec<ReasonCode>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Drive {
     pub kind: DriveKind,
@@ -18,6 +26,7 @@ pub struct Drive {
     pub confidence: f32,
     pub priority: f32,
     pub reason_codes: Vec<ReasonCode>,
+    /// Only events whose appraisal supports this particular drive are included.
     pub origin_event_ids: Vec<String>,
     pub expires_at_ms: u64,
 }
@@ -42,7 +51,7 @@ impl DriveGenerator {
         &self,
         state: &AffectState,
         now_ms: u64,
-        origin_event_ids: &[String],
+        evidence: &[DriveEvidence],
     ) -> Vec<Drive> {
         let affect = state.effective_channels();
         let uncertainty = finite_unit(state.dimensions.uncertainty);
@@ -62,43 +71,29 @@ impl DriveGenerator {
             (
                 DriveKind::Explore,
                 affect.curiosity * (1.0 - affect.alarm * 0.70),
-                vec![ReasonCode::NovelInformation],
             ),
-            (
-                DriveKind::Continue,
-                affect.satisfaction,
-                vec![ReasonCode::GoalProgress],
-            ),
+            (DriveKind::Continue, affect.satisfaction),
             (
                 DriveKind::SwitchTask,
                 affect.boredom * (1.0 - affect.alarm * 0.50),
-                vec![ReasonCode::Stagnation],
             ),
-            (
-                DriveKind::Verify,
-                verify,
-                vec![ReasonCode::ThreatSignal, ReasonCode::UncertainEvidence],
-            ),
-            (DriveKind::Protect, protect, vec![ReasonCode::ThreatSignal]),
+            (DriveKind::Verify, verify),
+            (DriveKind::Protect, protect),
             (
                 DriveKind::Replan,
                 (affect.frustration * 0.80 + affect.boredom * 0.15).clamp(0.0, 1.0),
-                vec![ReasonCode::RepeatedObstruction],
             ),
-            (
-                DriveKind::Consolidate,
-                affect.satisfaction * 0.55,
-                vec![ReasonCode::GoalProgress],
-            ),
+            (DriveKind::Consolidate, affect.satisfaction * 0.55),
         ];
 
         candidates
             .into_iter()
-            .filter_map(|(kind, intensity, reason_codes)| {
-                let intensity = finite_unit(intensity);
+            .filter_map(|(kind, raw_intensity)| {
+                let intensity = finite_unit(raw_intensity);
                 if intensity < minimum_intensity {
                     return None;
                 }
+
                 let priority = match kind {
                     DriveKind::Protect => 1.0,
                     DriveKind::Verify => 0.90,
@@ -108,6 +103,7 @@ impl DriveGenerator {
                     DriveKind::SwitchTask => 0.40,
                     DriveKind::Consolidate => 0.30,
                 } * intensity;
+                let (reason_codes, origin_event_ids) = trace_drive(kind, evidence);
 
                 Some(Drive {
                     kind,
@@ -115,11 +111,88 @@ impl DriveGenerator {
                     confidence,
                     priority,
                     reason_codes,
-                    origin_event_ids: origin_event_ids.to_vec(),
+                    origin_event_ids,
                     expires_at_ms,
                 })
             })
             .collect()
+    }
+}
+
+fn trace_drive(kind: DriveKind, evidence: &[DriveEvidence]) -> (Vec<ReasonCode>, Vec<String>) {
+    let mut reason_codes = Vec::new();
+    let mut origin_event_ids = Vec::new();
+
+    for item in evidence {
+        if !supports_drive(kind, item.impulses) {
+            continue;
+        }
+
+        let mut contributed = false;
+        for reason in &item.reason_codes {
+            if reason_supports_drive(kind, *reason) {
+                contributed = true;
+                if !reason_codes.contains(reason) {
+                    reason_codes.push(*reason);
+                }
+            }
+        }
+
+        if contributed && !origin_event_ids.contains(&item.event_id) {
+            origin_event_ids.push(item.event_id.clone());
+        }
+    }
+
+    // A drive can outlive the small recent-evidence window. In that case,
+    // report persistence honestly instead of attributing it to unrelated events.
+    if reason_codes.is_empty() {
+        reason_codes.push(ReasonCode::PersistentState);
+    }
+
+    (reason_codes, origin_event_ids)
+}
+
+fn supports_drive(kind: DriveKind, impulses: EmotionChannels) -> bool {
+    const MIN_EVIDENCE: f32 = 0.05;
+
+    match kind {
+        DriveKind::Explore => impulses.curiosity >= MIN_EVIDENCE,
+        DriveKind::Continue | DriveKind::Consolidate => {
+            impulses.satisfaction >= MIN_EVIDENCE
+        }
+        DriveKind::SwitchTask => impulses.boredom >= MIN_EVIDENCE,
+        DriveKind::Verify => {
+            impulses.alarm >= MIN_EVIDENCE || impulses.anticipation >= MIN_EVIDENCE
+        }
+        DriveKind::Protect => impulses.alarm >= MIN_EVIDENCE,
+        DriveKind::Replan => {
+            impulses.frustration >= MIN_EVIDENCE || impulses.boredom >= MIN_EVIDENCE
+        }
+    }
+}
+
+fn reason_supports_drive(kind: DriveKind, reason: ReasonCode) -> bool {
+    match kind {
+        DriveKind::Explore => matches!(
+            reason,
+            ReasonCode::NovelInformation | ReasonCode::PredictionMismatch
+        ),
+        DriveKind::Continue | DriveKind::Consolidate => {
+            reason == ReasonCode::GoalProgress
+        }
+        DriveKind::SwitchTask => reason == ReasonCode::Stagnation,
+        DriveKind::Verify => matches!(
+            reason,
+            ReasonCode::ThreatSignal
+                | ReasonCode::UncertainEvidence
+                | ReasonCode::PredictionMismatch
+                | ReasonCode::TimePressure
+        ),
+        DriveKind::Protect => reason == ReasonCode::ThreatSignal,
+        DriveKind::Replan => matches!(
+            reason,
+            ReasonCode::RepeatedObstruction | ReasonCode::Stagnation
+        ),
     }
 }
 
@@ -129,10 +202,11 @@ mod tests {
     use crate::model::{AffectDimensions, EmotionChannels};
 
     #[test]
-    fn alarm_produces_verify_and_protect_drives() {
+    fn alarm_produces_verify_and_protect_drives_with_matching_evidence() {
         let state = AffectState {
             phasic: EmotionChannels {
                 alarm: 1.0,
+                anticipation: 0.8,
                 ..EmotionChannels::ZERO
             },
             dimensions: AffectDimensions {
@@ -141,10 +215,32 @@ mod tests {
             },
             ..AffectState::default()
         };
+        let evidence = [DriveEvidence {
+            event_id: "risk-observation".into(),
+            impulses: EmotionChannels {
+                alarm: 1.0,
+                anticipation: 0.8,
+                ..EmotionChannels::ZERO
+            },
+            reason_codes: vec![
+                ReasonCode::ThreatSignal,
+                ReasonCode::UncertainEvidence,
+            ],
+        }];
 
-        let drives = DriveGenerator::default().generate(&state, 100, &[]);
-        assert!(drives.iter().any(|drive| drive.kind == DriveKind::Verify));
-        assert!(drives.iter().any(|drive| drive.kind == DriveKind::Protect));
+        let drives = DriveGenerator::default().generate(&state, 100, &evidence);
+        let verify = drives
+            .iter()
+            .find(|drive| drive.kind == DriveKind::Verify)
+            .unwrap();
+        let protect = drives
+            .iter()
+            .find(|drive| drive.kind == DriveKind::Protect)
+            .unwrap();
+
+        assert!(verify.reason_codes.contains(&ReasonCode::UncertainEvidence));
+        assert_eq!(protect.reason_codes, vec![ReasonCode::ThreatSignal]);
+        assert_eq!(protect.origin_event_ids, vec!["risk-observation"]);
     }
 
     #[test]
@@ -178,5 +274,78 @@ mod tests {
             .unwrap();
 
         assert!(alarmed_drive.intensity < open_drive.intensity);
+    }
+
+    #[test]
+    fn drive_provenance_excludes_unrelated_events() {
+        let state = AffectState {
+            phasic: EmotionChannels {
+                curiosity: 0.8,
+                satisfaction: 0.7,
+                ..EmotionChannels::ZERO
+            },
+            ..AffectState::default()
+        };
+        let evidence = [
+            DriveEvidence {
+                event_id: "curiosity-source".into(),
+                impulses: EmotionChannels {
+                    curiosity: 0.8,
+                    ..EmotionChannels::ZERO
+                },
+                reason_codes: vec![ReasonCode::NovelInformation],
+            },
+            DriveEvidence {
+                event_id: "progress-source".into(),
+                impulses: EmotionChannels {
+                    satisfaction: 0.7,
+                    ..EmotionChannels::ZERO
+                },
+                reason_codes: vec![ReasonCode::GoalProgress],
+            },
+        ];
+
+        let drives = DriveGenerator::default().generate(&state, 10, &evidence);
+        let explore = drives
+            .iter()
+            .find(|drive| drive.kind == DriveKind::Explore)
+            .unwrap();
+        let continue_drive = drives
+            .iter()
+            .find(|drive| drive.kind == DriveKind::Continue)
+            .unwrap();
+
+        assert_eq!(
+            explore.reason_codes,
+            vec![ReasonCode::NovelInformation]
+        );
+        assert_eq!(explore.origin_event_ids, vec!["curiosity-source"]);
+        assert_eq!(
+            continue_drive.origin_event_ids,
+            vec!["progress-source"]
+        );
+    }
+
+    #[test]
+    fn persistent_drive_is_not_attributed_to_unrelated_events() {
+        let state = AffectState {
+            mood_baseline: EmotionChannels {
+                curiosity: 1.0,
+                ..EmotionChannels::ZERO
+            },
+            ..AffectState::default()
+        };
+
+        let drives = DriveGenerator::default().generate(&state, 10, &[]);
+        let explore = drives
+            .iter()
+            .find(|drive| drive.kind == DriveKind::Explore)
+            .unwrap();
+
+        assert_eq!(
+            explore.reason_codes,
+            vec![ReasonCode::PersistentState]
+        );
+        assert!(explore.origin_event_ids.is_empty());
     }
 }
