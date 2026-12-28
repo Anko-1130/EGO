@@ -13,6 +13,8 @@ pub struct AppraisalContext {
     pub temporal_proximity: f32,
     /// Estimated probability that useful learning can be achieved.
     pub learnability: f32,
+    /// Estimated amount of relevant knowledge still missing.
+    pub information_gap: f32,
     /// Progress in understanding this subject, not merely task completion.
     pub learning_progress: f32,
     /// Value of the active task to current goals.
@@ -28,6 +30,7 @@ impl AppraisalContext {
             forecast_confidence: event.outcome_confidence,
             temporal_proximity: event.urgency,
             learnability: 0.8 + 0.2 * (1.0 - event.uncertainty),
+            information_gap: event.information_gain,
             learning_progress: event.progress,
             task_value: event.goal_relevance,
         }
@@ -46,6 +49,7 @@ impl AppraisalContext {
             ("forecast_confidence", self.forecast_confidence),
             ("temporal_proximity", self.temporal_proximity),
             ("learnability", self.learnability),
+            ("information_gap", self.information_gap),
             ("learning_progress", self.learning_progress),
             ("task_value", self.task_value),
         ];
