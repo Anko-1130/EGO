@@ -14,10 +14,7 @@ pub struct AppraisalResult {
 pub struct AppraisalEngine;
 
 impl AppraisalEngine {
-    pub fn evaluate(
-        &self,
-        event: &AffectEvent,
-    ) -> Result<AppraisalResult, EventValidationError> {
+    pub fn evaluate(&self, event: &AffectEvent) -> Result<AppraisalResult, EventValidationError> {
         event.validate()?;
         let risk = event.threat_estimate * event.potential_impact * event.urgency;
         let severe_threat_penalty = (risk * (0.5 + 0.5 * event.reliability)).clamp(0.0, 1.0);
@@ -35,27 +32,17 @@ impl AppraisalEngine {
             * event.reliability;
 
         let alarm = risk * (0.5 + 0.5 * event.reliability);
-        let frustration = event.obstruction
-            * event.repeated_failure
-            * event.goal_relevance
-            * event.reliability;
-        let satisfaction = event.progress
-            * event.goal_relevance
-            * event.outcome_confidence
-            * event.reliability;
+        let frustration =
+            event.obstruction * event.repeated_failure * event.goal_relevance * event.reliability;
+        let satisfaction =
+            event.progress * event.goal_relevance * event.outcome_confidence * event.reliability;
         let anticipation = (event.uncertainty * 0.45 + event.urgency * 0.55)
             * event.goal_relevance
             * event.reliability;
 
-        let valence = (satisfaction * 0.55
-            - alarm * 0.65
-            - frustration * 0.30
-            - boredom * 0.15)
+        let valence = (satisfaction * 0.55 - alarm * 0.65 - frustration * 0.30 - boredom * 0.15)
             .clamp(-1.0, 1.0);
-        let arousal = (alarm * 0.9
-            + anticipation * 0.45
-            + curiosity * 0.35
-            + frustration * 0.25)
+        let arousal = (alarm * 0.9 + anticipation * 0.45 + curiosity * 0.35 + frustration * 0.25)
             .clamp(0.0, 1.0);
         let safety = (1.0 - event.threat_estimate * event.potential_impact).clamp(0.0, 1.0);
 
@@ -65,8 +52,7 @@ impl AppraisalEngine {
                 .then_some(ReasonCode::PredictionMismatch),
             (boredom >= 0.05).then_some(ReasonCode::Stagnation),
             (alarm >= 0.05).then_some(ReasonCode::ThreatSignal),
-            (event.uncertainty >= 0.5 && risk > 0.0)
-                .then_some(ReasonCode::UncertainEvidence),
+            (event.uncertainty >= 0.5 && risk > 0.0).then_some(ReasonCode::UncertainEvidence),
             (frustration >= 0.05).then_some(ReasonCode::RepeatedObstruction),
             (satisfaction >= 0.05).then_some(ReasonCode::GoalProgress),
         ];
