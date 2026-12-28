@@ -101,7 +101,7 @@ PersonalityProfile currently exposes six functional dispositions:
 | Frustration tolerance | Response to obstruction and repeated failure |
 | Emotional reactivity | Magnitude of affective responses |
 
-All traits start at 0.5, a neutral configuration. These axes are intended to shape EGO's behavioral style; they are not a complete reproduction of any human personality taxonomy.
+A neutral profile starts all traits at 0.5. The default EGO engine instead uses a provisional seed temperament: high openness, above-neutral persistence, moderate caution and deliberation, and moderate emotional reactivity. This is an initial behavioral bias, not an immutable identity. The profile can be explicitly configured and gradually revised through PECP-assessed evidence. These axes are intended to shape EGO's behavioral style; they are not a complete reproduction of any human personality taxonomy.
 
 Ordinary events do not alter personality. A PECP-assessed estimate can be supplied through consolidate_personality. Each accepted update moves a trait by no more than 2% of the remaining distance and requires evidence confidence of at least 0.6. Invalid or weak evidence leaves the profile unchanged. A profile can also be explicitly configured through PersonalityProfile::new.
 
