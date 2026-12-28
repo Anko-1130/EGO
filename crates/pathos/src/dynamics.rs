@@ -47,14 +47,12 @@ pub struct AffectDynamics {
 
 impl AffectDynamics {
     pub fn new(config: DynamicsConfig) -> Self {
-        Self { config: sanitize_config(config) }
+        Self {
+            config: sanitize_config(config),
+        }
     }
 
-    pub fn advance_to(
-        &self,
-        state: &mut AffectState,
-        now_ms: u64,
-    ) -> Result<(), DynamicsError> {
+    pub fn advance_to(&self, state: &mut AffectState, now_ms: u64) -> Result<(), DynamicsError> {
         if let Some(previous) = state.last_updated_at_ms {
             if now_ms < previous {
                 return Err(DynamicsError::TimeWentBackwards {
@@ -81,7 +79,9 @@ impl AffectDynamics {
 
     pub fn apply(&self, state: &mut AffectState, appraisal: AppraisalResult) {
         state.phasic.add_scaled(appraisal.impulses, 1.0);
-        state.episode.add_scaled(appraisal.impulses, self.config.episode_gain);
+        state
+            .episode
+            .add_scaled(appraisal.impulses, self.config.episode_gain);
         state.dimensions.approach(
             appraisal.dimension_targets,
             self.config.event_dimension_gain,
@@ -130,8 +130,14 @@ mod tests {
     fn phasic_response_decays_faster_than_episode() {
         let dynamics = AffectDynamics::default();
         let mut state = AffectState {
-            phasic: EmotionChannels { curiosity: 1.0, ..EmotionChannels::ZERO },
-            episode: EmotionChannels { curiosity: 1.0, ..EmotionChannels::ZERO },
+            phasic: EmotionChannels {
+                curiosity: 1.0,
+                ..EmotionChannels::ZERO
+            },
+            episode: EmotionChannels {
+                curiosity: 1.0,
+                ..EmotionChannels::ZERO
+            },
             ..AffectState::default()
         };
         state.last_updated_at_ms = Some(0);
