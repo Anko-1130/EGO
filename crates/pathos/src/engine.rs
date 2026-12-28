@@ -1,6 +1,7 @@
 use std::collections::{HashSet, VecDeque};
 
 use crate::appraisal::AppraisalEngine;
+use crate::arbitration::{ArbitrationConfig, ArbitrationResult, DriveArbitrator};
 use crate::drive::{Drive, DriveEvidence, DriveGenerator};
 use crate::dynamics::{AffectDynamics, DynamicsConfig, DynamicsError};
 use crate::event::{AffectEvent, EventValidationError};
@@ -12,6 +13,7 @@ pub struct EngineConfig {
     pub seen_event_capacity: usize,
     pub recent_event_capacity: usize,
     pub drive_generator: DriveGenerator,
+    pub arbitration: ArbitrationConfig,
 }
 
 impl Default for EngineConfig {
@@ -21,6 +23,7 @@ impl Default for EngineConfig {
             seen_event_capacity: 4_096,
             recent_event_capacity: 8,
             drive_generator: DriveGenerator::default(),
+            arbitration: ArbitrationConfig::default(),
         }
     }
 }
@@ -73,6 +76,7 @@ pub struct AffectEngine {
     appraisal: AppraisalEngine,
     dynamics: AffectDynamics,
     drive_generator: DriveGenerator,
+    arbitrator: DriveArbitrator,
     seen_event_ids: HashSet<String>,
     seen_event_order: VecDeque<String>,
     recent_evidence: VecDeque<DriveEvidence>,
@@ -97,6 +101,7 @@ impl AffectEngine {
             appraisal: AppraisalEngine,
             dynamics: AffectDynamics::new(config.dynamics),
             drive_generator: config.drive_generator,
+            arbitrator: DriveArbitrator::new(config.arbitration),
             seen_event_ids: HashSet::with_capacity(seen_capacity),
             seen_event_order: VecDeque::with_capacity(seen_capacity),
             recent_evidence: VecDeque::with_capacity(recent_capacity),
@@ -118,6 +123,14 @@ impl AffectEngine {
                 .drive_generator
                 .generate(&self.state, now_ms, &evidence),
         }
+    }
+
+    /// Resolve the current affect-generated drives into a stable intent set.
+    /// The caller supplies monotonic time; this method does not execute actions.
+    pub fn arbitrate_drives(&mut self, now_ms: u64) -> ArbitrationResult {
+        let evidence: Vec<DriveEvidence> = self.recent_evidence.iter().cloned().collect();
+        let drives = self.drive_generator.generate(&self.state, now_ms, &evidence);
+        self.arbitrator.arbitrate(&drives, now_ms)
     }
 
     pub fn ingest(&mut self, event: AffectEvent) -> Result<IngestResult, EngineError> {
@@ -288,6 +301,38 @@ mod tests {
         assert!(continue_drive
             .reason_codes
             .contains(&crate::ReasonCode::GoalProgress));
+    }
+
+    #[test]
+    fn engine_arbitrates_curiosity_into_exploration() {
+        let mut engine = AffectEngine::default();
+        engine.ingest(event("curious", 100)).unwrap();
+
+        let result = engine.arbitrate_drives(100);
+
+        assert_eq!(result.primary, Some(DriveKind::Explore));
+    }
+
+    #[test]
+    fn engine_protection_intent_overrides_exploration() {
+        let mut engine = AffectEngine::default();
+        engine.ingest(event("curious", 100)).unwrap();
+
+        let mut hazard = event("hazard", 200);
+        hazard.novelty = 0.0;
+        hazard.information_gain = 0.0;
+        hazard.threat_estimate = 1.0;
+        hazard.potential_impact = 1.0;
+        hazard.urgency = 0.8;
+        engine.ingest(hazard).unwrap();
+
+        let result = engine.arbitrate_drives(200);
+
+        assert_eq!(result.primary, Some(DriveKind::Protect));
+        assert!(result.selected.iter().any(|selection| {
+            selection.kind == DriveKind::Verify
+                && selection.role == crate::ArbitrationRole::Guard
+        }));
     }
 
     #[test]
