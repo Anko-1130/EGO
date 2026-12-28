@@ -138,6 +138,8 @@ pub struct AffectState {
     pub episode: EmotionChannels,
     /// Slow background tendency; only explicit consolidation may change it.
     pub mood_baseline: EmotionChannels,
+    /// Smoothed reliability of the most recent accepted evidence.
+    pub evidence_confidence: f32,
     /// Timestamp of the last accepted state update, in monotonic milliseconds.
     pub last_updated_at_ms: Option<u64>,
 }
@@ -149,6 +151,7 @@ impl Default for AffectState {
             phasic: EmotionChannels::ZERO,
             episode: EmotionChannels::ZERO,
             mood_baseline: EmotionChannels::ZERO,
+            evidence_confidence: 0.5,
             last_updated_at_ms: None,
         }
     }
