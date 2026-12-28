@@ -214,7 +214,7 @@ mod tests {
         assert_eq!(
             ExplorationPolicy.authorize(
                 &req,
-                Some(&grant(ResourceScope::ThirdPartyPrivate, ExplorationAction::Read, false))
+                Some(&grant(ResourceScope::ThirdPartyPrivate, ExplorationAction::Read, true))
             ).unwrap(),
             AuthorizationDecision::Allowed
         );
