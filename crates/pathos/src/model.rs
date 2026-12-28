@@ -148,6 +148,7 @@ pub enum ReasonCode {
     UncertainEvidence,
     RepeatedObstruction,
     GoalProgress,
+    AnticipationSignal,
     TimePressure,
     PersistentState,
     LearningOpportunity,
