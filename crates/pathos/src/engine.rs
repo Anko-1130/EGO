@@ -114,7 +114,9 @@ impl AffectEngine {
         let evidence: Vec<DriveEvidence> = self.recent_evidence.iter().cloned().collect();
         AffectSnapshot {
             state: self.state.clone(),
-            drives: self.drive_generator.generate(&self.state, now_ms, &evidence),
+            drives: self
+                .drive_generator
+                .generate(&self.state, now_ms, &evidence),
         }
     }
 
@@ -280,8 +282,12 @@ mod tests {
 
         assert_eq!(explore.origin_event_ids, vec!["curiosity-source"]);
         assert_eq!(continue_drive.origin_event_ids, vec!["progress-source"]);
-        assert!(explore.reason_codes.contains(&crate::ReasonCode::NovelInformation));
-        assert!(continue_drive.reason_codes.contains(&crate::ReasonCode::GoalProgress));
+        assert!(explore
+            .reason_codes
+            .contains(&crate::ReasonCode::NovelInformation));
+        assert!(continue_drive
+            .reason_codes
+            .contains(&crate::ReasonCode::GoalProgress));
     }
 
     #[test]
