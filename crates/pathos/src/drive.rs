@@ -100,10 +100,6 @@ impl DriveGenerator {
     }
 }
 
-fn finite_unit(value: f32) -> f32 {
-    if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
