@@ -17,6 +17,4 @@ pub use drive::{Drive, DriveGenerator, DriveKind};
 pub use dynamics::{AffectDynamics, DynamicsConfig, DynamicsError};
 pub use engine::{AffectEngine, AffectSnapshot, EngineConfig, IngestResult};
 pub use event::{AffectEvent, EventValidationError};
-pub use model::{
-    AffectDimensions, AffectState, EmotionChannels, ReasonCode,
-};
+pub use model::{AffectDimensions, AffectState, EmotionChannels, ReasonCode};
