@@ -64,7 +64,7 @@ PATHOS は現在、外部クレートに依存せず Rust 標準ライブラリ�
 - [x] 情動イベント検証と重複排除
 - [x] 情動評価と時間発展
 - [x] 内発的 Drive 生成
-- [x] 初期ユニット・統合テスト（21 unit + 2 integration）
+- [x] 初期ユニット・統合テスト（22 unit + 2 integration）
 - [x] CIによるフォーマット・テスト・Clippyの正常完了確認
 - [ ] PECPとの実接続
 - [ ] 計算資源Schedulerとの実接続
