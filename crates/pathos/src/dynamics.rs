@@ -1,5 +1,5 @@
 use crate::appraisal::AppraisalResult;
-use crate::model::{finite_unit, lerp, AffectState, EmotionChannels};
+use crate::model::{finite_unit, lerp, AffectState};
 
 #[derive(Debug, Clone, Copy)]
 pub struct DynamicsConfig {
@@ -68,7 +68,7 @@ impl AffectDynamics {
                 let dimensions_factor = decay_factor(elapsed, self.config.dimensions_tau_ms);
 
                 state.phasic.scale(phasic_factor);
-                state.episode.approach(state.mood_baseline, episode_factor);
+                state.episode.approach(state.mood_baseline, 1.0 - episode_factor);
                 state.dimensions.decay_towards_rest(1.0 - dimensions_factor);
             }
         }
@@ -124,7 +124,7 @@ fn decay_factor(elapsed_ms: u64, tau_ms: u64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::AffectDimensions;
+    use crate::model::{AffectDimensions, EmotionChannels};
 
     #[test]
     fn phasic_response_decays_faster_than_episode() {
