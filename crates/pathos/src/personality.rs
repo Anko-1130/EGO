@@ -33,6 +33,19 @@ impl Default for PersonalityTraits {
 }
 
 impl PersonalityTraits {
+    /// EGO's initial temperament: exploratory and persistent, with deliberate
+    /// caution and enough emotional responsiveness to make appraisal matter.
+    pub fn ego_seed() -> Self {
+        Self {
+            openness: 0.82,
+            persistence: 0.68,
+            caution: 0.62,
+            deliberation: 0.66,
+            frustration_tolerance: 0.62,
+            emotional_reactivity: 0.58,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), PersonalityError> {
         let values = [
             ("openness", self.openness),
@@ -99,6 +112,16 @@ impl Default for PersonalityProfile {
 }
 
 impl PersonalityProfile {
+    /// A provisional, EGO-specific starting disposition rather than a neutral
+    /// placeholder. It remains configurable and is not an immutable identity.
+    pub fn ego_seed() -> Self {
+        Self {
+            traits: PersonalityTraits::ego_seed(),
+            revision: 0,
+            evidence_confidence: 0.0,
+        }
+    }
+
     pub fn new(traits: PersonalityTraits) -> Result<Self, PersonalityError> {
         traits.validate()?;
         Ok(Self {
@@ -152,7 +175,7 @@ impl PersonalityProfile {
             assessed.emotional_reactivity,
             amount,
         );
-        self.evidence_confidence = self.evidence_confidence.max(evidence_confidence);
+        self.evidence_confidence = evidence_confidence;
         self.revision = self.revision.saturating_add(1);
         Ok(())
     }
@@ -194,10 +217,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn personality_defaults_to_a_balanced_stable_profile() {
+    fn neutral_profile_is_available_for_configuration() {
         let profile = PersonalityProfile::default();
         assert_eq!(profile.traits(), PersonalityTraits::default());
         assert_eq!(profile.revision(), 0);
+    }
+
+    #[test]
+    fn ego_seed_is_exploratory_but_not_reckless() {
+        let traits = PersonalityProfile::ego_seed().traits();
+        assert!(traits.openness > 0.75);
+        assert!(traits.persistence > 0.6);
+        assert!(traits.caution > 0.5);
+        assert!(traits.deliberation > 0.5);
+        traits.validate().unwrap();
     }
 
     #[test]
