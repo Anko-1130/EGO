@@ -126,7 +126,7 @@ impl AffectEngine {
         }
 
         self.dynamics.advance_to(&mut self.state, event.occurred_at_ms)?;
-        let appraisal = self.appraisal.evaluate(&event);
+        let appraisal = self.appraisal.evaluate(&event)?;
         self.dynamics.apply(&mut self.state, appraisal);
 
         self.remember_event(event.event_id.clone());
