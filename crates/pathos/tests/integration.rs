@@ -34,8 +34,14 @@ fn end_to_end_event_updates_state_and_exposes_reasoned_drives() {
 
     assert!(snapshot.state.effective_channels().curiosity > 0.0);
     assert!(!snapshot.drives.is_empty());
-    assert!(snapshot.drives.iter().all(|drive| !drive.reason_codes.is_empty()));
-    assert!(snapshot.drives.iter().all(|drive| drive.expires_at_ms >= 1_000));
+    assert!(snapshot
+        .drives
+        .iter()
+        .all(|drive| !drive.reason_codes.is_empty()));
+    assert!(snapshot
+        .drives
+        .iter()
+        .all(|drive| drive.expires_at_ms >= 1_000));
 }
 
 #[test]
