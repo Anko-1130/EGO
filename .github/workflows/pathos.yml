@@ -14,7 +14,12 @@ jobs:
     name: Format, test, and lint PATHOS
     runs-on: ubuntu-latest
     steps:
+      # Check out the branch ref rather than a transient event SHA. The
+      # GitHub API-based file commits can advance the branch while older runs
+      # are queued; resolving the branch keeps queued CI runs fetchable.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
