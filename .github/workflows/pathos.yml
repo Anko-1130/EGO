@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, "feat/pathos-foundation", "feat/pathos-drive-arbitration", "feat/pathos-human-affect-personality"]
   pull_request:
-    branches: [main]
+    branches: [main, "feat/pathos-drive-arbitration"]
 
 concurrency:
   group: pathos-${{ github.ref }}
