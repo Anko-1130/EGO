@@ -345,7 +345,10 @@ mod tests {
             reason_codes: vec![ReasonCode::PositiveExpectation],
         }];
         let drives = DriveGenerator::default().generate(&state, 10, &evidence);
-        let prepare = drives.iter().find(|drive| drive.kind == DriveKind::Prepare).unwrap();
+        let prepare = drives
+            .iter()
+            .find(|drive| drive.kind == DriveKind::Prepare)
+            .unwrap();
         assert!(prepare.intensity > 0.7);
         assert_eq!(prepare.reason_codes, vec![ReasonCode::PositiveExpectation]);
         assert_eq!(prepare.origin_event_ids, vec!["forecast-event"]);
