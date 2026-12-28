@@ -44,7 +44,7 @@ pub struct AffectSnapshot {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum IngestResult {
-    Applied(AffectSnapshot),
+    Applied(Box<AffectSnapshot>),
     Duplicate { event_id: String },
 }
 
@@ -238,7 +238,7 @@ impl AffectEngine {
             self.recent_evidence.pop_front();
         }
 
-        Ok(IngestResult::Applied(self.snapshot()))
+        Ok(IngestResult::Applied(Box::new(self.snapshot())))
     }
 
     /// Advance affect decay without injecting a new event.
