@@ -246,11 +246,18 @@ mod tests {
     fn public_visibility_does_not_authorize_modification() {
         let req = request(ResourceScope::Public, ExplorationAction::Modify);
         let no_owner_consent = PermissionGrant::from_verified_consent(
-            "resource-1".into(), ResourceScope::Public, ExplorationAction::Modify,
-            1_000, false, true
-        ).unwrap();
+            "resource-1".into(),
+            ResourceScope::Public,
+            ExplorationAction::Modify,
+            1_000,
+            false,
+            true,
+        )
+        .unwrap();
         assert_eq!(
-            ExplorationPolicy.authorize(&req, Some(&no_owner_consent)).unwrap(),
+            ExplorationPolicy
+                .authorize(&req, Some(&no_owner_consent))
+                .unwrap(),
             AuthorizationDecision::RequiresOwnerConsent
         );
     }
