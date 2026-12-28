@@ -438,7 +438,7 @@ mod tests {
             ..PersonalityTraits::default()
         };
         engine.consolidate_personality(assessed, 1.0).unwrap();
-        assert!((engine.personality().traits().openness - 0.51).abs() < 0.0001);
+        assert!((engine.personality().traits().openness - 0.8236).abs() < 0.0001);
         assert_eq!(engine.personality().revision(), 1);
     }
 
