@@ -54,8 +54,12 @@ impl PersonalityTraits {
         0.8 + self.openness * 0.4
     }
 
-    pub(crate) fn persistence_sensitivity(self) -> f32 {
+    pub(crate) fn boredom_sensitivity(self) -> f32 {
         1.2 - self.persistence * 0.4
+    }
+
+    pub(crate) fn satisfaction_sensitivity(self) -> f32 {
+        0.8 + self.persistence * 0.4
     }
 
     pub(crate) fn alarm_sensitivity(self) -> f32 {
