@@ -36,6 +36,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("  reasons: {:?}", drive.reason_codes);
                 println!("  source events: {:?}", drive.origin_event_ids);
             }
+
+            let decision = pathos.arbitrate_drives(1_000);
+            println!("Arbitrated intent: {:?}", decision.primary);
+            for selection in decision.selected {
+                println!(
+                    "- {:?} ({:?}), score={:.3}",
+                    selection.kind, selection.role, selection.score
+                );
+            }
         }
         IngestResult::Duplicate { event_id } => {
             println!("Ignored duplicate event: {event_id}");
