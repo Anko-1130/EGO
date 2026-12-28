@@ -39,15 +39,15 @@ impl AffectDimensions {
 
     pub(crate) fn approach(&mut self, target: Self, amount: f32) {
         let amount = finite_unit(amount);
-        self.valence = lerp(self.valence, target.valence.clamp(-1.0, 1.0), amount)
+        self.valence = lerp(finite_signed(self.valence), finite_signed(target.valence), amount)
             .clamp(-1.0, 1.0);
-        self.arousal = lerp(self.arousal, finite_unit(target.arousal), amount);
-        self.agency = lerp(self.agency, finite_unit(target.agency), amount);
+        self.arousal = lerp(finite_unit(self.arousal), finite_unit(target.arousal), amount);
+        self.agency = lerp(finite_unit(self.agency), finite_unit(target.agency), amount);
         self.uncertainty =
-            lerp(self.uncertainty, finite_unit(target.uncertainty), amount);
-        self.safety = lerp(self.safety, finite_unit(target.safety), amount);
-        self.coherence = lerp(self.coherence, finite_unit(target.coherence), amount);
-        self.novelty = lerp(self.novelty, finite_unit(target.novelty), amount);
+            lerp(finite_unit(self.uncertainty), finite_unit(target.uncertainty), amount);
+        self.safety = lerp(finite_unit(self.safety), finite_unit(target.safety), amount);
+        self.coherence = lerp(finite_unit(self.coherence), finite_unit(target.coherence), amount);
+        self.novelty = lerp(finite_unit(self.novelty), finite_unit(target.novelty), amount);
     }
 
     pub(crate) fn decay_towards_rest(&mut self, factor: f32) {
@@ -169,6 +169,10 @@ impl AffectState {
         self.mood_baseline
             .approach(evaluated, finite_unit(evidence_weight) * 0.02);
     }
+}
+
+pub(crate) fn finite_signed(value: f32) -> f32 {
+    if value.is_finite() { value.clamp(-1.0, 1.0) } else { 0.0 }
 }
 
 pub(crate) fn finite_unit(value: f32) -> f32 {
