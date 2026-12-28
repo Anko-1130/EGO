@@ -13,7 +13,7 @@ EGO（Emergent Generative Organism）は、情と理を不可分の中核とし�
 - 正・負・不確実・準備動機を分けたAnticipation
 - 予測・学習・目標価値を分離したAppraisalContext
 - phasic / episode / mood baselineの時間発展
-- 内発的Drive生成と競合調停
+- 内発的Drive生成と競合調停（Explore / Continue / Prepare / SwitchTask / Verify / Protect / Replan / Consolidate）
 - 感情状態とは別に保持する、ゆっくり変化するPersonalityProfile
 - 好奇心とアクセス権限を分離するExplorationPolicy
 - 入力検証、重複排除、単調時刻、履歴上限、境界判定テスト
@@ -61,7 +61,7 @@ EGO（Emergent Generative Organism）は、情と理を不可分の中核とし�
 
 ## 人格と感情の分離
 
-人格は一時的な情動状態や気分基線とは異なる、長期的な行動傾向として保持します。通常のイベント入力では変化せず、PECPが評価した十分な根拠を受け取った場合にだけ、小さく更新します。
+人格は一時的な情動状態や気分基線とは異なる、長期的な行動傾向として保持します。EGOの初期性格は探索性と持続性を高めつつ、慎重さと熟考性も備えた暫定プロファイルです。通常のイベント入力では変化せず、PECPが評価した十分な根拠を受け取った場合にだけ、小さく更新します。
 
 好奇心は探索の動機を生成できますが、アクセス権限や変更権限は付与しません。探索ポリシーは感情強度とは独立し、同意、対象範囲、有効期限、可逆性、明示確認を検証します。
 
