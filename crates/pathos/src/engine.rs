@@ -415,6 +415,42 @@ mod tests {
     }
 
     #[test]
+    fn personality_is_not_changed_by_ordinary_affect_events() {
+        let mut engine = AffectEngine::default();
+        let before = engine.personality();
+        engine.ingest(event("ordinary", 100)).unwrap();
+        assert_eq!(engine.personality(), before);
+    }
+
+    #[test]
+    fn explicit_pecp_assessment_changes_personality_gradually() {
+        let mut engine = AffectEngine::default();
+        let assessed = PersonalityTraits {
+            openness: 1.0,
+            caution: 0.8,
+            ..PersonalityTraits::default()
+        };
+        engine.consolidate_personality(assessed, 1.0).unwrap();
+        assert!((engine.personality().traits().openness - 0.51).abs() < 0.0001);
+        assert_eq!(engine.personality().revision(), 1);
+    }
+
+    #[test]
+    fn invalid_context_does_not_mutate_affect_state() {
+        let mut engine = AffectEngine::default();
+        let before = engine.snapshot();
+        let context = AppraisalContext {
+            expected_outcome_valence: 1.5,
+            ..AppraisalContext::from_event(&event("bad-context", 100))
+        };
+        assert!(matches!(
+            engine.ingest_with_context(event("bad-context", 100), context),
+            Err(EngineError::InvalidContext(_))
+        ));
+        assert_eq!(engine.snapshot(), before);
+    }
+
+    #[test]
     fn event_memory_is_bounded() {
         let config = EngineConfig {
             seen_event_capacity: 2,
