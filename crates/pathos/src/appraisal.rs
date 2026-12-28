@@ -1,4 +1,4 @@
-use crate::event::AffectEvent;
+use crate::event::{AffectEvent, EventValidationError};
 use crate::model::{AffectDimensions, EmotionChannels, ReasonCode};
 
 /// Transparent event appraisal. Values are signals, not claims of subjective feeling.
@@ -14,7 +14,11 @@ pub struct AppraisalResult {
 pub struct AppraisalEngine;
 
 impl AppraisalEngine {
-    pub fn evaluate(&self, event: &AffectEvent) -> AppraisalResult {
+    pub fn evaluate(
+        &self,
+        event: &AffectEvent,
+    ) -> Result<AppraisalResult, EventValidationError> {
+        event.validate()?;
         let risk = event.threat_estimate * event.potential_impact * event.urgency;
         let severe_threat_penalty = (risk * (0.5 + 0.5 * event.reliability)).clamp(0.0, 1.0);
 
@@ -67,7 +71,7 @@ impl AppraisalEngine {
             (satisfaction >= 0.05).then_some(ReasonCode::GoalProgress),
         ];
 
-        AppraisalResult {
+        Ok(AppraisalResult {
             impulses: EmotionChannels {
                 curiosity,
                 boredom,
@@ -87,7 +91,7 @@ impl AppraisalEngine {
             },
             evidence_confidence: event.reliability,
             reasons,
-        }
+        })
     }
 }
 
@@ -120,7 +124,7 @@ mod tests {
 
     #[test]
     fn curiosity_rises_for_reliable_novel_information() {
-        let result = AppraisalEngine.evaluate(&event());
+        let result = AppraisalEngine.evaluate(&event()).unwrap();
         assert!(result.impulses.curiosity > 0.9);
         assert_eq!(result.impulses.alarm, 0.0);
     }
@@ -132,7 +136,7 @@ mod tests {
         input.potential_impact = 1.0;
         input.urgency = 1.0;
 
-        let result = AppraisalEngine.evaluate(&input);
+        let result = AppraisalEngine.evaluate(&input).unwrap();
         assert!(result.impulses.alarm > 0.9);
         assert!(result.impulses.curiosity < 0.2);
     }
