@@ -486,13 +486,13 @@ mod tests {
     }
 
     #[test]
-    fn verify_only_is_returned_as_primary_without_becoming_action_state() {
+    fn verify_only_is_tracked_as_primary_without_an_action_drive() {
         let mut arbitrator = DriveArbitrator::default();
         let result = arbitrator.arbitrate(&[drive(DriveKind::Verify, 0.8, 0.72, 10_000)], 100);
 
         assert_eq!(result.primary, Some(DriveKind::Verify));
         assert_eq!(result.selected[0].role, ArbitrationRole::Primary);
-        assert_eq!(arbitrator.current_primary(), None);
+        assert_eq!(arbitrator.current_primary(), Some(DriveKind::Verify));
     }
 
     #[test]
