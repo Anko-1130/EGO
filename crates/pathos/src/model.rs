@@ -149,6 +149,7 @@ pub enum ReasonCode {
     RepeatedObstruction,
     GoalProgress,
     TimePressure,
+    PersistentState,
 }
 
 /// Full internal affect state, split into transient, episode, and baseline layers.
