@@ -39,15 +39,34 @@ impl AffectDimensions {
 
     pub(crate) fn approach(&mut self, target: Self, amount: f32) {
         let amount = finite_unit(amount);
-        self.valence = lerp(finite_signed(self.valence), finite_signed(target.valence), amount)
-            .clamp(-1.0, 1.0);
-        self.arousal = lerp(finite_unit(self.arousal), finite_unit(target.arousal), amount);
+        self.valence = lerp(
+            finite_signed(self.valence),
+            finite_signed(target.valence),
+            amount,
+        )
+        .clamp(-1.0, 1.0);
+        self.arousal = lerp(
+            finite_unit(self.arousal),
+            finite_unit(target.arousal),
+            amount,
+        );
         self.agency = lerp(finite_unit(self.agency), finite_unit(target.agency), amount);
-        self.uncertainty =
-            lerp(finite_unit(self.uncertainty), finite_unit(target.uncertainty), amount);
+        self.uncertainty = lerp(
+            finite_unit(self.uncertainty),
+            finite_unit(target.uncertainty),
+            amount,
+        );
         self.safety = lerp(finite_unit(self.safety), finite_unit(target.safety), amount);
-        self.coherence = lerp(finite_unit(self.coherence), finite_unit(target.coherence), amount);
-        self.novelty = lerp(finite_unit(self.novelty), finite_unit(target.novelty), amount);
+        self.coherence = lerp(
+            finite_unit(self.coherence),
+            finite_unit(target.coherence),
+            amount,
+        );
+        self.novelty = lerp(
+            finite_unit(self.novelty),
+            finite_unit(target.novelty),
+            amount,
+        );
     }
 
     pub(crate) fn decay_towards_rest(&mut self, factor: f32) {
@@ -77,7 +96,11 @@ impl EmotionChannels {
     };
 
     pub(crate) fn add_scaled(&mut self, other: Self, scale: f32) {
-        let scale = if scale.is_finite() { scale.max(0.0) } else { 0.0 };
+        let scale = if scale.is_finite() {
+            scale.max(0.0)
+        } else {
+            0.0
+        };
         self.curiosity = finite_unit(self.curiosity + other.curiosity * scale);
         self.boredom = finite_unit(self.boredom + other.boredom * scale);
         self.alarm = finite_unit(self.alarm + other.alarm * scale);
@@ -172,7 +195,11 @@ impl AffectState {
 }
 
 pub(crate) fn finite_signed(value: f32) -> f32 {
-    if value.is_finite() { value.clamp(-1.0, 1.0) } else { 0.0 }
+    if value.is_finite() {
+        value.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 pub(crate) fn finite_unit(value: f32) -> f32 {
@@ -194,9 +221,18 @@ mod tests {
     #[test]
     fn effective_channels_are_bounded_and_weighted() {
         let state = AffectState {
-            phasic: EmotionChannels { curiosity: 1.0, ..EmotionChannels::ZERO },
-            episode: EmotionChannels { curiosity: 0.5, ..EmotionChannels::ZERO },
-            mood_baseline: EmotionChannels { curiosity: 0.25, ..EmotionChannels::ZERO },
+            phasic: EmotionChannels {
+                curiosity: 1.0,
+                ..EmotionChannels::ZERO
+            },
+            episode: EmotionChannels {
+                curiosity: 0.5,
+                ..EmotionChannels::ZERO
+            },
+            mood_baseline: EmotionChannels {
+                curiosity: 0.25,
+                ..EmotionChannels::ZERO
+            },
             ..AffectState::default()
         };
 
@@ -209,7 +245,10 @@ mod tests {
     fn baseline_changes_only_through_explicit_consolidation() {
         let mut state = AffectState::default();
         state.consolidate_baseline(
-            EmotionChannels { satisfaction: 1.0, ..EmotionChannels::ZERO },
+            EmotionChannels {
+                satisfaction: 1.0,
+                ..EmotionChannels::ZERO
+            },
             1.0,
         );
 
