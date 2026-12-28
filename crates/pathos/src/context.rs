@@ -37,7 +37,9 @@ impl AppraisalContext {
         if !self.expected_outcome_valence.is_finite()
             || !(-1.0..=1.0).contains(&self.expected_outcome_valence)
         {
-            return Err(ContextValidationError { field: "expected_outcome_valence" });
+            return Err(ContextValidationError {
+                field: "expected_outcome_valence",
+            });
         }
 
         let values = [
@@ -63,7 +65,11 @@ pub struct ContextValidationError {
 
 impl std::fmt::Display for ContextValidationError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "invalid appraisal context field '{}'", self.field)
+        write!(
+            formatter,
+            "invalid appraisal context field '{}'",
+            self.field
+        )
     }
 }
 
