@@ -388,10 +388,7 @@ mod tests {
     #[test]
     fn expired_drives_are_never_selected() {
         let mut arbitrator = DriveArbitrator::default();
-        let result = arbitrator.arbitrate(
-            &[drive(DriveKind::Explore, 1.0, 0.65, 100)],
-            100,
-        );
+        let result = arbitrator.arbitrate(&[drive(DriveKind::Explore, 1.0, 0.65, 100)], 100);
 
         assert!(result.selected.is_empty());
         assert_eq!(result.primary, None);
@@ -486,6 +483,58 @@ mod tests {
         );
 
         assert_eq!(result.primary, Some(DriveKind::Explore));
+    }
+
+    #[test]
+    fn verify_only_is_returned_as_primary_without_becoming_action_state() {
+        let mut arbitrator = DriveArbitrator::default();
+        let result = arbitrator.arbitrate(
+            &[drive(DriveKind::Verify, 0.8, 0.72, 10_000)],
+            100,
+        );
+
+        assert_eq!(result.primary, Some(DriveKind::Verify));
+        assert_eq!(result.selected[0].role, ArbitrationRole::Primary);
+        assert_eq!(arbitrator.current_primary(), None);
+    }
+
+    #[test]
+    fn small_challenger_can_switch_after_minimum_dwell() {
+        let mut arbitrator = DriveArbitrator::default();
+        arbitrator.arbitrate(&[drive(DriveKind::Explore, 0.8, 0.52, 10_000)], 100);
+        let result = arbitrator.arbitrate(
+            &[
+                drive(DriveKind::Explore, 0.8, 0.52, 10_000),
+                drive(DriveKind::Continue, 0.82, 0.533, 10_000),
+            ],
+            900,
+        );
+
+        assert_eq!(result.primary, Some(DriveKind::Continue));
+        assert!(result.switched);
+    }
+
+    #[test]
+    fn arbitration_thresholds_are_sanitized() {
+        let mut arbitrator = DriveArbitrator::new(ArbitrationConfig {
+            minimum_primary_score: f32::NAN,
+            verify_threshold: f32::INFINITY,
+            protect_threshold: -1.0,
+            switch_margin: 4.0,
+            minimum_dwell_ms: u64::MAX,
+        });
+
+        assert_eq!(arbitrator.config.minimum_primary_score, 0.0);
+        assert_eq!(arbitrator.config.verify_threshold, 0.0);
+        assert_eq!(arbitrator.config.protect_threshold, 0.0);
+        assert_eq!(arbitrator.config.switch_margin, 1.0);
+        assert_eq!(arbitrator.config.minimum_dwell_ms, 300_000);
+
+        let result = arbitrator.arbitrate(
+            &[drive(DriveKind::Protect, 0.9, 0.9, 10_000)],
+            100,
+        );
+        assert_eq!(result.primary, Some(DriveKind::Protect));
     }
 
     #[test]
