@@ -8,8 +8,8 @@ pub enum ExplorationAction {
     ExternalEffect,
 }
 
-/// Ownership and visibility are separate: public information can still belong
-/// to somebody, while an unknown resource must be treated conservatively.
+/// Explicit resource classification. The executor must not infer ownership
+/// from a Curiosity score, a URL, or the fact that content is publicly visible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResourceScope {
     Public,
@@ -137,11 +137,8 @@ impl ExplorationPolicy {
             return Ok(AuthorizationDecision::DeniedExpiredGrant);
         }
 
-        let private_scope = matches!(
-            request.scope,
-            ResourceScope::UserPrivate | ResourceScope::ThirdPartyPrivate
-        );
-        if private_scope && !grant.owner_consent {
+        let owner_consent_required = request.scope != ResourceScope::EgoOwned;
+        if owner_consent_required && !grant.owner_consent {
             return Ok(AuthorizationDecision::RequiresOwnerConsent);
         }
 
@@ -232,6 +229,19 @@ mod tests {
         assert_eq!(
             ExplorationPolicy.authorize(&req, Some(&correct)).unwrap(),
             AuthorizationDecision::Allowed
+        );
+    }
+
+    #[test]
+    fn public_visibility_does_not_authorize_modification() {
+        let req = request(ResourceScope::Public, ExplorationAction::Modify);
+        let no_owner_consent = PermissionGrant::from_verified_consent(
+            "resource-1".into(), ResourceScope::Public, ExplorationAction::Modify,
+            1_000, false, true
+        ).unwrap();
+        assert_eq!(
+            ExplorationPolicy.authorize(&req, Some(&no_owner_consent)).unwrap(),
+            AuthorizationDecision::RequiresOwnerConsent
         );
     }
 
