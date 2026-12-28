@@ -151,6 +151,9 @@ next = clamp(next, minimum, maximum)
 ### 6.1 好奇心
 
 ```text
+risk = threat_estimate * potential_impact
+severe_threat_penalty = risk * (0.5 + 0.5 * reliability)
+
 curiosity_signal =
   novelty
   * information_gain
@@ -176,12 +179,15 @@ boredom_signal =
 ### 6.3 危機感 / Alarm
 
 ```text
-risk = threat_estimate * potential_impact * urgency
-alarm_signal = risk * reliability
-verification_pressure = risk * uncertainty
+risk = threat_estimate * potential_impact
+alarm_signal = risk * (0.5 + 0.5 * reliability)
+anticipation_signal =
+  (uncertainty * 0.45 + urgency * 0.55)
+  * goal_relevance
+  * reliability
 ```
 
-危機感と検証要求を分ける。信頼できる危険情報は警戒を高め、信頼度が低く不確実な情報は追加確認を促す。alarm は危険の確定判定ではない。
+危機感と検証要求を分ける。信頼できる危険情報は警戒を高め、信頼度が低く不確実な情報は追加確認を促す。alarm は危険の確定判定ではない。 緊急度は対応の切迫度を表し、危険そのものの存在判定に掛け合わせない。緊急度が低くても重大な危険は警戒対象とする。
 
 ### 6.4 フラストレーション
 
