@@ -167,7 +167,11 @@ impl DriveArbitrator {
                         && is_action_drive(self.current_primary.unwrap())
                 });
 
-            let chosen = self.choose_primary(best, current_score, now_ms);
+            let chosen = if best.is_none() && verify_active {
+                Some(DriveKind::Verify)
+            } else {
+                self.choose_primary(best, current_score, now_ms)
+            };
 
             // Protect is handled above and never enters ordinary hysteresis.
             self.set_primary(chosen, now_ms);
@@ -182,14 +186,10 @@ impl DriveArbitrator {
                 }
             }
 
-            if verify_active {
+            if verify_active && self.current_primary != Some(DriveKind::Verify) {
                 selected.push(DriveSelection {
                     kind: DriveKind::Verify,
-                    role: if selected.is_empty() {
-                        ArbitrationRole::Primary
-                    } else {
-                        ArbitrationRole::Guard
-                    },
+                    role: ArbitrationRole::Guard,
                     score: verify.unwrap_or(0.0),
                 });
             }
