@@ -157,9 +157,7 @@ fn supports_drive(kind: DriveKind, impulses: EmotionChannels) -> bool {
 
     match kind {
         DriveKind::Explore => impulses.curiosity >= MIN_EVIDENCE,
-        DriveKind::Continue | DriveKind::Consolidate => {
-            impulses.satisfaction >= MIN_EVIDENCE
-        }
+        DriveKind::Continue | DriveKind::Consolidate => impulses.satisfaction >= MIN_EVIDENCE,
         DriveKind::SwitchTask => impulses.boredom >= MIN_EVIDENCE,
         DriveKind::Verify => {
             impulses.alarm >= MIN_EVIDENCE || impulses.anticipation >= MIN_EVIDENCE
@@ -177,9 +175,7 @@ fn reason_supports_drive(kind: DriveKind, reason: ReasonCode) -> bool {
             reason,
             ReasonCode::NovelInformation | ReasonCode::PredictionMismatch
         ),
-        DriveKind::Continue | DriveKind::Consolidate => {
-            reason == ReasonCode::GoalProgress
-        }
+        DriveKind::Continue | DriveKind::Consolidate => reason == ReasonCode::GoalProgress,
         DriveKind::SwitchTask => reason == ReasonCode::Stagnation,
         DriveKind::Verify => matches!(
             reason,
@@ -222,10 +218,7 @@ mod tests {
                 anticipation: 0.8,
                 ..EmotionChannels::ZERO
             },
-            reason_codes: vec![
-                ReasonCode::ThreatSignal,
-                ReasonCode::UncertainEvidence,
-            ],
+            reason_codes: vec![ReasonCode::ThreatSignal, ReasonCode::UncertainEvidence],
         }];
 
         let drives = DriveGenerator::default().generate(&state, 100, &evidence);
@@ -315,15 +308,9 @@ mod tests {
             .find(|drive| drive.kind == DriveKind::Continue)
             .unwrap();
 
-        assert_eq!(
-            explore.reason_codes,
-            vec![ReasonCode::NovelInformation]
-        );
+        assert_eq!(explore.reason_codes, vec![ReasonCode::NovelInformation]);
         assert_eq!(explore.origin_event_ids, vec!["curiosity-source"]);
-        assert_eq!(
-            continue_drive.origin_event_ids,
-            vec!["progress-source"]
-        );
+        assert_eq!(continue_drive.origin_event_ids, vec!["progress-source"]);
     }
 
     #[test]
@@ -342,10 +329,7 @@ mod tests {
             .find(|drive| drive.kind == DriveKind::Explore)
             .unwrap();
 
-        assert_eq!(
-            explore.reason_codes,
-            vec![ReasonCode::PersistentState]
-        );
+        assert_eq!(explore.reason_codes, vec![ReasonCode::PersistentState]);
         assert!(explore.origin_event_ids.is_empty());
     }
 }
