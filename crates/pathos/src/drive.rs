@@ -46,8 +46,7 @@ impl DriveGenerator {
     ) -> Vec<Drive> {
         let affect = state.effective_channels();
         let uncertainty = finite_unit(state.dimensions.uncertainty);
-        let confidence = finite_unit(state.evidence_confidence)
-            * (1.0 - uncertainty * 0.5);
+        let confidence = finite_unit(state.evidence_confidence) * (1.0 - uncertainty * 0.5);
         let minimum_intensity = if self.minimum_intensity.is_finite() {
             self.minimum_intensity.clamp(0.0, 1.0)
         } else {
@@ -60,13 +59,37 @@ impl DriveGenerator {
             .clamp(0.0, 1.0);
 
         let candidates = [
-            (DriveKind::Explore, affect.curiosity * (1.0 - affect.alarm * 0.70), vec![ReasonCode::NovelInformation]),
-            (DriveKind::Continue, affect.satisfaction, vec![ReasonCode::GoalProgress]),
-            (DriveKind::SwitchTask, affect.boredom * (1.0 - affect.alarm * 0.50), vec![ReasonCode::Stagnation]),
-            (DriveKind::Verify, verify, vec![ReasonCode::ThreatSignal, ReasonCode::UncertainEvidence]),
+            (
+                DriveKind::Explore,
+                affect.curiosity * (1.0 - affect.alarm * 0.70),
+                vec![ReasonCode::NovelInformation],
+            ),
+            (
+                DriveKind::Continue,
+                affect.satisfaction,
+                vec![ReasonCode::GoalProgress],
+            ),
+            (
+                DriveKind::SwitchTask,
+                affect.boredom * (1.0 - affect.alarm * 0.50),
+                vec![ReasonCode::Stagnation],
+            ),
+            (
+                DriveKind::Verify,
+                verify,
+                vec![ReasonCode::ThreatSignal, ReasonCode::UncertainEvidence],
+            ),
             (DriveKind::Protect, protect, vec![ReasonCode::ThreatSignal]),
-            (DriveKind::Replan, (affect.frustration * 0.80 + affect.boredom * 0.15).clamp(0.0, 1.0), vec![ReasonCode::RepeatedObstruction]),
-            (DriveKind::Consolidate, affect.satisfaction * 0.55, vec![ReasonCode::GoalProgress]),
+            (
+                DriveKind::Replan,
+                (affect.frustration * 0.80 + affect.boredom * 0.15).clamp(0.0, 1.0),
+                vec![ReasonCode::RepeatedObstruction],
+            ),
+            (
+                DriveKind::Consolidate,
+                affect.satisfaction * 0.55,
+                vec![ReasonCode::GoalProgress],
+            ),
         ];
 
         candidates
@@ -108,7 +131,10 @@ mod tests {
     #[test]
     fn alarm_produces_verify_and_protect_drives() {
         let state = AffectState {
-            phasic: EmotionChannels { alarm: 1.0, ..EmotionChannels::ZERO },
+            phasic: EmotionChannels {
+                alarm: 1.0,
+                ..EmotionChannels::ZERO
+            },
             dimensions: AffectDimensions {
                 uncertainty: 0.8,
                 ..AffectDimensions::resting()
