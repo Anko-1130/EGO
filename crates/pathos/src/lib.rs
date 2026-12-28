@@ -6,9 +6,9 @@
 //! time-dependent affect states and explainable intrinsic-drive requests.
 
 mod appraisal;
+mod arbitration;
 mod boundary;
 mod context;
-mod arbitration;
 mod drive;
 mod dynamics;
 mod engine;
@@ -18,18 +18,18 @@ mod personality;
 
 pub use appraisal::{
     AffectAppraisalBreakdown, AlarmBreakdown, AnticipationBreakdown, AppraisalEngine,
-    AppraisalError, AppraisalResult, BoredomBreakdown, CuriosityBreakdown,
-    FrustrationBreakdown, SatisfactionBreakdown,
+    AppraisalError, AppraisalResult, BoredomBreakdown, CuriosityBreakdown, FrustrationBreakdown,
+    SatisfactionBreakdown,
+};
+pub use arbitration::{
+    ArbitrationConfig, ArbitrationResult, ArbitrationRole, DriveArbitrator, DriveScore,
+    DriveSelection,
 };
 pub use boundary::{
     AuthorizationDecision, BoundaryValidationError, ExplorationAction, ExplorationPolicy,
     ExplorationRequest, PermissionGrant, ResourceScope,
 };
 pub use context::{AppraisalContext, ContextValidationError};
-pub use arbitration::{
-    ArbitrationConfig, ArbitrationResult, ArbitrationRole, DriveArbitrator, DriveScore,
-    DriveSelection,
-};
 pub use drive::{Drive, DriveEvidence, DriveGenerator, DriveKind};
 pub use dynamics::{AffectDynamics, DynamicsConfig, DynamicsError};
 pub use engine::{AffectEngine, AffectSnapshot, EngineConfig, IngestResult};
