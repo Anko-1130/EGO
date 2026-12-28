@@ -1,5 +1,5 @@
 use crate::appraisal::AppraisalResult;
-use crate::model::{AffectState, EmotionChannels};
+use crate::model::{lerp, AffectState, EmotionChannels};
 
 #[derive(Debug, Clone, Copy)]
 pub struct DynamicsConfig {
@@ -84,6 +84,11 @@ impl AffectDynamics {
         state.episode.add_scaled(appraisal.impulses, self.config.episode_gain);
         state.dimensions.approach(
             appraisal.dimension_targets,
+            self.config.event_dimension_gain,
+        );
+        state.evidence_confidence = lerp(
+            state.evidence_confidence,
+            appraisal.evidence_confidence.clamp(0.0, 1.0),
             self.config.event_dimension_gain,
         );
     }
