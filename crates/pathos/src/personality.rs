@@ -140,11 +140,18 @@ impl PersonalityProfile {
         self.traits.openness = approach(self.traits.openness, assessed.openness, amount);
         self.traits.persistence = approach(self.traits.persistence, assessed.persistence, amount);
         self.traits.caution = approach(self.traits.caution, assessed.caution, amount);
-        self.traits.deliberation = approach(self.traits.deliberation, assessed.deliberation, amount);
-        self.traits.frustration_tolerance =
-            approach(self.traits.frustration_tolerance, assessed.frustration_tolerance, amount);
-        self.traits.emotional_reactivity =
-            approach(self.traits.emotional_reactivity, assessed.emotional_reactivity, amount);
+        self.traits.deliberation =
+            approach(self.traits.deliberation, assessed.deliberation, amount);
+        self.traits.frustration_tolerance = approach(
+            self.traits.frustration_tolerance,
+            assessed.frustration_tolerance,
+            amount,
+        );
+        self.traits.emotional_reactivity = approach(
+            self.traits.emotional_reactivity,
+            assessed.emotional_reactivity,
+            amount,
+        );
         self.evidence_confidence = self.evidence_confidence.max(evidence_confidence);
         self.revision = self.revision.saturating_add(1);
         Ok(())
@@ -165,9 +172,17 @@ pub enum PersonalityError {
 impl std::fmt::Display for PersonalityError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InvalidTrait { field } => write!(formatter, "invalid personality trait '{field}'"),
-            Self::InvalidConfidence => write!(formatter, "personality evidence confidence must be finite and within [0, 1]"),
-            Self::InsufficientEvidence => write!(formatter, "personality update requires evidence confidence >= 0.6"),
+            Self::InvalidTrait { field } => {
+                write!(formatter, "invalid personality trait '{field}'")
+            }
+            Self::InvalidConfidence => write!(
+                formatter,
+                "personality evidence confidence must be finite and within [0, 1]"
+            ),
+            Self::InsufficientEvidence => write!(
+                formatter,
+                "personality update requires evidence confidence >= 0.6"
+            ),
         }
     }
 }
@@ -191,7 +206,10 @@ mod tests {
         let before = profile;
         assert_eq!(
             profile.consolidate_from_pecp(
-                PersonalityTraits { openness: 1.0, ..PersonalityTraits::default() },
+                PersonalityTraits {
+                    openness: 1.0,
+                    ..PersonalityTraits::default()
+                },
                 0.59
             ),
             Err(PersonalityError::InsufficientEvidence)
@@ -202,10 +220,15 @@ mod tests {
     #[test]
     fn personality_changes_slowly_only_after_pecp_consolidation() {
         let mut profile = PersonalityProfile::default();
-        profile.consolidate_from_pecp(
-            PersonalityTraits { openness: 1.0, ..PersonalityTraits::default() },
-            1.0
-        ).unwrap();
+        profile
+            .consolidate_from_pecp(
+                PersonalityTraits {
+                    openness: 1.0,
+                    ..PersonalityTraits::default()
+                },
+                1.0,
+            )
+            .unwrap();
         assert!((profile.traits().openness - 0.51).abs() < 0.0001);
         assert_eq!(profile.revision(), 1);
     }
@@ -216,6 +239,9 @@ mod tests {
             caution: f32::NAN,
             ..PersonalityTraits::default()
         });
-        assert_eq!(result.unwrap_err(), PersonalityError::InvalidTrait { field: "caution" });
+        assert_eq!(
+            result.unwrap_err(),
+            PersonalityError::InvalidTrait { field: "caution" }
+        );
     }
 }
