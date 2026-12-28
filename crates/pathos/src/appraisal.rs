@@ -113,7 +113,7 @@ impl AppraisalEngine {
         context: &AppraisalContext,
         personality: PersonalityTraits,
     ) -> AppraisalResult {
-        let information_gap = (1.0 - context.learning_progress).clamp(0.0, 1.0);
+        let information_gap = context.information_gap;
         let information_value =
             (event.information_gain * event.goal_relevance * context.task_value).clamp(0.0, 1.0);
         let curiosity_parts = CuriosityBreakdown {
@@ -207,13 +207,13 @@ impl AppraisalEngine {
             blocked_progress: ((1.0 - event.progress) * event.obstruction).clamp(0.0, 1.0),
         };
         let frustration = (event.obstruction
-            * event.repeated_failure
+            * (0.4 + 0.6 * event.repeated_failure)
             * event.goal_relevance
             * event.reliability
             * (0.65 + 0.35 * event.controllability)
             * (0.8 + 0.2 * frustration_parts.blocked_progress)
             * personality.frustration_sensitivity())
-            .clamp(0.0, 1.0);
+        .clamp(0.0, 1.0);
 
         let satisfaction_parts = SatisfactionBreakdown {
             goal_progress: event.progress,
@@ -228,7 +228,8 @@ impl AppraisalEngine {
             * event.reliability
             * (0.65 + 0.35 * satisfaction_parts.prediction_success)
             * personality.satisfaction_sensitivity()
-            * (0.65 + 0.20 * satisfaction_parts.prediction_success
+            * (0.65
+                + 0.20 * satisfaction_parts.prediction_success
                 + 0.15 * satisfaction_parts.learning_progress)
             * personality.reactivity_sensitivity())
         .clamp(0.0, 1.0);
