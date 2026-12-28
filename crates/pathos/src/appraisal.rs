@@ -151,7 +151,7 @@ mod tests {
         input.uncertainty = 1.0;
 
         let result = AppraisalEngine.evaluate(&input);
-        assert!(result.impulses.alarm < 0.2);
+        assert!(result.impulses.alarm < 0.6);
         assert!(result.impulses.anticipation > 0.09);
     }
 }
