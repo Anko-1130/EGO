@@ -6,7 +6,8 @@ use crate::model::{AffectDimensions, EmotionChannels, ReasonCode};
 pub struct AppraisalResult {
     pub impulses: EmotionChannels,
     pub dimension_targets: AffectDimensions,
-    pub reasons: [Option<ReasonCode>; 4],
+    pub evidence_confidence: f32,
+    pub reasons: [Option<ReasonCode>; 7],
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -60,6 +61,10 @@ impl AppraisalEngine {
                 .then_some(ReasonCode::PredictionMismatch),
             (boredom >= 0.05).then_some(ReasonCode::Stagnation),
             (alarm >= 0.05).then_some(ReasonCode::ThreatSignal),
+            (event.uncertainty >= 0.5 && risk > 0.0)
+                .then_some(ReasonCode::UncertainEvidence),
+            (frustration >= 0.05).then_some(ReasonCode::RepeatedObstruction),
+            (satisfaction >= 0.05).then_some(ReasonCode::GoalProgress),
         ];
 
         AppraisalResult {
@@ -80,6 +85,7 @@ impl AppraisalEngine {
                 coherence: 1.0 - event.prediction_error,
                 novelty: event.novelty,
             },
+            evidence_confidence: event.reliability,
             reasons,
         }
     }
