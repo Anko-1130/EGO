@@ -1,7 +1,7 @@
 use std::collections::{HashSet, VecDeque};
 
 use crate::appraisal::AppraisalEngine;
-use crate::drive::{Drive, DriveGenerator};
+use crate::drive::{Drive, DriveEvidence, DriveGenerator};
 use crate::dynamics::{AffectDynamics, DynamicsConfig, DynamicsError};
 use crate::event::{AffectEvent, EventValidationError};
 use crate::model::AffectState;
@@ -75,7 +75,7 @@ pub struct AffectEngine {
     drive_generator: DriveGenerator,
     seen_event_ids: HashSet<String>,
     seen_event_order: VecDeque<String>,
-    recent_event_ids: VecDeque<String>,
+    recent_evidence: VecDeque<DriveEvidence>,
     seen_capacity: usize,
     recent_capacity: usize,
 }
@@ -99,7 +99,7 @@ impl AffectEngine {
             drive_generator: config.drive_generator,
             seen_event_ids: HashSet::with_capacity(seen_capacity),
             seen_event_order: VecDeque::with_capacity(seen_capacity),
-            recent_event_ids: VecDeque::with_capacity(recent_capacity),
+            recent_evidence: VecDeque::with_capacity(recent_capacity),
             seen_capacity,
             recent_capacity,
         }
@@ -111,10 +111,10 @@ impl AffectEngine {
 
     pub fn snapshot(&self) -> AffectSnapshot {
         let now_ms = self.state.last_updated_at_ms.unwrap_or(0);
-        let origins: Vec<String> = self.recent_event_ids.iter().cloned().collect();
+        let evidence: Vec<DriveEvidence> = self.recent_evidence.iter().cloned().collect();
         AffectSnapshot {
             state: self.state.clone(),
-            drives: self.drive_generator.generate(&self.state, now_ms, &origins),
+            drives: self.drive_generator.generate(&self.state, now_ms, &evidence),
         }
     }
 
@@ -130,12 +130,17 @@ impl AffectEngine {
         self.dynamics
             .advance_to(&mut self.state, event.occurred_at_ms)?;
         let appraisal = self.appraisal.evaluate(&event)?;
+        let evidence = DriveEvidence {
+            event_id: event.event_id.clone(),
+            impulses: appraisal.impulses,
+            reason_codes: appraisal.reasons.into_iter().flatten().collect(),
+        };
         self.dynamics.apply(&mut self.state, appraisal);
 
-        self.remember_event(event.event_id.clone());
-        self.recent_event_ids.push_back(event.event_id);
-        while self.recent_event_ids.len() > self.recent_capacity {
-            self.recent_event_ids.pop_front();
+        self.remember_event(event.event_id);
+        self.recent_evidence.push_back(evidence);
+        while self.recent_evidence.len() > self.recent_capacity {
+            self.recent_evidence.pop_front();
         }
 
         Ok(IngestResult::Applied(self.snapshot()))
@@ -247,6 +252,36 @@ mod tests {
             .drives
             .iter()
             .any(|drive| drive.kind == DriveKind::Explore));
+    }
+
+    #[test]
+    fn drive_provenance_tracks_only_matching_event_contributions() {
+        let mut engine = AffectEngine::default();
+        engine.ingest(event("curiosity-source", 100)).unwrap();
+
+        let mut progress = event("progress-source", 200);
+        progress.novelty = 0.0;
+        progress.information_gain = 0.0;
+        progress.progress = 1.0;
+        progress.outcome_confidence = 1.0;
+        engine.ingest(progress).unwrap();
+
+        let snapshot = engine.snapshot();
+        let explore = snapshot
+            .drives
+            .iter()
+            .find(|drive| drive.kind == DriveKind::Explore)
+            .unwrap();
+        let continue_drive = snapshot
+            .drives
+            .iter()
+            .find(|drive| drive.kind == DriveKind::Continue)
+            .unwrap();
+
+        assert_eq!(explore.origin_event_ids, vec!["curiosity-source"]);
+        assert_eq!(continue_drive.origin_event_ids, vec!["progress-source"]);
+        assert!(explore.reason_codes.contains(&crate::ReasonCode::NovelInformation));
+        assert!(continue_drive.reason_codes.contains(&crate::ReasonCode::GoalProgress));
     }
 
     #[test]
