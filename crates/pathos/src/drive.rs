@@ -1,4 +1,4 @@
-use crate::model::{AffectState, ReasonCode};
+use crate::model::{finite_unit, AffectState, ReasonCode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DriveKind {
@@ -45,9 +45,9 @@ impl DriveGenerator {
         origin_event_ids: &[String],
     ) -> Vec<Drive> {
         let affect = state.effective_channels();
-        let uncertainty = state.dimensions.uncertainty;
-        let confidence = (state.evidence_confidence * (1.0 - uncertainty * 0.5))
-            .clamp(0.0, 1.0);
+        let uncertainty = finite_unit(state.dimensions.uncertainty);
+        let confidence = finite_unit(state.evidence_confidence)
+            * (1.0 - uncertainty * 0.5);
         let minimum_intensity = if self.minimum_intensity.is_finite() {
             self.minimum_intensity.clamp(0.0, 1.0)
         } else {
