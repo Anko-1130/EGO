@@ -1,6 +1,8 @@
 use std::collections::{HashSet, VecDeque};
 
-use crate::appraisal::AppraisalEngine;
+use crate::appraisal::{AffectAppraisalBreakdown, AppraisalEngine, AppraisalError};
+use crate::context::{AppraisalContext, ContextValidationError};
+use crate::personality::{PersonalityError, PersonalityProfile, PersonalityTraits};
 use crate::arbitration::{ArbitrationConfig, ArbitrationResult, DriveArbitrator};
 use crate::drive::{Drive, DriveEvidence, DriveGenerator};
 use crate::dynamics::{AffectDynamics, DynamicsConfig, DynamicsError};
@@ -14,6 +16,7 @@ pub struct EngineConfig {
     pub recent_event_capacity: usize,
     pub drive_generator: DriveGenerator,
     pub arbitration: ArbitrationConfig,
+    pub personality: PersonalityProfile,
 }
 
 impl Default for EngineConfig {
@@ -24,6 +27,7 @@ impl Default for EngineConfig {
             recent_event_capacity: 8,
             drive_generator: DriveGenerator::default(),
             arbitration: ArbitrationConfig::default(),
+            personality: PersonalityProfile::default(),
         }
     }
 }
@@ -32,6 +36,10 @@ impl Default for EngineConfig {
 pub struct AffectSnapshot {
     pub state: AffectState,
     pub drives: Vec<Drive>,
+    /// The stable disposition profile is separate from transient affect.
+    pub personality: PersonalityProfile,
+    /// Explainable sub-factors from the most recently accepted event.
+    pub last_appraisal: Option<AffectAppraisalBreakdown>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -43,6 +51,8 @@ pub enum IngestResult {
 #[derive(Debug)]
 pub enum EngineError {
     InvalidEvent(EventValidationError),
+    InvalidContext(ContextValidationError),
+    InvalidPersonality(PersonalityError),
     Dynamics(DynamicsError),
 }
 
@@ -50,6 +60,8 @@ impl std::fmt::Display for EngineError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidEvent(error) => write!(formatter, "{error}"),
+            Self::InvalidContext(error) => write!(formatter, "{error}"),
+            Self::InvalidPersonality(error) => write!(formatter, "{error}"),
             Self::Dynamics(error) => write!(formatter, "{error}"),
         }
     }
@@ -60,6 +72,28 @@ impl std::error::Error for EngineError {}
 impl From<EventValidationError> for EngineError {
     fn from(error: EventValidationError) -> Self {
         Self::InvalidEvent(error)
+    }
+}
+
+impl From<ContextValidationError> for EngineError {
+    fn from(error: ContextValidationError) -> Self {
+        Self::InvalidContext(error)
+    }
+}
+
+impl From<PersonalityError> for EngineError {
+    fn from(error: PersonalityError) -> Self {
+        Self::InvalidPersonality(error)
+    }
+}
+
+impl From<AppraisalError> for EngineError {
+    fn from(error: AppraisalError) -> Self {
+        match error {
+            AppraisalError::InvalidEvent(error) => Self::InvalidEvent(error),
+            AppraisalError::InvalidContext(error) => Self::InvalidContext(error),
+            AppraisalError::InvalidPersonality(error) => Self::InvalidPersonality(error),
+        }
     }
 }
 
@@ -77,6 +111,8 @@ pub struct AffectEngine {
     dynamics: AffectDynamics,
     drive_generator: DriveGenerator,
     arbitrator: DriveArbitrator,
+    personality: PersonalityProfile,
+    last_appraisal: Option<AffectAppraisalBreakdown>,
     seen_event_ids: HashSet<String>,
     seen_event_order: VecDeque<String>,
     recent_evidence: VecDeque<DriveEvidence>,
@@ -102,6 +138,8 @@ impl AffectEngine {
             dynamics: AffectDynamics::new(config.dynamics),
             drive_generator: config.drive_generator,
             arbitrator: DriveArbitrator::new(config.arbitration),
+            personality: config.personality,
+            last_appraisal: None,
             seen_event_ids: HashSet::with_capacity(seen_capacity),
             seen_event_order: VecDeque::with_capacity(seen_capacity),
             recent_evidence: VecDeque::with_capacity(recent_capacity),
@@ -114,6 +152,27 @@ impl AffectEngine {
         &self.state
     }
 
+    pub fn personality(&self) -> PersonalityProfile {
+        self.personality
+    }
+
+    /// Replace the active disposition with a previously validated profile.
+    /// This is an explicit configuration operation, not an emotional reaction.
+    pub fn set_personality(&mut self, profile: PersonalityProfile) {
+        self.personality = profile;
+    }
+
+    /// Consolidate only a PECP-assessed trait estimate. Ordinary events never
+    /// change personality; each accepted update is deliberately rate-limited.
+    pub fn consolidate_personality(
+        &mut self,
+        assessed: PersonalityTraits,
+        evidence_confidence: f32,
+    ) -> Result<(), PersonalityError> {
+        self.personality
+            .consolidate_from_pecp(assessed, evidence_confidence)
+    }
+
     pub fn snapshot(&self) -> AffectSnapshot {
         let now_ms = self.state.last_updated_at_ms.unwrap_or(0);
         let evidence: Vec<DriveEvidence> = self.recent_evidence.iter().cloned().collect();
@@ -122,6 +181,8 @@ impl AffectEngine {
             drives: self
                 .drive_generator
                 .generate(&self.state, now_ms, &evidence),
+            personality: self.personality,
+            last_appraisal: self.last_appraisal,
         }
     }
 
@@ -136,7 +197,20 @@ impl AffectEngine {
     }
 
     pub fn ingest(&mut self, event: AffectEvent) -> Result<IngestResult, EngineError> {
+        let context = AppraisalContext::from_event(&event);
+        self.ingest_with_context(event, context)
+    }
+
+    /// Ingest an observation with explicit forecast and learning context.
+    /// Context validation happens before state mutation, so invalid input cannot
+    /// partially advance the affect state.
+    pub fn ingest_with_context(
+        &mut self,
+        event: AffectEvent,
+        context: AppraisalContext,
+    ) -> Result<IngestResult, EngineError> {
         event.validate()?;
+        context.validate()?;
 
         if self.seen_event_ids.contains(&event.event_id) {
             return Ok(IngestResult::Duplicate {
@@ -144,15 +218,19 @@ impl AffectEngine {
             });
         }
 
+        let appraisal = self
+            .appraisal
+            .evaluate_with_context(&event, &context, self.personality.traits())?;
+
         self.dynamics
             .advance_to(&mut self.state, event.occurred_at_ms)?;
-        let appraisal = self.appraisal.evaluate(&event)?;
         let evidence = DriveEvidence {
             event_id: event.event_id.clone(),
             impulses: appraisal.impulses,
             reason_codes: appraisal.reasons.into_iter().flatten().collect(),
         };
         self.dynamics.apply(&mut self.state, appraisal);
+        self.last_appraisal = Some(appraisal.breakdown);
 
         self.remember_event(event.event_id);
         self.recent_evidence.push_back(evidence);
