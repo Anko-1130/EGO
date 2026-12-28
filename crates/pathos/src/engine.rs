@@ -122,10 +122,13 @@ impl AffectEngine {
         event.validate()?;
 
         if self.seen_event_ids.contains(&event.event_id) {
-            return Ok(IngestResult::Duplicate { event_id: event.event_id });
+            return Ok(IngestResult::Duplicate {
+                event_id: event.event_id,
+            });
         }
 
-        self.dynamics.advance_to(&mut self.state, event.occurred_at_ms)?;
+        self.dynamics
+            .advance_to(&mut self.state, event.occurred_at_ms)?;
         let appraisal = self.appraisal.evaluate(&event)?;
         self.dynamics.apply(&mut self.state, appraisal);
 
@@ -213,7 +216,12 @@ mod tests {
         let before = engine.snapshot();
 
         let result = engine.ingest(event("same", 100)).unwrap();
-        assert_eq!(result, IngestResult::Duplicate { event_id: "same".into() });
+        assert_eq!(
+            result,
+            IngestResult::Duplicate {
+                event_id: "same".into()
+            }
+        );
         assert_eq!(engine.snapshot(), before);
     }
 
@@ -235,7 +243,10 @@ mod tests {
             IngestResult::Duplicate { .. } => panic!("unexpected duplicate"),
         };
 
-        assert!(snapshot.drives.iter().any(|drive| drive.kind == DriveKind::Explore));
+        assert!(snapshot
+            .drives
+            .iter()
+            .any(|drive| drive.kind == DriveKind::Explore));
     }
 
     #[test]
