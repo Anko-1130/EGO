@@ -145,7 +145,8 @@ impl ExplorationPolicy {
         let needs_confirmation = matches!(
             request.action,
             ExplorationAction::Delete | ExplorationAction::ExternalEffect
-        ) || (request.action == ExplorationAction::Modify && !request.reversible);
+        ) || (request.action == ExplorationAction::Modify
+            && !request.reversible);
         if needs_confirmation && !grant.explicit_confirmation {
             return Ok(AuthorizationDecision::RequiresExplicitConfirmation);
         }
@@ -187,16 +188,19 @@ mod tests {
             1_000,
             true,
             confirmed,
-        ).unwrap()
+        )
+        .unwrap()
     }
 
     #[test]
     fn curiosity_can_observe_public_information_without_extra_permission() {
         assert_eq!(
-            ExplorationPolicy.authorize(
-                &request(ResourceScope::Public, ExplorationAction::Read),
-                None
-            ).unwrap(),
+            ExplorationPolicy
+                .authorize(
+                    &request(ResourceScope::Public, ExplorationAction::Read),
+                    None
+                )
+                .unwrap(),
             AuthorizationDecision::Allowed
         );
     }
@@ -209,10 +213,16 @@ mod tests {
             AuthorizationDecision::RequiresOwnerConsent
         );
         assert_eq!(
-            ExplorationPolicy.authorize(
-                &req,
-                Some(&grant(ResourceScope::ThirdPartyPrivate, ExplorationAction::Read, true))
-            ).unwrap(),
+            ExplorationPolicy
+                .authorize(
+                    &req,
+                    Some(&grant(
+                        ResourceScope::ThirdPartyPrivate,
+                        ExplorationAction::Read,
+                        true
+                    ))
+                )
+                .unwrap(),
             AuthorizationDecision::Allowed
         );
     }
@@ -251,7 +261,9 @@ mod tests {
         req.reversible = false;
         let unconfirmed = grant(ResourceScope::UserPrivate, ExplorationAction::Delete, false);
         assert_eq!(
-            ExplorationPolicy.authorize(&req, Some(&unconfirmed)).unwrap(),
+            ExplorationPolicy
+                .authorize(&req, Some(&unconfirmed))
+                .unwrap(),
             AuthorizationDecision::RequiresExplicitConfirmation
         );
         let confirmed = grant(ResourceScope::UserPrivate, ExplorationAction::Delete, true);
@@ -281,9 +293,14 @@ mod tests {
         );
 
         let expired = PermissionGrant::from_verified_consent(
-            "resource-1".into(), ResourceScope::UserPrivate, ExplorationAction::Read,
-            100, true, false
-        ).unwrap();
+            "resource-1".into(),
+            ResourceScope::UserPrivate,
+            ExplorationAction::Read,
+            100,
+            true,
+            false,
+        )
+        .unwrap();
         assert_eq!(
             ExplorationPolicy.authorize(&req, Some(&expired)).unwrap(),
             AuthorizationDecision::DeniedExpiredGrant
