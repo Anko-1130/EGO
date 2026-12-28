@@ -88,8 +88,10 @@ impl Default for AffectEngine {
 
 impl AffectEngine {
     pub fn new(config: EngineConfig) -> Self {
-        let seen_capacity = config.seen_event_capacity.max(1);
-        let recent_capacity = config.recent_event_capacity.max(1);
+        // Prevent an accidental or untrusted configuration from reserving
+        // unbounded memory for event de-duplication and provenance.
+        let seen_capacity = config.seen_event_capacity.clamp(1, 65_536);
+        let recent_capacity = config.recent_event_capacity.clamp(1, 1_024);
         Self {
             state: AffectState::default(),
             appraisal: AppraisalEngine,
