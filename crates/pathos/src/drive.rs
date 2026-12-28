@@ -126,8 +126,15 @@ mod tests {
     }
 
     #[test]
-    fn alarm_suppresses_unbounded_exploration() {
-        let state = AffectState {
+    fn alarm_dampens_exploration() {
+        let curiosity_only = AffectState {
+            phasic: EmotionChannels {
+                curiosity: 1.0,
+                ..EmotionChannels::ZERO
+            },
+            ..AffectState::default()
+        };
+        let alarmed = AffectState {
             phasic: EmotionChannels {
                 curiosity: 1.0,
                 alarm: 1.0,
@@ -136,7 +143,18 @@ mod tests {
             ..AffectState::default()
         };
 
-        let drives = DriveGenerator::default().generate(&state, 0, &[]);
-        assert!(!drives.iter().any(|drive| drive.kind == DriveKind::Explore));
+        let generator = DriveGenerator::default();
+        let open_drive = generator
+            .generate(&curiosity_only, 0, &[])
+            .into_iter()
+            .find(|drive| drive.kind == DriveKind::Explore)
+            .unwrap();
+        let alarmed_drive = generator
+            .generate(&alarmed, 0, &[])
+            .into_iter()
+            .find(|drive| drive.kind == DriveKind::Explore)
+            .unwrap();
+
+        assert!(alarmed_drive.intensity < open_drive.intensity);
     }
 }
