@@ -13,7 +13,7 @@ mod event;
 mod model;
 
 pub use appraisal::{AppraisalEngine, AppraisalResult};
-pub use drive::{Drive, DriveGenerator, DriveKind};
+pub use drive::{Drive, DriveEvidence, DriveGenerator, DriveKind};
 pub use dynamics::{AffectDynamics, DynamicsConfig, DynamicsError};
 pub use engine::{AffectEngine, AffectSnapshot, EngineConfig, IngestResult};
 pub use event::{AffectEvent, EventValidationError};
