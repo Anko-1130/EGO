@@ -163,11 +163,12 @@ impl AppraisalEngine {
             imminence: event.urgency,
             evidence_confidence: event.reliability,
             irreversibility: 1.0 - event.controllability,
-            verification_pressure: (risk
+            verification_pressure: ((risk
                 * (0.4 + 0.6 * event.uncertainty)
                 * (1.0 - 0.5 * event.reliability)
+                + event.uncertainty * (0.1 + 0.4 * (1.0 - event.reliability))
                 + 0.15 * event.uncertainty * event.prediction_error)
-                * (0.8 + 0.2 * (1.0 - event.controllability))
+                * (0.8 + 0.2 * (1.0 - event.controllability)))
                 .clamp(0.0, 1.0),
         };
         let alarm = (risk
