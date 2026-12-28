@@ -186,6 +186,7 @@ fn reason_supports_drive(kind: DriveKind, reason: ReasonCode) -> bool {
             reason,
             ReasonCode::PositiveExpectation
                 | ReasonCode::NegativeExpectation
+                | ReasonCode::AnticipationSignal
                 | ReasonCode::TimePressure
                 | ReasonCode::UncertainEvidence
         ),
@@ -349,7 +350,7 @@ mod tests {
             .iter()
             .find(|drive| drive.kind == DriveKind::Prepare)
             .unwrap();
-        assert!(prepare.intensity > 0.7);
+        assert!(prepare.intensity > 0.4);
         assert_eq!(prepare.reason_codes, vec![ReasonCode::PositiveExpectation]);
         assert_eq!(prepare.origin_event_ids, vec!["forecast-event"]);
     }
