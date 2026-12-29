@@ -417,7 +417,6 @@ mod tests {
         assert_eq!(telemetry.reference_count, 1);
     }
 
-
     #[test]
     fn retrieved_knowledge_is_labelled_and_proposed_plan_is_exposed() {
         let (reply, _) = generate(
