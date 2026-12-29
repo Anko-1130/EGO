@@ -1254,14 +1254,18 @@ fn resolve_references(
                     resolved: true,
                 });
             } else {
-                let alternatives: Vec<String> = local_ranked.iter().take(3)
-                    .map(|(name, _)| name.clone()).collect();
+                let alternatives: Vec<String> = local_ranked
+                    .iter()
+                    .take(3)
+                    .map(|(name, _)| name.clone())
+                    .collect();
                 ambiguities.push(Ambiguity {
                     kind: AmbiguityKind::Coreference,
                     expression: expression.clone(),
                     alternatives,
                     score_gap: gap,
-                    explanation: "先行詞候補の優位性が不足しているため、照応先を確定しない。".into(),
+                    explanation: "先行詞候補の優位性が不足しているため、照応先を確定しない。"
+                        .into(),
                 });
                 references.push(ReferenceCandidate {
                     expression,
