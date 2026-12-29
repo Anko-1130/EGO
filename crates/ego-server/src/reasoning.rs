@@ -177,6 +177,8 @@ mod tests {
         let c = ReasoningControl { verification: 0.9, ..ReasoningControl::default() };
         let (_, telemetry) = generate(ReasoningPolicy::Auto, "", &[], "計画を検証してください", c, &LearningState::default());
         assert!(telemetry.drive_triggered_deliberation);
-        assert_eq!(telemetry.review_budget, 2);
+        assert_eq!(telemetry.review_budget, 0);
+        assert_eq!(telemetry.review_performed, false);
+        assert!(telemetry.mode.contains("deliberation"));
     }
 }
