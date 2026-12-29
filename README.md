@@ -42,7 +42,7 @@ PATHOSは感情ラベルを出す分類器ではなく、出来事を評価し�
 - **Transformer**：因果マスク付きMulti-Head Self-Attention、RoPE、RMSNorm、SwiGLU、残差接続、Embedding共有出力層。
 - **Generation**：Greedy、temperature、top-k、top-p、repetition penalty、EOS停止、コンテキスト上限。
 - **Incremental inference**：各層のKey/Value cacheで新規トークンのみを計算し、コンテキスト窓の更新時は保持窓を再構築。
-- **INT8 inference weights**：出力チャネル単位の対称量子化で推論用重みを圧縮し、サーバー起動時に一度だけ変換して複数ワーカーで共有。演算はFP32累積で、専用整数dotカーネルではありません。
+- **INT8 inference weights**：出力チャネル単位の対称量子化で推論用重みを圧縮し、サーバー起動時に一度だけ変換して複数ワーカーで共有。活性値も動的INT8化し、スカラーINT8×INT8・INT64累積で射影します。ARM NEON専用SIMDは未実装です。
 - **Training**：Next-token cross entropy、AdamW、gradient clipping、warmup、cosine learning-rate decay、コーパスシャッフル。会話JSONLではユーザー／システム文脈を保持し、assistant応答だけに損失を適用する教師あり会話微調整（SFT）にも対応。
 - **Evaluation**：held-out cross entropyとperplexity。
 - **Checkpoint**：学習用FP32形式と推論用INT8形式（AOIQ8V01）を分離。どちらもTokenizer・モデル構成・形式バージョン・整合性チェックを含み、temporary file、fsync、atomic renameで保存。サーバーは形式を自動判定し、Q8形式ならFP32モデルを再構築せず直接ロード。
