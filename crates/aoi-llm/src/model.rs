@@ -143,6 +143,12 @@ pub struct NativeTransformer {
     final_norm: Tensor,
 }
 
+/// Persistent inference-only model with symmetric per-channel INT8 weights.
+/// Training remains FP32; convert once at runtime load and reuse for all requests.
+pub struct QuantizedNativeTransformer {
+    config: ModelConfig,
+    weights: InferenceWeights,
+}
 impl NativeTransformer {
     pub fn new(config: ModelConfig, seed: u64) -> Result<Self, ModelError> {
         config.validate()?;
@@ -316,103 +322,22 @@ impl NativeTransformer {
         Ok(value)
     }
 
+    pub fn quantized_inference(&self) -> Result<QuantizedNativeTransformer, ModelError> {
+        Ok(QuantizedNativeTransformer {
+            config: self.config.clone(),
+            weights: InferenceWeights::from_model(self)?,
+        })
+    }
+
+    /// Convenience API. Long-lived runtimes should retain a quantized model
+    /// rather than requantizing the training model on every generation call.
     pub fn generate(
         &self,
         prompt_ids: &[u32],
         generation: &GenerationConfig,
     ) -> Result<Vec<u32>, ModelError> {
-        if prompt_ids.is_empty()
-            || prompt_ids
-                .iter()
-                .any(|id| *id as usize >= self.config.vocab_size)
-        {
-            return Err(ModelError::InvalidInput(
-                "generation prompt must contain valid token ids".into(),
-            ));
-        }
-        if !generation.temperature.is_finite()
-            || generation.temperature < 0.0
-            || !generation.top_p.is_finite()
-            || !(0.0..=1.0).contains(&generation.top_p)
-            || !generation.repetition_penalty.is_finite()
-            || generation.repetition_penalty <= 0.0
-        {
-            return Err(ModelError::InvalidInput(
-                "generation sampling parameters are invalid".into(),
-            ));
-        }
-
-        let mut output = prompt_ids.to_vec();
-        let max_new = generation.max_new_tokens.min(self.config.max_seq_len);
-        if max_new == 0 {
-            return Ok(output);
-        }
-
-        // Snapshot weights once and use an inference-only path. This avoids
-        // allocating autograd nodes and recomputing the whole prefix per token.
-        let weights = InferenceWeights::from_model(self)?;
-        let max_context = self.config.max_seq_len;
-        let start = output.len().saturating_sub(max_context);
-        let mut context = output[start..].to_vec();
-        let mut caches = empty_kv_caches(self.layers.len());
-        let mut next_logits = Vec::new();
-
-        // Prefill the cache one token at a time. The final row predicts token 1.
-        for (position, token_id) in context.iter().copied().enumerate() {
-            next_logits = incremental_forward(
-                &self.config,
-                &weights,
-                &mut caches,
-                token_id,
-                position,
-                max_context,
-            )?;
-        }
-
-        let mut position = context.len();
-        let mut rng = DeterministicRng(generation.seed.max(1));
-        for _ in 0..max_new {
-            let recent_start = output.len().saturating_sub(generation.repetition_window);
-            let next = sample_next(&next_logits, &output[recent_start..], generation, &mut rng);
-            if generation.stop_at_eos && next == EOS_ID {
-                break;
-            }
-
-            output.push(next);
-            if context.len() < max_context {
-                context.push(next);
-                next_logits = incremental_forward(
-                    &self.config,
-                    &weights,
-                    &mut caches,
-                    next,
-                    position,
-                    max_context,
-                )?;
-                position = position.saturating_add(1);
-            } else {
-                // Preserve the original sliding-window semantics: when the
-                // context rolls, rebuild all layer states from the retained
-                // window rather than keeping hidden states that saw evicted tokens.
-                context.push(next);
-                context.remove(0);
-                caches = empty_kv_caches(self.layers.len());
-                for (new_position, token_id) in context.iter().copied().enumerate() {
-                    next_logits = incremental_forward(
-                        &self.config,
-                        &weights,
-                        &mut caches,
-                        token_id,
-                        new_position,
-                        max_context,
-                    )?;
-                }
-                position = context.len();
-            }
-        }
-        Ok(output)
+        self.quantized_inference()?.generate(prompt_ids, generation)
     }
-
     pub(crate) fn parameter_tensors(&self) -> Vec<(String, Tensor)> {
         let mut parameters = vec![("token_embedding".into(), self.token_embedding.clone())];
         for (index, layer) in self.layers.iter().enumerate() {
@@ -884,6 +809,108 @@ fn incremental_forward(
     }
     Ok(logits)
 }
+
+impl QuantizedNativeTransformer {
+    pub fn config(&self) -> &ModelConfig {
+        &self.config
+    }
+
+    pub fn generate(
+        &self,
+        prompt_ids: &[u32],
+        generation: &GenerationConfig,
+    ) -> Result<Vec<u32>, ModelError> {
+        if prompt_ids.is_empty()
+            || prompt_ids
+                .iter()
+                .any(|id| *id as usize >= self.config.vocab_size)
+        {
+            return Err(ModelError::InvalidInput(
+                "generation prompt must contain valid token ids".into(),
+            ));
+        }
+        if !generation.temperature.is_finite()
+            || generation.temperature < 0.0
+            || !generation.top_p.is_finite()
+            || !(0.0..=1.0).contains(&generation.top_p)
+            || !generation.repetition_penalty.is_finite()
+            || generation.repetition_penalty <= 0.0
+        {
+            return Err(ModelError::InvalidInput(
+                "generation sampling parameters are invalid".into(),
+            ));
+        }
+
+        let mut output = prompt_ids.to_vec();
+        let max_new = generation.max_new_tokens.min(self.config.max_seq_len);
+        if max_new == 0 {
+            return Ok(output);
+        }
+
+        let max_context = self.config.max_seq_len;
+        let start = output.len().saturating_sub(max_context);
+        let mut context = output[start..].to_vec();
+        let mut caches = empty_kv_caches(self.weights.layers.len());
+        let mut next_logits = Vec::new();
+
+        // Prefill the cache one token at a time. The final row predicts token 1.
+        for (position, token_id) in context.iter().copied().enumerate() {
+            next_logits = incremental_forward(
+                &self.config,
+                &self.weights,
+                &mut caches,
+                token_id,
+                position,
+                max_context,
+            )?;
+        }
+
+        let mut position = context.len();
+        let mut rng = DeterministicRng(generation.seed.max(1));
+        for _ in 0..max_new {
+            let recent_start = output.len().saturating_sub(generation.repetition_window);
+            let next = sample_next(&next_logits, &output[recent_start..], generation, &mut rng);
+            if generation.stop_at_eos && next == EOS_ID {
+                break;
+            }
+
+            output.push(next);
+            if context.len() < max_context {
+                context.push(next);
+                next_logits = incremental_forward(
+                    &self.config,
+                    &weights,
+                    &mut caches,
+                    next,
+                    position,
+                    max_context,
+                )?;
+                position = position.saturating_add(1);
+            } else {
+                // Preserve the original sliding-window semantics: when the
+                // context rolls, rebuild all layer states from the retained
+                // window rather than keeping hidden states that saw evicted tokens.
+                context.push(next);
+                context.remove(0);
+                caches = empty_kv_caches(self.layers.len());
+                for (new_position, token_id) in context.iter().copied().enumerate() {
+                    next_logits = incremental_forward(
+                        &self.config,
+                        &weights,
+                        &mut caches,
+                        token_id,
+                        new_position,
+                        max_context,
+                    )?;
+                }
+                position = context.len();
+            }
+        }
+        Ok(output)
+    }
+
+}
+
 
 fn ones(rows: usize, cols: usize) -> Result<Tensor, ModelError> {
     Ok(Tensor::leaf(vec![1.0; rows * cols], rows, cols)?)
