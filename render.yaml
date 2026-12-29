@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: aoi
+    runtime: rust
+    plan: free
+    region: singapore
+    buildCommand: cargo build --release -p aoi-server
+    startCommand: ./target/release/aoi-server
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: AOI_API_KEY
+        sync: false
+      - key: AOI_MODEL
+        sync: false
+      - key: AOI_ACCESS_TOKEN
+        sync: false
+      - key: AOI_REASONING_MODE
+        value: auto
