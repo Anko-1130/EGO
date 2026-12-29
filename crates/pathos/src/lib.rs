@@ -7,19 +7,32 @@
 
 mod appraisal;
 mod arbitration;
+mod boundary;
+mod context;
 mod drive;
 mod dynamics;
 mod engine;
 mod event;
 mod model;
+mod personality;
 
-pub use appraisal::{AppraisalEngine, AppraisalResult};
+pub use appraisal::{
+    AffectAppraisalBreakdown, AlarmBreakdown, AnticipationBreakdown, AppraisalEngine,
+    AppraisalError, AppraisalResult, BoredomBreakdown, CuriosityBreakdown, FrustrationBreakdown,
+    SatisfactionBreakdown,
+};
 pub use arbitration::{
     ArbitrationConfig, ArbitrationResult, ArbitrationRole, DriveArbitrator, DriveScore,
     DriveSelection,
 };
+pub use boundary::{
+    AuthorizationDecision, BoundaryValidationError, ExplorationAction, ExplorationPolicy,
+    ExplorationRequest, PermissionGrant, ResourceScope,
+};
+pub use context::{AppraisalContext, ContextValidationError};
 pub use drive::{Drive, DriveEvidence, DriveGenerator, DriveKind};
 pub use dynamics::{AffectDynamics, DynamicsConfig, DynamicsError};
 pub use engine::{AffectEngine, AffectSnapshot, EngineConfig, IngestResult};
 pub use event::{AffectEvent, EventValidationError};
 pub use model::{AffectDimensions, AffectState, EmotionChannels, ReasonCode};
+pub use personality::{PersonalityError, PersonalityProfile, PersonalityTraits};

@@ -148,8 +148,13 @@ pub enum ReasonCode {
     UncertainEvidence,
     RepeatedObstruction,
     GoalProgress,
+    AnticipationSignal,
     TimePressure,
     PersistentState,
+    LearningOpportunity,
+    PositiveExpectation,
+    NegativeExpectation,
+    VerificationPressure,
 }
 
 /// Full internal affect state, split into transient, episode, and baseline layers.

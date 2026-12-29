@@ -97,9 +97,9 @@ impl DriveArbitrator {
     }
 
     pub fn arbitrate(&mut self, drives: &[Drive], now_ms: u64) -> ArbitrationResult {
-        let mut scores: Vec<DriveScore> = Vec::with_capacity(7);
+        let mut scores: Vec<DriveScore> = Vec::with_capacity(8);
 
-        // DriveKind is a closed seven-value enum. Keep only the strongest
+        // DriveKind is a closed eight-value enum. Keep only the strongest
         // unexpired instance of each kind, even if a caller supplies duplicates.
         for drive in drives {
             if drive.expires_at_ms <= now_ms {
@@ -290,6 +290,7 @@ fn is_action_drive(kind: DriveKind) -> bool {
         kind,
         DriveKind::Explore
             | DriveKind::Continue
+            | DriveKind::Prepare
             | DriveKind::SwitchTask
             | DriveKind::Replan
             | DriveKind::Consolidate
@@ -302,9 +303,10 @@ fn tie_rank(kind: DriveKind) -> u8 {
         DriveKind::Verify => 1,
         DriveKind::Replan => 2,
         DriveKind::Explore => 3,
-        DriveKind::Continue => 4,
-        DriveKind::SwitchTask => 5,
-        DriveKind::Consolidate => 6,
+        DriveKind::Prepare => 4,
+        DriveKind::Continue => 5,
+        DriveKind::SwitchTask => 6,
+        DriveKind::Consolidate => 7,
     }
 }
 

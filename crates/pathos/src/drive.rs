@@ -4,6 +4,7 @@ use crate::model::{finite_unit, AffectState, EmotionChannels, ReasonCode};
 pub enum DriveKind {
     Explore,
     Continue,
+    Prepare,
     SwitchTask,
     Verify,
     Protect,
@@ -73,6 +74,7 @@ impl DriveGenerator {
                 affect.curiosity * (1.0 - affect.alarm * 0.70),
             ),
             (DriveKind::Continue, affect.satisfaction),
+            (DriveKind::Prepare, affect.anticipation * 0.85),
             (
                 DriveKind::SwitchTask,
                 affect.boredom * (1.0 - affect.alarm * 0.50),
@@ -100,6 +102,7 @@ impl DriveGenerator {
                     DriveKind::Replan => 0.75,
                     DriveKind::Explore => 0.65,
                     DriveKind::Continue => 0.55,
+                    DriveKind::Prepare => 0.60,
                     DriveKind::SwitchTask => 0.40,
                     DriveKind::Consolidate => 0.30,
                 } * intensity;
@@ -158,6 +161,7 @@ fn supports_drive(kind: DriveKind, impulses: EmotionChannels) -> bool {
     match kind {
         DriveKind::Explore => impulses.curiosity >= MIN_EVIDENCE,
         DriveKind::Continue | DriveKind::Consolidate => impulses.satisfaction >= MIN_EVIDENCE,
+        DriveKind::Prepare => impulses.anticipation >= MIN_EVIDENCE,
         DriveKind::SwitchTask => impulses.boredom >= MIN_EVIDENCE,
         DriveKind::Verify => {
             impulses.alarm >= MIN_EVIDENCE || impulses.anticipation >= MIN_EVIDENCE
@@ -173,9 +177,19 @@ fn reason_supports_drive(kind: DriveKind, reason: ReasonCode) -> bool {
     match kind {
         DriveKind::Explore => matches!(
             reason,
-            ReasonCode::NovelInformation | ReasonCode::PredictionMismatch
+            ReasonCode::NovelInformation
+                | ReasonCode::PredictionMismatch
+                | ReasonCode::LearningOpportunity
         ),
         DriveKind::Continue | DriveKind::Consolidate => reason == ReasonCode::GoalProgress,
+        DriveKind::Prepare => matches!(
+            reason,
+            ReasonCode::PositiveExpectation
+                | ReasonCode::NegativeExpectation
+                | ReasonCode::AnticipationSignal
+                | ReasonCode::TimePressure
+                | ReasonCode::UncertainEvidence
+        ),
         DriveKind::SwitchTask => reason == ReasonCode::Stagnation,
         DriveKind::Verify => matches!(
             reason,
@@ -183,6 +197,7 @@ fn reason_supports_drive(kind: DriveKind, reason: ReasonCode) -> bool {
                 | ReasonCode::UncertainEvidence
                 | ReasonCode::PredictionMismatch
                 | ReasonCode::TimePressure
+                | ReasonCode::VerificationPressure
         ),
         DriveKind::Protect => reason == ReasonCode::ThreatSignal,
         DriveKind::Replan => matches!(
@@ -311,6 +326,33 @@ mod tests {
         assert_eq!(explore.reason_codes, vec![ReasonCode::NovelInformation]);
         assert_eq!(explore.origin_event_ids, vec!["curiosity-source"]);
         assert_eq!(continue_drive.origin_event_ids, vec!["progress-source"]);
+    }
+
+    #[test]
+    fn anticipation_generates_a_prepare_drive_with_forecast_provenance() {
+        let state = AffectState {
+            phasic: EmotionChannels {
+                anticipation: 0.9,
+                ..EmotionChannels::ZERO
+            },
+            ..AffectState::default()
+        };
+        let evidence = [DriveEvidence {
+            event_id: "forecast-event".into(),
+            impulses: EmotionChannels {
+                anticipation: 0.9,
+                ..EmotionChannels::ZERO
+            },
+            reason_codes: vec![ReasonCode::PositiveExpectation],
+        }];
+        let drives = DriveGenerator::default().generate(&state, 10, &evidence);
+        let prepare = drives
+            .iter()
+            .find(|drive| drive.kind == DriveKind::Prepare)
+            .unwrap();
+        assert!(prepare.intensity > 0.4);
+        assert_eq!(prepare.reason_codes, vec![ReasonCode::PositiveExpectation]);
+        assert_eq!(prepare.origin_event_ids, vec!["forecast-event"]);
     }
 
     #[test]
