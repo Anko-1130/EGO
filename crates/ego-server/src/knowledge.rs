@@ -21,8 +21,13 @@ pub enum EpistemicStatus {
     Rejected,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceKind { UserStatement, DerivedInference }
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Evidence {
+    pub kind: EvidenceKind,
     pub source_id: String,
     pub quote: String,
     pub observed_at_ms: u64,
@@ -100,19 +105,23 @@ impl KnowledgeStore {
                     existing.updated_at_ms = observed_at_ms;
                     if existing.evidence.len() < MAX_EVIDENCE {
                         existing.evidence.push(Evidence {
+                            kind: if input.derived { EvidenceKind::DerivedInference } else { EvidenceKind::UserStatement },
                             source_id: source_id.to_owned(), quote: input.evidence.chars().take(MAX_TEXT).collect(),
-                            observed_at_ms, reliability: 0.35,
+                            observed_at_ms, reliability: if input.derived { 0.20 } else { 0.35 },
                         });
                     }
                 } else if !existing.evidence.iter().any(|e| e.source_id == source_id) {
-                    existing.reinforcement_count = existing.reinforcement_count.saturating_add(1);
+                    if !input.derived {
+                        existing.reinforcement_count = existing.reinforcement_count.saturating_add(1);
+                    }
                     if existing.evidence.len() < MAX_EVIDENCE {
                         existing.evidence.push(Evidence {
+                            kind: if input.derived { EvidenceKind::DerivedInference } else { EvidenceKind::UserStatement },
                             source_id: source_id.to_owned(), quote: input.evidence.chars().take(MAX_TEXT).collect(),
-                            observed_at_ms, reliability: 0.45,
+                            observed_at_ms, reliability: if input.derived { 0.20 } else { 0.45 },
                         });
                     }
-                    if existing.status == EpistemicStatus::Candidate && existing.reinforcement_count >= 2 {
+                    if !input.derived && existing.status == EpistemicStatus::Candidate && existing.reinforcement_count >= 2 {
                         existing.status = EpistemicStatus::Reinforced;
                         existing.confidence = (existing.confidence + 0.08).min(0.75);
                     }
@@ -127,11 +136,12 @@ impl KnowledgeStore {
                 object: input.object.clone(), negated: input.negated,
                 confidence: 0.35, status: EpistemicStatus::Candidate,
                 evidence: vec![Evidence {
+                    kind: if input.derived { EvidenceKind::DerivedInference } else { EvidenceKind::UserStatement },
                     source_id: source_id.to_owned(),
                     quote: input.evidence.chars().take(MAX_TEXT).collect(),
-                    observed_at_ms, reliability: 0.35,
+                    observed_at_ms, reliability: if input.derived { 0.20 } else { 0.35 },
                 }],
-                reinforcement_count: 1, contradiction_count: 0, updated_at_ms: observed_at_ms,
+                reinforcement_count: if input.derived { 0 } else { 1 }, contradiction_count: 0, updated_at_ms: observed_at_ms,
             };
             self.records.insert(opposite, record);
             changed += 1;
@@ -194,6 +204,7 @@ pub struct KnowledgeInput {
     pub object: String,
     pub negated: bool,
     pub evidence: String,
+    pub derived: bool,
 }
 
 fn valid_input(input: &KnowledgeInput) -> bool {
@@ -230,7 +241,7 @@ mod tests {
         let _ = fs::remove_file(&path);
         let mut store = KnowledgeStore::open(&path).unwrap();
         let fact = KnowledgeInput { subject: "earth".into(), relation: "shape".into(),
-            object: "round".into(), negated: false, evidence: "Earth is round".into() };
+            object: "round".into(), negated: false, evidence: "Earth is round".into(), derived: false };
         assert_eq!(store.integrate(&[fact.clone()], "source-a", 1).unwrap(), 1);
         let opposite = KnowledgeInput { negated: true, evidence: "contrary claim".into(), ..fact };
         store.integrate(&[opposite], "source-b", 2).unwrap();
