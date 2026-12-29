@@ -386,6 +386,7 @@ pub(crate) async fn chat(
         &system_prompt,
         &conversation.messages,
         message,
+        &memory_context,
         reasoning_control,
         &learning_state,
     );
