@@ -1,0 +1,87 @@
+use std::env;
+use std::error::Error;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use aoi_llm::{load_checkpoint, GenerationConfig, BOS_ID};
+
+fn percentile(sorted: &[u128], numerator: usize, denominator: usize) -> u128 {
+    if sorted.is_empty() {
+        return 0;
+    }
+    let index = ((sorted.len() - 1) * numerator).div_ceil(denominator);
+    sorted[index]
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let mut args = env::args().skip(1);
+    let model_path = args
+        .next()
+        .map(PathBuf::from)
+        .ok_or("usage: aoi-bench <checkpoint> <prompt> [iterations] [max-new-tokens]")?;
+    let prompt = args.next().ok_or("prompt is required")?;
+    let iterations: usize = args.next().unwrap_or_else(|| "5".into()).parse()?;
+    let max_new_tokens: usize = args.next().unwrap_or_else(|| "32".into()).parse()?;
+    if iterations == 0 || max_new_tokens == 0 {
+        return Err("iterations and max-new-tokens must be greater than zero".into());
+    }
+
+    let checkpoint_bytes = std::fs::metadata(&model_path)?.len();
+    let (model, tokenizer) = load_checkpoint(&model_path)?;
+    let mut prompt_ids = vec![BOS_ID];
+    prompt_ids.extend(tokenizer.encode(&prompt));
+    if prompt_ids.len() >= model.config().max_seq_len {
+        return Err("prompt must leave at least one token of model context".into());
+    }
+
+    let generation = GenerationConfig {
+        max_new_tokens: max_new_tokens.min(model.config().max_seq_len - prompt_ids.len()),
+        temperature: 0.0,
+        top_k: 1,
+        top_p: 1.0,
+        repetition_penalty: 1.0,
+        repetition_window: 0,
+        seed: 1,
+        stop_at_eos: true,
+    };
+
+    // One untimed run warms instruction/data paths; it is excluded from results.
+    let _ = model.generate(&prompt_ids, &generation)?;
+    let mut latencies = Vec::with_capacity(iterations);
+    let mut generated_tokens = 0usize;
+    for _ in 0..iterations {
+        let started = Instant::now();
+        let output = model.generate(&prompt_ids, &generation)?;
+        latencies.push(started.elapsed().as_nanos());
+        generated_tokens += output.len().saturating_sub(prompt_ids.len());
+    }
+
+    latencies.sort_unstable();
+    let total_ns: u128 = latencies.iter().sum();
+    let total_seconds = total_ns as f64 / 1_000_000_000.0;
+    let tokens_per_second = if total_seconds > 0.0 {
+        generated_tokens as f64 / total_seconds
+    } else {
+        0.0
+    };
+    let config = model.config();
+    let parameter_count = config.parameter_count();
+
+    println!("AOI native inference benchmark");
+    println!("model_layers={}", config.num_layers);
+    println!("hidden_size={}", config.hidden_size);
+    println!("vocab_size={}", config.vocab_size);
+    println!("context_limit={}", config.max_seq_len);
+    println!("parameters={parameter_count}");
+    println!("fp32_parameter_bytes={}", parameter_count.saturating_mul(4));
+    println!("checkpoint_bytes={checkpoint_bytes}");
+    println!("prompt_tokens={}", prompt_ids.len());
+    println!("iterations={iterations}");
+    println!("generated_tokens={generated_tokens}");
+    println!("tokens_per_second={tokens_per_second:.3}");
+    println!("latency_ms_p50={:.3}", percentile(&latencies, 50, 100) as f64 / 1_000_000.0);
+    println!("latency_ms_p95={:.3}", percentile(&latencies, 95, 100) as f64 / 1_000_000.0);
+    println!("power_watts=not_measured");
+    println!("energy_joules=not_measured");
+    Ok(())
+}
