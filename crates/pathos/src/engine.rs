@@ -53,6 +53,7 @@ pub enum EngineError {
     InvalidEvent(EventValidationError),
     InvalidContext(ContextValidationError),
     InvalidPersonality(PersonalityError),
+    InvalidMemoryFeedback(&'static str),
     Dynamics(DynamicsError),
 }
 
@@ -62,6 +63,9 @@ impl std::fmt::Display for EngineError {
             Self::InvalidEvent(error) => write!(formatter, "{error}"),
             Self::InvalidContext(error) => write!(formatter, "{error}"),
             Self::InvalidPersonality(error) => write!(formatter, "{error}"),
+            Self::InvalidMemoryFeedback(field) => {
+                write!(formatter, "invalid memory feedback field '{field}'")
+            }
             Self::Dynamics(error) => write!(formatter, "{error}"),
         }
     }
@@ -105,6 +109,7 @@ impl From<DynamicsError> for EngineError {
 
 /// Stateful PATHOS pipeline. The engine is deterministic for a fixed event
 /// sequence, configuration, and initial state.
+#[derive(Clone)]
 pub struct AffectEngine {
     state: AffectState,
     appraisal: AppraisalEngine,
@@ -239,6 +244,39 @@ impl AffectEngine {
         }
 
         Ok(IngestResult::Applied(Box::new(self.snapshot())))
+    }
+
+    /// Prime the sustained affect episode from a bounded associative-memory
+    /// recall. Memory is a weak prior, not a new observation: it may bias the
+    /// episode layer but cannot directly create a phasic reaction or baseline.
+    pub fn prime_from_memory(
+        &mut self,
+        recalled: crate::EmotionChannels,
+        confidence: f32,
+    ) -> Result<(), EngineError> {
+        if !confidence.is_finite() || !(0.0..=1.0).contains(&confidence) {
+            return Err(EngineError::InvalidMemoryFeedback("confidence"));
+        }
+        let channels = [
+            ("curiosity", recalled.curiosity),
+            ("boredom", recalled.boredom),
+            ("alarm", recalled.alarm),
+            ("frustration", recalled.frustration),
+            ("satisfaction", recalled.satisfaction),
+            ("anticipation", recalled.anticipation),
+        ];
+        for (field, value) in channels {
+            if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+                return Err(EngineError::InvalidMemoryFeedback(field));
+            }
+        }
+
+        // At maximum recall confidence, a memory may move the episode state
+        // only 12% toward the remembered affect vector.
+        self.state
+            .episode
+            .approach(recalled, confidence.clamp(0.0, 1.0) * 0.12);
+        Ok(())
     }
 
     /// Advance affect decay without injecting a new event.
@@ -439,6 +477,39 @@ mod tests {
         engine.consolidate_personality(assessed, 1.0).unwrap();
         assert!((engine.personality().traits().openness - 0.8236).abs() < 0.0001);
         assert_eq!(engine.personality().revision(), 1);
+    }
+
+    #[test]
+    fn associative_memory_only_primes_episode_with_a_bounded_bias() {
+        let mut engine = AffectEngine::default();
+        let before = engine.snapshot().state.episode.curiosity;
+        engine
+            .prime_from_memory(
+                crate::EmotionChannels {
+                    curiosity: 1.0,
+                    alarm: 0.5,
+                    ..crate::EmotionChannels::ZERO
+                },
+                1.0,
+            )
+            .unwrap();
+        let after = engine.snapshot().state.episode;
+        assert!(after.curiosity > before);
+        assert!((after.curiosity - 0.12).abs() < 0.0001);
+        assert!((after.alarm - 0.06).abs() < 0.0001);
+        assert_eq!(engine.snapshot().state.phasic.curiosity, 0.0);
+        assert_eq!(engine.snapshot().state.mood_baseline.curiosity, 0.0);
+    }
+
+    #[test]
+    fn invalid_memory_feedback_is_rejected_without_mutation() {
+        let mut engine = AffectEngine::default();
+        let before = engine.snapshot();
+        assert!(matches!(
+            engine.prime_from_memory(crate::EmotionChannels::ZERO, f32::NAN),
+            Err(EngineError::InvalidMemoryFeedback("confidence"))
+        ));
+        assert_eq!(engine.snapshot(), before);
     }
 
     #[test]

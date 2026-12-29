@@ -1,0 +1,386 @@
+use std::collections::VecDeque;
+use std::path::Path;
+
+use pathos::{AffectEngine, AffectSnapshot, EmotionChannels, EngineError, IngestResult};
+
+use crate::ledger::{
+    AffectVector, ExperienceInput, ExperienceLedger, ExperienceRecord, LedgerError,
+    MemoryRecallStats,
+};
+use crate::memory::{AssociativeMemory, MemoryRecall};
+use crate::reflection::{SelfAssessment, SelfReflection};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExperienceProcessResult {
+    Applied {
+        snapshot: Box<AffectSnapshot>,
+        memory: MemoryRecallStats,
+        assessment: SelfAssessment,
+        personality_updated: bool,
+    },
+    Duplicate {
+        event_id: String,
+    },
+}
+
+/// PECP's cognitive coordinator. The PATHOS engine is intentionally private:
+/// callers submit experiences, while PECP alone controls memory recall,
+/// personality consolidation, and mood-baseline feedback.
+pub struct PecpCore {
+    affect: AffectEngine,
+    ledger: ExperienceLedger,
+    memory: AssociativeMemory,
+    reflection: SelfReflection,
+    history_window: VecDeque<ExperienceRecord>,
+    last_assessment: SelfAssessment,
+}
+
+impl PecpCore {
+    pub fn in_memory(max_records: usize) -> Result<Self, CoreError> {
+        Self::from_ledger(ExperienceLedger::in_memory(max_records)?)
+    }
+
+    pub fn open_file(path: impl AsRef<Path>, max_records: usize) -> Result<Self, CoreError> {
+        Self::from_ledger(ExperienceLedger::open_file(path, max_records)?)
+    }
+
+    pub fn from_ledger(ledger: ExperienceLedger) -> Result<Self, CoreError> {
+        let reflection = SelfReflection::default();
+        let mut affect = AffectEngine::default();
+        let mut history_window = VecDeque::with_capacity(reflection.window_size);
+        let mut last_assessment = reflection.evaluate(&[]);
+
+        // Rebuild affect, personality, and mood from the verified immutable
+        // journal. The stored effective context makes replay independent from
+        // future changes to the associative recall algorithm.
+        for record in ledger.records() {
+            affect.prime_from_memory(
+                record.memory_affect().to_channels(),
+                record.memory_stats().confidence,
+            )?;
+            match affect.ingest_with_context(record.event(), record.effective_context())? {
+                IngestResult::Applied(_) => {}
+                IngestResult::Duplicate { event_id } => {
+                    return Err(CoreError::ReplayDuplicate(event_id));
+                }
+            }
+            history_window.push_back(record.clone());
+            while history_window.len() > reflection.window_size {
+                history_window.pop_front();
+            }
+            let history: Vec<_> = history_window.iter().cloned().collect();
+            last_assessment = reflection.evaluate(&history);
+            Self::apply_reflection(&mut affect, &last_assessment)?;
+        }
+
+        Ok(Self {
+            affect,
+            ledger,
+            memory: AssociativeMemory::default(),
+            reflection,
+            history_window,
+            last_assessment,
+        })
+    }
+
+    pub fn process_experience(
+        &mut self,
+        input: ExperienceInput,
+    ) -> Result<ExperienceProcessResult, CoreError> {
+        input.validate()?;
+
+        if self.ledger.contains_event_id(&input.event.event_id) {
+            return Ok(ExperienceProcessResult::Duplicate {
+                event_id: input.event.event_id,
+            });
+        }
+
+        // Work against a cloned PATHOS state. The live state is replaced only
+        // after the journal append has been flushed successfully.
+        let mut staged_affect = self.affect.clone();
+        let prior_snapshot = staged_affect.snapshot();
+        let recall = self.memory.recall(
+            &self.ledger,
+            &input,
+            prior_snapshot.state.effective_channels(),
+        );
+        let effective_context = recall.influence_context(input.context);
+        staged_affect.prime_from_memory(recall.remembered_affect(), recall.summary.confidence)?;
+
+        let before_reflection =
+            match staged_affect.ingest_with_context(input.event.clone(), effective_context)? {
+                IngestResult::Applied(snapshot) => snapshot,
+                IngestResult::Duplicate { event_id } => {
+                    return Ok(ExperienceProcessResult::Duplicate { event_id });
+                }
+            };
+
+        let memory_stats = recall.summary;
+        let affect = AffectVector::from_channels(before_reflection.state.effective_channels());
+        let memory_affect = AffectVector::from_channels(recall.remembered_affect());
+        let record = ExperienceRecord::from_input(
+            &input,
+            effective_context,
+            affect,
+            memory_affect,
+            memory_stats,
+            self.ledger.len() as u64,
+        )?;
+
+        let mut staged_history = self.history_window.clone();
+        staged_history.push_back(record.clone());
+        while staged_history.len() > self.reflection.window_size {
+            staged_history.pop_front();
+        }
+        let history: Vec<_> = staged_history.iter().cloned().collect();
+        let assessment = self.reflection.evaluate(&history);
+        let personality_updated = Self::apply_reflection(&mut staged_affect, &assessment)?;
+
+        // Append is the commit point. File-backed ledgers sync_data before
+        // returning; a storage failure leaves the live affect state untouched.
+        self.ledger.append(record)?;
+        self.affect = staged_affect;
+        self.history_window = staged_history;
+        self.last_assessment = assessment;
+
+        Ok(ExperienceProcessResult::Applied {
+            snapshot: Box::new(self.affect.snapshot()),
+            memory: memory_stats,
+            assessment,
+            personality_updated,
+        })
+    }
+
+    fn apply_reflection(
+        affect: &mut AffectEngine,
+        assessment: &SelfAssessment,
+    ) -> Result<bool, CoreError> {
+        if !assessment.ready_for_consolidation {
+            return Ok(false);
+        }
+        affect.consolidate_personality(
+            assessment.estimated_personality,
+            assessment.evidence_confidence,
+        )?;
+        affect.consolidate_baseline(assessment.baseline_feedback, assessment.evidence_confidence);
+        Ok(true)
+    }
+
+    pub fn snapshot(&self) -> AffectSnapshot {
+        self.affect.snapshot()
+    }
+
+    pub fn personality(&self) -> pathos::PersonalityProfile {
+        self.affect.personality()
+    }
+
+    pub fn last_assessment(&self) -> SelfAssessment {
+        self.last_assessment
+    }
+
+    pub fn record_count(&self) -> usize {
+        self.ledger.len()
+    }
+
+    pub fn ledger_head_hash(&self) -> &str {
+        self.ledger.head_hash()
+    }
+
+    pub fn verify_memory(&self) -> Result<(), LedgerError> {
+        self.ledger.verify()
+    }
+
+    pub fn memory_records(&self) -> impl Iterator<Item = &ExperienceRecord> {
+        self.ledger.records()
+    }
+
+    pub fn recalled_affect(&self, recall: &MemoryRecall) -> EmotionChannels {
+        recall.remembered_affect()
+    }
+}
+
+#[derive(Debug)]
+pub enum CoreError {
+    Ledger(LedgerError),
+    Pathos(EngineError),
+    Personality(pathos::PersonalityError),
+    ReplayDuplicate(String),
+}
+
+impl std::fmt::Display for CoreError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ledger(error) => write!(formatter, "{error}"),
+            Self::Pathos(error) => write!(formatter, "{error}"),
+            Self::Personality(error) => write!(formatter, "{error}"),
+            Self::ReplayDuplicate(event_id) => {
+                write!(
+                    formatter,
+                    "duplicate event while replaying ledger: {event_id}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for CoreError {}
+
+impl From<LedgerError> for CoreError {
+    fn from(value: LedgerError) -> Self {
+        Self::Ledger(value)
+    }
+}
+
+impl From<EngineError> for CoreError {
+    fn from(value: EngineError) -> Self {
+        Self::Pathos(value)
+    }
+}
+
+impl From<pathos::PersonalityError> for CoreError {
+    fn from(value: pathos::PersonalityError) -> Self {
+        Self::Personality(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pathos::{AffectEvent, AppraisalContext};
+
+    fn experience(id: &str, at: u64) -> ExperienceInput {
+        ExperienceInput {
+            event: AffectEvent {
+                event_id: id.into(),
+                source: "pecp-integration-test".into(),
+                occurred_at_ms: at,
+                reliability: 0.98,
+                novelty: 0.9,
+                prediction_error: 0.2,
+                goal_relevance: 0.9,
+                information_gain: 0.85,
+                threat_estimate: 0.1,
+                potential_impact: 0.2,
+                urgency: 0.1,
+                controllability: 0.8,
+                progress: 0.8,
+                obstruction: 0.6,
+                uncertainty: 0.35,
+                repetition: 0.1,
+                repeated_failure: 0.2,
+                outcome_confidence: 0.8,
+            },
+            context: AppraisalContext {
+                expected_outcome_valence: 0.5,
+                forecast_confidence: 0.85,
+                temporal_proximity: 0.2,
+                learnability: 0.8,
+                information_gap: 0.8,
+                learning_progress: 0.35,
+                task_value: 0.9,
+            },
+            domain_tags: vec!["reasoning".into(), "mathematics".into()],
+            actual_outcome_valence: 0.7,
+            predicted_risk: 0.1,
+            actual_risk: 0.15,
+            explored: true,
+            verified: true,
+            continued_after_obstruction: true,
+            replanned: true,
+        }
+    }
+
+    #[test]
+    fn experience_changes_memory_and_affect_together() {
+        let mut pecp = PecpCore::in_memory(100).unwrap();
+        let result = pecp.process_experience(experience("e1", 1_000)).unwrap();
+        assert!(matches!(result, ExperienceProcessResult::Applied { .. }));
+        assert_eq!(pecp.record_count(), 1);
+        assert_ne!(pecp.ledger_head_hash(), "0".repeat(64));
+        assert!(pecp.verify_memory().is_ok());
+    }
+
+    #[test]
+    fn recalled_emotional_pattern_primes_a_later_related_episode() {
+        let mut pecp = PecpCore::in_memory(100).unwrap();
+        let mut first = experience("memory-first", 1_000);
+        first.domain_tags = vec!["shared-topic".into()];
+        first.event.novelty = 1.0;
+        first.event.information_gain = 1.0;
+        pecp.process_experience(first).unwrap();
+
+        let mut second = experience("memory-second", 2_000);
+        second.domain_tags = vec!["shared-topic".into()];
+        second.event.novelty = 0.0;
+        second.event.information_gain = 0.0;
+        second.context.information_gap = 0.0;
+        second.context.learnability = 0.0;
+        pecp.process_experience(second).unwrap();
+
+        let memory_record = pecp.memory_records().nth(1).unwrap();
+        assert!(memory_record.memory_stats().matched_records > 0);
+        assert!(pecp.snapshot().state.episode.curiosity > 0.0);
+    }
+
+    #[test]
+    fn duplicate_experience_does_not_change_memory_or_affect() {
+        let mut pecp = PecpCore::in_memory(100).unwrap();
+        pecp.process_experience(experience("same", 1_000)).unwrap();
+        let before = pecp.snapshot();
+        let result = pecp.process_experience(experience("same", 1_000)).unwrap();
+        assert!(matches!(result, ExperienceProcessResult::Duplicate { .. }));
+        assert_eq!(pecp.record_count(), 1);
+        assert_eq!(pecp.snapshot(), before);
+    }
+
+    #[test]
+    fn repeated_evidence_gradually_updates_personality() {
+        let mut pecp = PecpCore::in_memory(100).unwrap();
+        let before = pecp.personality();
+        for index in 0..12 {
+            pecp.process_experience(experience(&format!("e{index}"), index + 1))
+                .unwrap();
+        }
+        let after = pecp.personality();
+        assert!(after.revision() > before.revision());
+        assert!(after.traits().openness > before.traits().openness);
+    }
+
+    #[test]
+    fn persisted_ledger_replays_affect_and_personality() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "ego-pecp-replay-{}-{unique}.jsonl",
+            std::process::id()
+        ));
+        let original = {
+            let mut pecp = PecpCore::open_file(&path, 100).unwrap();
+            for index in 0..12 {
+                pecp.process_experience(experience(&format!("e{index}"), index + 1))
+                    .unwrap();
+            }
+            pecp.snapshot()
+        };
+        {
+            let restored = PecpCore::open_file(&path, 100).unwrap();
+            assert_eq!(restored.record_count(), 12);
+            assert_eq!(restored.snapshot(), original);
+            assert!(restored.verify_memory().is_ok());
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn invalid_experience_does_not_partially_advance_pathos() {
+        let mut pecp = PecpCore::in_memory(100).unwrap();
+        let before = pecp.snapshot();
+        let mut invalid = experience("bad", 1);
+        invalid.context.information_gap = f32::NAN;
+        assert!(pecp.process_experience(invalid).is_err());
+        assert_eq!(pecp.snapshot(), before);
+        assert_eq!(pecp.record_count(), 0);
+    }
+}

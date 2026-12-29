@@ -32,7 +32,7 @@ pub use boundary::{
 pub use context::{AppraisalContext, ContextValidationError};
 pub use drive::{Drive, DriveEvidence, DriveGenerator, DriveKind};
 pub use dynamics::{AffectDynamics, DynamicsConfig, DynamicsError};
-pub use engine::{AffectEngine, AffectSnapshot, EngineConfig, IngestResult};
+pub use engine::{AffectEngine, AffectSnapshot, EngineConfig, EngineError, IngestResult};
 pub use event::{AffectEvent, EventValidationError};
 pub use model::{AffectDimensions, AffectState, EmotionChannels, ReasonCode};
 pub use personality::{PersonalityError, PersonalityProfile, PersonalityTraits};
