@@ -263,7 +263,7 @@ impl LearningState {
         if let Some(candidate) = self.candidate_rules.get_mut(id) {
             if test_passed {
                 candidate.supporting_observations = candidate.supporting_observations.saturating_add(1);
-                if candidate.supporting_observations >= 3 && candidate.failed_observations == 0 {
+                if candidate.supporting_observations >= 3 && candidate.supporting_observations > candidate.failed_observations.saturating_mul(2) {
                     candidate.status = CandidateStatus::Validated;
                 }
             } else {
@@ -1085,6 +1085,19 @@ mod tests {
         assert!(state.reliability("response") > 0.5);
         assert_eq!(state.revision_count, 3);
     }
+    #[test]
+    fn failure_diagnosis_creates_a_candidate_and_validation_is_evidence_gated() {
+        let mut state = LearningState::default();
+        state.record_failure("semantic_parse", "ambiguous_reference");
+        let id = state.candidate_rules.keys().next().unwrap().clone();
+        assert_eq!(state.candidate_rules[&id].status, CandidateStatus::Proposed);
+        state.validate_candidate(&id, true);
+        state.validate_candidate(&id, true);
+        assert_eq!(state.candidate_rules[&id].status, CandidateStatus::Proposed);
+        state.validate_candidate(&id, true);
+        assert_eq!(state.candidate_rules[&id].status, CandidateStatus::Validated);
+    }
+
     #[test]
     fn learning_calibration_survives_restart() {
         let path = std::env::temp_dir().join(format!("aoi-native-learning-{}-{}.json",
