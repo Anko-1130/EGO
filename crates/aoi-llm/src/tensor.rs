@@ -436,7 +436,7 @@ impl Tensor {
                 let mut source = vec![0.0; grad.len()];
                 for r in 0..cols {
                     for c in 0..rows {
-                        source[c * cols + r] = grad[r * rows + c];
+                        source[c * rows + r] = grad[r * rows + c];
                     }
                 }
                 accumulate(&parents[0], &source);
