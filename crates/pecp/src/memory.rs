@@ -1,8 +1,6 @@
 use pathos::{AppraisalContext, EmotionChannels};
 
-use crate::ledger::{
-    AffectVector, ExperienceInput, ExperienceLedger, MemoryRecallStats,
-};
+use crate::ledger::{AffectVector, ExperienceInput, ExperienceLedger, MemoryRecallStats};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecalledExperience {
