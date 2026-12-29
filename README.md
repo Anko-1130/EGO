@@ -41,6 +41,8 @@ PATHOSは感情ラベルを出す分類器ではなく、出来事を評価し�
 - **Tensor / Autograd**：デコーダーに必要なテンソル演算と逆伝播をAOI独自実装。
 - **Transformer**：因果マスク付きMulti-Head Self-Attention、RoPE、RMSNorm、SwiGLU、残差接続、Embedding共有出力層。
 - **Generation**：Greedy、temperature、top-k、top-p、repetition penalty、EOS停止、コンテキスト上限。
+- **Incremental inference**：各層のKey/Value cacheで新規トークンのみを計算し、コンテキスト窓の更新時は保持窓を再構築。
+- **INT8 inference weights**：出力チャネル単位の対称量子化で推論用重みを圧縮し、サーバー起動時に一度だけ変換して複数ワーカーで共有。演算はFP32累積で、専用整数dotカーネルではありません。
 - **Training**：Next-token cross entropy、AdamW、gradient clipping、warmup、cosine learning-rate decay、コーパスシャッフル。会話JSONLではユーザー／システム文脈を保持し、assistant応答だけに損失を適用する教師あり会話微調整（SFT）にも対応。
 - **Evaluation**：held-out cross entropyとperplexity。
 - **Checkpoint**：モデル構成・Tokenizer・FP32重み・形式バージョン・整合性チェックを一体保存。temporary file、fsync、atomic renameを使用。
@@ -50,7 +52,7 @@ PATHOSは感情ラベルを出す分類器ではなく、出来事を評価し�
 
 **重要：** これは実行・学習可能なLLMソフトウェアスタックです。リポジトリに大規模な事前学習済み重みや十分な学習コーパスは同梱していません。新規初期化モデルは学習前には有用な会話応答を生成できません。ChatGPT相当の能力は、学習と独立評価なしに主張しません。
 
-詳細：[docs/AOI_NATIVE_LLM.md](docs/AOI_NATIVE_LLM.md)
+詳細：[docs/AOI_NATIVE_LLM.md](docs/AOI_NATIVE_LLM.md) / [低電力推論設計・評価](docs/AOI_LOW_POWER_INFERENCE.md)
 
 ### Quantum-Inspired Optimization — 量子着想型最適化
 
@@ -209,7 +211,7 @@ node --check web/app.js
 ## 現時点の重要な限界
 
 - 大規模な事前学習済み重み・学習データはリポジトリに含まれません。学習コーパスを別途準備する必要があります。
-- モデルはCPU FP32であり、GPU推論・量子化カーネル・KV cache・分散学習は含みません。
+- 学習モデルとチェックポイントはCPU FP32です。サーバーの推論用重みは起動時にINT8量子化し、増分KV cacheを利用しますが、専用整数dotカーネル、量子化チェックポイント形式、Android実機での速度・電力測定はまだありません。
 - 同じモデル重みを使う複数役割のレビューは、独立したモデルや外部の事実検証者と同等ではありません。
 - モデル品質、Android実機性能、長時間運用は独立した評価が必要です。
 - セッションJSONとPECP台帳は平文です。暗号化、鍵管理、バックアップ、削除ポリシー、認証、CSRF防御、レート制限、マルチユーザー分離は本番デプロイ前の課題です。
