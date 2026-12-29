@@ -179,12 +179,18 @@ impl DialogueSignals {
             (&mut self.task_value, defaults.task_value),
             (&mut self.observed_distress, defaults.observed_distress),
             (&mut self.vulnerability, defaults.vulnerability),
-            (&mut self.consequence_severity, defaults.consequence_severity),
+            (
+                &mut self.consequence_severity,
+                defaults.consequence_severity,
+            ),
             (
                 &mut self.social_evidence_confidence,
                 defaults.social_evidence_confidence,
             ),
-            (&mut self.interaction_relevance, defaults.interaction_relevance),
+            (
+                &mut self.interaction_relevance,
+                defaults.interaction_relevance,
+            ),
         ] {
             if !value.is_finite() {
                 *value = fallback;
