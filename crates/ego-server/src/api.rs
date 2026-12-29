@@ -192,7 +192,13 @@ pub(crate) async fn chat(
     // Convert only explicitly extracted propositions into attributed knowledge candidates.
     // They remain epistemically unverified until independent evidence corroborates them.
     let parsed_knowledge = native_cognition::extract_knowledge(&native_cognition::parse(message));
-    let knowledge_inputs: Vec<KnowledgeInput> = parsed_knowledge.facts.iter().map(|fact| KnowledgeInput {
+    let mut knowledge_facts = parsed_knowledge.facts.clone();
+    let mut derived_facts = native_cognition::forward_chain(&parsed_knowledge, 64);
+    let mut conjunctive_facts = native_cognition::forward_chain_conjunctive(
+        &parsed_knowledge.facts, &parsed_knowledge.conjunctive_rules, 64);
+    derived_facts.append(&mut conjunctive_facts);
+    knowledge_facts.extend(derived_facts);
+    let knowledge_inputs: Vec<KnowledgeInput> = knowledge_facts.iter().map(|fact| KnowledgeInput {
         subject: fact.subject.clone(),
         relation: fact.relation.clone(),
         object: fact.object.clone(),
