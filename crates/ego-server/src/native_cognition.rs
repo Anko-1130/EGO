@@ -65,7 +65,6 @@ pub struct ReferenceResolution {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DependencyRole {
     Subject,
-    Predicate,
     Object,
     Negation,
     Condition,
@@ -312,11 +311,6 @@ impl LearningState {
             .map_err(|_| "cannot commit native learning state".to_owned())
     }
 
-    pub fn observe(&mut self, rule: &str, accepted: bool) {
-        update_counter(&mut self.rule_success, rule, accepted, 256);
-        self.revision_count = self.revision_count.saturating_add(1);
-    }
-
     pub fn observe_strategy(&mut self, strategy: &str, accepted: bool) {
         update_counter(&mut self.strategy_success, strategy, accepted, 128);
         self.revision_count = self.revision_count.saturating_add(1);
@@ -353,6 +347,7 @@ impl LearningState {
         self.revision_count = self.revision_count.saturating_add(1);
     }
 
+    #[allow(dead_code)] // Called only by evidence-gated internal validation tests until the local test harness is wired.
     pub fn validate_candidate(&mut self, id: &str, test_passed: bool) {
         if let Some(candidate) = self.candidate_rules.get_mut(id) {
             if test_passed {
@@ -592,13 +587,11 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                 let word_chars: Vec<char> = word.chars().collect();
                 if i + word_chars.len() <= chars.len()
                     && chars[i..i + word_chars.len()] == word_chars[..]
-                {
-                    if matched
+                    && matched
                         .map(|m| word.chars().count() > m.chars().count())
                         .unwrap_or(true)
-                    {
-                        matched = Some(word);
-                    }
+                {
+                    matched = Some(word);
                 }
             }
             let surface = if let Some(word) = matched {
@@ -1003,16 +996,16 @@ fn extract_english_triplet(text: &str) -> (Option<String>, Option<String>, Optio
             return (
                 Some(clean_english_phrase(&subject)),
                 Some(relation.into()),
-                Some(clean_english_phrase(&words[i + 1..].join(" "))),
+                Some(clean_english_phrase(words[i + 1..].join(" "))),
             );
         }
     }
     if let Some(pos) = lower.iter().position(|w| w == "not") {
         if pos > 0 && pos + 1 < words.len() {
             return (
-                Some(clean_english_phrase(&words[..pos].join(" "))),
+                Some(clean_english_phrase(words[..pos].join(" "))),
                 Some("is".into()),
-                Some(clean_english_phrase(&words[pos + 1..].join(" "))),
+                Some(clean_english_phrase(words[pos + 1..].join(" "))),
             );
         }
     }
@@ -1037,7 +1030,7 @@ fn extract_japanese_triplet(text: &str) -> (Option<String>, Option<String>, Opti
             let subject = left.trim();
             let value = right
                 .trim()
-                .trim_end_matches(|c| matches!(c, '。' | '！' | '!' | '？' | '?'))
+                .trim_end_matches(['。', '！', '!', '？', '?'])
                 .trim();
             if subject.is_empty() || value.is_empty() {
                 continue;
@@ -2054,9 +2047,9 @@ mod tests {
     fn learning_reliability_responds_to_observed_feedback() {
         let mut state = LearningState::default();
         assert_eq!(state.reliability("response"), 0.5);
-        state.observe("response", true);
-        state.observe("response", true);
-        state.observe("response", false);
+        state.observe_strategy("response", true);
+        state.observe_strategy("response", true);
+        state.observe_strategy("response", false);
         assert!(state.reliability("response") > 0.5);
         assert_eq!(state.revision_count, 3);
     }
