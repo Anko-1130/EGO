@@ -73,14 +73,9 @@ impl Default for HierarchicalPredictionState {
 impl HierarchicalPredictionState {
     /// Run one top-down / bottom-up predictive-coding cycle over validated
     /// evidence. Returns the precision-weighted hierarchical surprise.
-    pub(crate) fn observe(
-        &mut self,
-        event: &AffectEvent,
-        context: &AppraisalContext,
-    ) -> f32 {
+    pub(crate) fn observe(&mut self, event: &AffectEvent, context: &AppraisalContext) -> f32 {
         let observations = [
-            (0.60 * event.reliability + 0.40 * (1.0 - event.uncertainty))
-                .clamp(0.0, 1.0),
+            (0.60 * event.reliability + 0.40 * (1.0 - event.uncertainty)).clamp(0.0, 1.0),
             (0.40 * context.forecast_confidence
                 + 0.35 * context.learnability
                 + 0.25 * (1.0 - event.uncertainty))
@@ -91,26 +86,21 @@ impl HierarchicalPredictionState {
                 .clamp(0.0, 1.0),
             ((context.expected_outcome_valence + 1.0) * 0.5).clamp(0.0, 1.0),
         ];
-        let confidence = (event.reliability * (1.0 - event.uncertainty * 0.5))
-            .clamp(0.0, 1.0);
+        let confidence = (event.reliability * (1.0 - event.uncertainty * 0.5)).clamp(0.0, 1.0);
         if confidence <= 0.0 {
             return 0.0;
         }
 
         // Top-down priors are formed before any level consumes this event.
         let priors = [
-            (0.70 * self.sensory.prediction + 0.30 * self.contextual.prediction)
-                .clamp(0.0, 1.0),
-            (0.70 * self.contextual.prediction + 0.30 * self.task.prediction)
-                .clamp(0.0, 1.0),
+            (0.70 * self.sensory.prediction + 0.30 * self.contextual.prediction).clamp(0.0, 1.0),
+            (0.70 * self.contextual.prediction + 0.30 * self.task.prediction).clamp(0.0, 1.0),
             (0.70 * self.task.prediction + 0.30 * self.goal.prediction).clamp(0.0, 1.0),
             self.goal.prediction,
         ];
 
         // Bottom-up residuals inform progressively more abstract levels.
-        let sensory_error =
-            self.sensory
-                .update(observations[0], priors[0], confidence);
+        let sensory_error = self.sensory.update(observations[0], priors[0], confidence);
         let contextual_error = self.contextual.update(
             observations[1],
             (priors[1] + sensory_error * 0.12).clamp(0.0, 1.0),
@@ -127,11 +117,9 @@ impl HierarchicalPredictionState {
             confidence * finite_unit(context.forecast_confidence),
         );
 
-        let error = (sensory_error.abs()
-            + contextual_error.abs()
-            + task_error.abs()
-            + goal_error.abs())
-            * 0.25;
+        let error =
+            (sensory_error.abs() + contextual_error.abs() + task_error.abs() + goal_error.abs())
+                * 0.25;
         let precision = (self.sensory.precision
             + self.contextual.precision
             + self.task.precision
@@ -172,12 +160,9 @@ impl HierarchicalPredictionState {
 
     pub(crate) fn advance(&mut self, elapsed_ms: u64) {
         let decay = (-(elapsed_ms as f64) / 90_000.0).exp() as f32;
-        self.mean_absolute_error =
-            (self.mean_absolute_error * decay).clamp(0.0, 1.0);
-        self.sensory.absolute_error =
-            (self.sensory.absolute_error * decay).clamp(0.0, 1.0);
-        self.contextual.absolute_error =
-            (self.contextual.absolute_error * decay).clamp(0.0, 1.0);
+        self.mean_absolute_error = (self.mean_absolute_error * decay).clamp(0.0, 1.0);
+        self.sensory.absolute_error = (self.sensory.absolute_error * decay).clamp(0.0, 1.0);
+        self.contextual.absolute_error = (self.contextual.absolute_error * decay).clamp(0.0, 1.0);
         self.task.absolute_error = (self.task.absolute_error * decay).clamp(0.0, 1.0);
         self.goal.absolute_error = (self.goal.absolute_error * decay).clamp(0.0, 1.0);
     }
@@ -250,19 +235,15 @@ impl Default for MetaCognitiveState {
 }
 
 impl MetaCognitiveState {
-    pub(crate) fn observe(
-        &mut self,
-        feedback: MetaCognitiveFeedback,
-    ) -> Result<(), &'static str> {
+    pub(crate) fn observe(&mut self, feedback: MetaCognitiveFeedback) -> Result<(), &'static str> {
         feedback.validate()?;
         let evidence = finite_unit(feedback.observation_confidence);
         if evidence <= 0.0 {
             return Ok(());
         }
 
-        let accuracy =
-            (1.0 - (feedback.predicted_valence - feedback.actual_valence).abs() * 0.5)
-                .clamp(0.0, 1.0);
+        let accuracy = (1.0 - (feedback.predicted_valence - feedback.actual_valence).abs() * 0.5)
+            .clamp(0.0, 1.0);
         let risk_accuracy =
             (1.0 - (feedback.predicted_risk - feedback.actual_risk).abs()).clamp(0.0, 1.0);
         let confidence_bias = feedback.forecast_confidence - accuracy;
@@ -270,29 +251,23 @@ impl MetaCognitiveState {
         let alpha = (0.08 + 0.22 * evidence).clamp(0.08, 0.30);
 
         self.outcome_accuracy = lerp(self.outcome_accuracy, accuracy, alpha).clamp(0.0, 1.0);
-        self.risk_calibration =
-            lerp(self.risk_calibration, risk_accuracy, alpha).clamp(0.0, 1.0);
+        self.risk_calibration = lerp(self.risk_calibration, risk_accuracy, alpha).clamp(0.0, 1.0);
         self.confidence_calibration_error =
-            lerp(self.confidence_calibration_error, calibration_error, alpha)
-                .clamp(0.0, 1.0);
-        self.confidence_bias =
-            lerp(self.confidence_bias, confidence_bias, alpha).clamp(-1.0, 1.0);
-        self.evidence_quality =
-            lerp(self.evidence_quality, evidence, alpha).clamp(0.0, 1.0);
+            lerp(self.confidence_calibration_error, calibration_error, alpha).clamp(0.0, 1.0);
+        self.confidence_bias = lerp(self.confidence_bias, confidence_bias, alpha).clamp(-1.0, 1.0);
+        self.evidence_quality = lerp(self.evidence_quality, evidence, alpha).clamp(0.0, 1.0);
 
-        let monitoring_target = (0.50 * calibration_error
-            + 0.30 * (1.0 - accuracy)
-            + 0.20 * (1.0 - risk_accuracy))
-            .clamp(0.0, 1.0);
+        let monitoring_target =
+            (0.50 * calibration_error + 0.30 * (1.0 - accuracy) + 0.20 * (1.0 - risk_accuracy))
+                .clamp(0.0, 1.0);
         self.self_monitoring_need =
             lerp(self.self_monitoring_need, monitoring_target, alpha).clamp(0.0, 1.0);
 
         self.observations = self.observations.saturating_add(1);
         let evidence_depth = 1.0 - (-(self.observations as f32) / 8.0).exp();
-        self.metacognitive_confidence = (evidence_depth
-            * self.evidence_quality
-            * (1.0 - self.confidence_calibration_error))
-            .clamp(0.0, 1.0);
+        self.metacognitive_confidence =
+            (evidence_depth * self.evidence_quality * (1.0 - self.confidence_calibration_error))
+                .clamp(0.0, 1.0);
         Ok(())
     }
 
