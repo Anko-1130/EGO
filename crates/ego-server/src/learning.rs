@@ -425,7 +425,14 @@ pub async fn extract_dialogue_learning(
     user_message: &str,
 ) -> Result<DialogueLearning, ProviderError> {
     let raw = provider
-        .complete_with_options(EXTRACTION_PROMPT, &[], user_message, 1400, 0.1)
+        .complete_with_model(
+            provider.learning_model(),
+            EXTRACTION_PROMPT,
+            &[],
+            user_message,
+            1400,
+            0.1,
+        )
         .await?;
     let json = extract_json(&raw).ok_or(ProviderError::InvalidResponse)?;
     let mut learning: DialogueLearning =
