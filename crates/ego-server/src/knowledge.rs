@@ -77,8 +77,8 @@ impl KnowledgeStore {
 
     pub fn len(&self) -> usize { self.records.len() }
 
-    /// Integrates attributed propositions. A repeated independent source increases
-    /// corroboration; contradictory evidence marks the record disputed.
+    /// Integrates attributed propositions. Repeated messages reinforce a candidate;
+    /// contradictory evidence marks the record disputed, never silently verified.
     pub fn integrate(
         &mut self,
         propositions: &[KnowledgeInput],
@@ -113,7 +113,7 @@ impl KnowledgeStore {
                         });
                     }
                     if existing.status == EpistemicStatus::Candidate && existing.reinforcement_count >= 2 {
-                        existing.status = EpistemicStatus::Corroborated;
+                        existing.status = EpistemicStatus::Reinforced;
                         existing.confidence = (existing.confidence + 0.08).min(0.75);
                     }
                     existing.updated_at_ms = observed_at_ms;
