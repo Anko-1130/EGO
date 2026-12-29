@@ -52,6 +52,14 @@ PATHOSは感情ラベルを出す分類器ではなく、出来事を評価し�
 
 詳細：[docs/AOI_NATIVE_LLM.md](docs/AOI_NATIVE_LLM.md)
 
+### Quantum-Inspired Optimization — 量子着想型最適化
+
+`crates/aoi-quantum` は、量子アニーリングで使われるQUBO / Ising表現をAOIのローカルCPU上で扱う独自モジュールです。QUBOからIsingへのエネルギー等価変換と、決定的な古典シミュレーテッドアニーリングを実装しています。変数数・相互作用数・係数・探索スケジュールに上限を設け、再現可能なseedと境界値テストを備えます。
+
+これは量子コンピューターによる実行ではなく、量子優位性を主張するものでもありません。現段階ではAOIコアから利用できる最適化基盤として追加し、認知ループへの採用は既存の古典アルゴリズムとの品質・遅延・消費電力比較を通過してから行います。
+
+詳細：[docs/AOI_QUANTUM_INSPIRED.md](docs/AOI_QUANTUM_INSPIRED.md)
+
 ## Web対話インターフェース
 
 黒基調・白アクセントのレスポンシブ対話UIです。PCは左側の会話履歴＋中央チャット、モバイルはスライド式履歴ドロワーへ切り替わります。ブラウザー内の会話履歴、会話検索、Enter送信、クイックプロンプト、PATHOS高次情動メトリクス表示に対応します。
@@ -135,7 +143,7 @@ AOI_MODEL_PATH=./models/aoi.aoi cargo run -p aoi-server
 .
 ├── Cargo.toml
 ├── crates/
-│   ├── aoi-llm/
+│   ├── aoi-quantum/\n│   │   └── src/qubo.rs\n│   ├── aoi-llm/
 │   │   ├── src/
 │   │   │   ├── tensor.rs
 │   │   │   ├── tokenizer.rs
@@ -156,7 +164,7 @@ AOI_MODEL_PATH=./models/aoi.aoi cargo run -p aoi-server
 │   ├── pathos/
 │   └── pecp/
 ├── docs/
-│   ├── AOI_NATIVE_LLM.md
+│   ├── AOI_QUANTUM_INSPIRED.md\n│   ├── AOI_NATIVE_LLM.md
 │   ├── AOI_CONVERSATIONAL_RUNTIME.md
 │   ├── PATHOS_FOUNDATION.md
 │   ├── PATHOS_AFFECT_PERSONALITY.md
