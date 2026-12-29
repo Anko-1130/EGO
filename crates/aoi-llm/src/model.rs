@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 use crate::tensor::Tensor;
-use crate::tokenizer::{BpeTokenizer, EOS_ID};
+use crate::tokenizer::EOS_ID;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelConfig {
