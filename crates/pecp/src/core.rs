@@ -7,6 +7,7 @@ use pathos::{
 };
 
 use crate::hippocampus::{HippocampalMemory, HippocampalSnapshot};
+use crate::knowledge::{KnowledgeAcquisition, KnowledgeSnapshot};
 use crate::ledger::{
     AffectVector, ExperienceInput, ExperienceLedger, ExperienceRecord, LedgerError,
     MemoryRecallStats,
@@ -38,6 +39,7 @@ pub struct PecpCore {
     reflection: SelfReflection,
     history_window: VecDeque<ExperienceRecord>,
     last_assessment: SelfAssessment,
+    knowledge: KnowledgeAcquisition,
 }
 
 impl PecpCore {
@@ -55,6 +57,7 @@ impl PecpCore {
         let mut history_window = VecDeque::with_capacity(reflection.window_size);
         let mut last_assessment = reflection.evaluate(&[]);
         let mut hippocampus = HippocampalMemory::default();
+        let mut knowledge = KnowledgeAcquisition::default();
 
         // Rebuild affect, personality, and mood from the verified immutable
         // journal. The stored effective context makes replay independent from
@@ -98,6 +101,7 @@ impl PecpCore {
             let history: Vec<_> = history_window.iter().cloned().collect();
             last_assessment = reflection.evaluate(&history);
             Self::apply_reflection(&mut affect, &last_assessment)?;
+            knowledge.observe(record);
         }
 
         Ok(Self {
@@ -108,6 +112,7 @@ impl PecpCore {
             reflection,
             history_window,
             last_assessment,
+            knowledge,
         })
     }
 
@@ -213,12 +218,15 @@ impl PecpCore {
 
         let mut staged_hippocampus = self.hippocampus.clone();
         staged_hippocampus.observe_record(&record);
+        let mut staged_knowledge = self.knowledge.clone();
+        staged_knowledge.observe(&record);
 
         // Append is the commit point. File-backed ledgers sync_data before
         // returning; a storage failure leaves all live cognitive state untouched.
         self.ledger.append(record)?;
         self.affect = staged_affect;
         self.hippocampus = staged_hippocampus;
+        self.knowledge = staged_knowledge;
         self.history_window = staged_history;
         self.last_assessment = assessment;
 
@@ -263,6 +271,13 @@ impl PecpCore {
 
     pub fn hippocampal_snapshot(&self) -> HippocampalSnapshot {
         self.hippocampus.snapshot()
+    }
+
+    /// Return hypotheses and epistemic next-step suggestions derived from the
+    /// immutable experience ledger and modulated by current PATHOS drives.
+    pub fn knowledge_snapshot(&self) -> KnowledgeSnapshot {
+        let affect = self.affect.snapshot();
+        self.knowledge.snapshot(&affect.drives)
     }
 
     pub fn ledger_head_hash(&self) -> &str {
@@ -558,13 +573,66 @@ mod tests {
     }
 
     #[test]
+    fn repeated_experiences_build_knowledge_and_recommend_verification_or_consolidation() {
+        let mut pecp = PecpCore::in_memory(100).unwrap();
+        for index in 0..8 {
+            let mut item = experience(&format!("knowledge-{index}"), index + 1);
+            item.domain_tags = vec!["systems-thinking".into()];
+            item.actual_outcome_valence = 0.75;
+            pecp.process_experience(item).unwrap();
+        }
+
+        let knowledge = pecp.knowledge_snapshot();
+        assert_eq!(knowledge.observations, 8);
+        assert_eq!(knowledge.hypothesis_count, 1);
+        assert_eq!(
+            knowledge.hypotheses[0].status,
+            crate::HypothesisStatus::Corroborated
+        );
+        assert!(knowledge
+            .recommendations
+            .iter()
+            .any(|item| { item.drive == pathos::DriveKind::Consolidate && item.priority > 0.0 }));
+    }
+
+    #[test]
+    fn knowledge_index_rebuilds_exactly_from_the_experience_ledger() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "ego-pecp-knowledge-{}-{unique}.jsonl",
+            std::process::id()
+        ));
+        let original = {
+            let mut pecp = PecpCore::open_file(&path, 100).unwrap();
+            for index in 0..10 {
+                let mut item = experience(&format!("knowledge-replay-{index}"), index + 1);
+                item.domain_tags = vec!["deterministic-domain".into()];
+                item.actual_outcome_valence = 0.7;
+                pecp.process_experience(item).unwrap();
+            }
+            pecp.knowledge_snapshot()
+        };
+        {
+            let restored = PecpCore::open_file(&path, 100).unwrap();
+            assert_eq!(restored.knowledge_snapshot(), original);
+            assert!(restored.verify_memory().is_ok());
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn invalid_experience_does_not_partially_advance_pathos() {
         let mut pecp = PecpCore::in_memory(100).unwrap();
         let before = pecp.snapshot();
+        let knowledge_before = pecp.knowledge_snapshot();
         let mut invalid = experience("bad", 1);
         invalid.context.information_gap = f32::NAN;
         assert!(pecp.process_experience(invalid).is_err());
         assert_eq!(pecp.snapshot(), before);
+        assert_eq!(pecp.knowledge_snapshot(), knowledge_before);
         assert_eq!(pecp.record_count(), 0);
     }
 }
