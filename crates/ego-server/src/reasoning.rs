@@ -303,7 +303,6 @@ pub fn generate(
     (reply, telemetry)
 }
 
-
 fn append_context_section(
     reply: &mut String,
     heading: &str,
@@ -322,7 +321,7 @@ fn append_context_section(
             if character_count >= max_chars {
                 break;
             }
-            if !character.is_control() || character == '\\t' {
+            if !character.is_control() || character == '\t' {
                 section.push(character);
                 character_count += 1;
             }
