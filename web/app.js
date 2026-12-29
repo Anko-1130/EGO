@@ -78,7 +78,8 @@
               content: message.content.slice(0, MAX_REPLY_LENGTH),
               affect: sanitizeAffect(message.affect),
               serverMessageId: typeof message.serverMessageId === "string" ? message.serverMessageId : null,
-              feedback: message.feedback === -1 || message.feedback === 1 ? message.feedback : null
+              feedback: message.feedback === -1 || message.feedback === 1 ? message.feedback : null,
+              reasoning: sanitizeReasoning(message.reasoning)
             }))
         }))
         .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -110,6 +111,22 @@
       if (Number.isFinite(value)) clean[key] = Math.max(0, Math.min(1, value));
     }
     return Object.keys(clean).length ? clean : null;
+  }
+
+  function sanitizeReasoning(value) {
+    if (!value || typeof value !== "object") return null;
+    const mode = value.mode === "deliberative" ? "deliberative" : value.mode === "direct" ? "direct" : null;
+    if (!mode) return null;
+    return {
+      mode,
+      complexityScore: Number.isInteger(value.complexity_score) ? Math.max(0, Math.min(8, value.complexity_score)) : 0,
+      stages: Number.isInteger(value.stages) ? Math.max(1, Math.min(4, value.stages)) : 1,
+      planCreated: value.plan_created === true,
+      reviewPerformed: value.review_performed === true,
+      reviewValid: value.review_valid === true,
+      revisionApplied: value.revision_applied === true,
+      reviewStatus: typeof value.review_status === "string" ? value.review_status.slice(0, 32) : "unknown"
+    };
   }
 
   function currentThread() {
@@ -170,7 +187,7 @@
     state.busy = busy;
     elements.input.disabled = busy;
     elements.send.disabled = busy || !elements.input.value.trim();
-    if (busy) updateConnection("busy", "応答を生成中");
+    if (busy) updateConnection("busy", "推論・レビュー中");
     else if (state.online) updateConnection("online", "Core 接続済み");
     else updateConnection("offline", "Core 未接続");
   }
@@ -234,6 +251,25 @@
     body.append(speaker, text);
 
     const cleanAffect = sanitizeAffect(affect);
+    const reasoning = role === "assistant" ? sanitizeReasoning(message.reasoning) : null;
+    if (reasoning) {
+      const strip = document.createElement("div");
+      strip.className = "reasoning-strip";
+      const labels = reasoning.mode === "deliberative"
+        ? ["多段階推論 " + reasoning.stages + "段階"]
+        : ["直接推論"];
+      if (reasoning.planCreated) labels.push("論点分解");
+      if (reasoning.reviewPerformed) labels.push(reasoning.reviewValid ? "反証レビュー" : "レビュー形式不正");
+      else if (reasoning.reviewStatus === "unavailable") labels.push("レビュー未完了");
+      if (reasoning.revisionApplied) labels.push("レビュー反映");
+      for (const label of labels) {
+        const chip = document.createElement("span");
+        chip.className = "reasoning-chip";
+        chip.textContent = label;
+        strip.append(chip);
+      }
+      body.append(strip);
+    }
     if (role === "assistant" && cleanAffect) {
       const strip = document.createElement("div");
       strip.className = "affect-strip";
@@ -301,7 +337,7 @@
     renderMessages();
   }
 
-  function addMessage(role, content, affect = null, serverMessageId = null, targetThread = null) {
+  function addMessage(role, content, affect = null, serverMessageId = null, targetThread = null, reasoning = null) {
     const thread = targetThread || currentThread() || createThread();
     const message = {
       id: makeId(),
@@ -309,7 +345,8 @@
       content: String(content).slice(0, MAX_REPLY_LENGTH),
       affect: sanitizeAffect(affect),
       serverMessageId: typeof serverMessageId === "string" ? serverMessageId : null,
-      feedback: null
+      feedback: null,
+      reasoning: sanitizeReasoning(reasoning)
     };
     thread.messages.push(message);
     thread.messages = thread.messages.slice(-MAX_MESSAGES_PER_THREAD);
@@ -391,7 +428,7 @@
     setBusy(true);
 
     const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 90000);
+    const timeout = window.setTimeout(() => controller.abort(), 390000);
 
     try {
       const response = await fetch(API_BASE + "/chat", {
@@ -425,7 +462,7 @@
       if (typeof payload.conversation_id === "string") {
         destination.conversationId = payload.conversation_id;
       }
-      addMessage("assistant", payload.reply, payload.affect, payload.message_id, destination);
+      addMessage("assistant", payload.reply, payload.affect, payload.message_id, destination, payload.reasoning);
       updateConnection("online", "AOI 接続済み");
       clearNotice();
     } catch (error) {

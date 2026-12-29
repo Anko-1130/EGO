@@ -11,10 +11,12 @@ use uuid::Uuid;
 
 use crate::cognition::{build_system_prompt, record_explicit_feedback, record_user_observation};
 use crate::provider::{OpenAiCompatibleProvider, ProviderError};
+use crate::reasoning::{self, ReasoningPolicy, ReasoningTelemetry};
 use crate::sessions::{SessionError, SessionStore, StoredMessage};
 
 pub struct AppState {
     pub provider: Option<OpenAiCompatibleProvider>,
+    pub reasoning_policy: ReasoningPolicy,
     pub cognitive: Mutex<PecpCore>,
     pub sessions: SessionStore,
 }
@@ -69,6 +71,7 @@ pub struct ChatResponse {
     message_id: String,
     reply: String,
     affect: AffectTelemetry,
+    reasoning: ReasoningTelemetry,
 }
 
 #[derive(Serialize)]
@@ -165,10 +168,15 @@ pub(crate) async fn chat(
         })?
     };
 
-    let reply = provider
-        .complete(&system_prompt, &conversation.messages, message)
-        .await
-        .map_err(provider_error)?;
+    let (reply, reasoning_telemetry) = reasoning::generate(
+        provider,
+        state.reasoning_policy,
+        &system_prompt,
+        &conversation.messages,
+        message,
+    )
+    .await
+    .map_err(provider_error)?;
 
     let user_message = StoredMessage {
         id: Uuid::new_v4().to_string(),
@@ -176,6 +184,7 @@ pub(crate) async fn chat(
         content: message.to_owned(),
         affect: None,
         feedback: None,
+        reasoning: None,
     };
     let assistant_message_id = Uuid::new_v4().to_string();
     let assistant_message = StoredMessage {
@@ -186,6 +195,9 @@ pub(crate) async fn chat(
             serde_json::to_value(AffectTelemetry::from(affect)).unwrap_or_else(|_| json!({})),
         ),
         feedback: None,
+        reasoning: Some(
+            serde_json::to_value(reasoning_telemetry.clone()).unwrap_or_else(|_| json!({})),
+        ),
     };
 
     let now = std::time::SystemTime::now()
@@ -212,6 +224,7 @@ pub(crate) async fn chat(
         message_id: assistant_message_id,
         reply,
         affect: affect.into(),
+        reasoning: reasoning_telemetry,
     }))
 }
 
@@ -355,6 +368,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("ego-health-{}", Uuid::new_v4()));
         let state = Arc::new(AppState {
             provider: None,
+            reasoning_policy: ReasoningPolicy::Auto,
             cognitive: Mutex::new(PecpCore::in_memory(10).unwrap()),
             sessions: SessionStore::load(&root).unwrap(),
         });

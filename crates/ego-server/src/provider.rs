@@ -18,6 +18,7 @@ pub struct OpenAiCompatibleProvider {
     endpoint: Url,
     api_key: String,
     model: String,
+    reviewer_model: Option<String>,
 }
 
 #[derive(Debug)]
@@ -45,6 +46,10 @@ impl OpenAiCompatibleProvider {
         let base =
             env::var("EGO_LLM_BASE_URL").unwrap_or_else(|_| "https://api.openai.com/v1".to_owned());
         let endpoint = parse_provider_endpoint(&base)?;
+        let reviewer_model = env::var("EGO_LLM_REVIEW_MODEL")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
 
         let client = Client::builder()
             .connect_timeout(Duration::from_secs(8))
@@ -59,6 +64,7 @@ impl OpenAiCompatibleProvider {
             endpoint,
             api_key,
             model,
+            reviewer_model,
         }))
     }
 
@@ -66,11 +72,37 @@ impl OpenAiCompatibleProvider {
         &self.model
     }
 
-    pub async fn complete(
+    pub fn reviewer_model(&self) -> &str {
+        self.reviewer_model.as_deref().unwrap_or(&self.model)
+    }
+
+    pub async fn complete_with_options(
         &self,
         system_prompt: &str,
         history: &[StoredMessage],
         user_message: &str,
+        max_tokens: u32,
+        temperature: f32,
+    ) -> Result<String, ProviderError> {
+        self.complete_with_model(
+            &self.model,
+            system_prompt,
+            history,
+            user_message,
+            max_tokens,
+            temperature,
+        )
+        .await
+    }
+
+    pub async fn complete_with_model(
+        &self,
+        model: &str,
+        system_prompt: &str,
+        history: &[StoredMessage],
+        user_message: &str,
+        max_tokens: u32,
+        temperature: f32,
     ) -> Result<String, ProviderError> {
         let mut selected = Vec::new();
         let mut used_bytes = 0usize;
@@ -103,10 +135,10 @@ impl OpenAiCompatibleProvider {
             .post(self.endpoint.clone())
             .bearer_auth(&self.api_key)
             .json(&json!({
-                "model": self.model,
+                "model": model,
                 "messages": messages,
-                "temperature": 0.6,
-                "max_tokens": 2048,
+                "temperature": temperature.clamp(0.0, 1.0),
+                "max_tokens": max_tokens.clamp(256, 4096),
                 "stream": false
             }))
             .send()

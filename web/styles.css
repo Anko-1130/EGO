@@ -116,3 +116,7 @@ svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .feedback-button[aria-pressed="true"]{border-color:#77777c;background:#303034;color:#fff}
 .feedback-button:disabled{cursor:default;opacity:.55}
 @media(max-width:640px){.feedback-actions{gap:5px}.feedback-prompt{width:100%;margin-bottom:2px}.feedback-button{font-size:9px;padding:6px 8px}}
+
+.reasoning-strip{display:flex;flex-wrap:wrap;gap:5px;margin-top:11px}
+.reasoning-chip{padding:4px 7px;border:1px solid #4a4a50;border-radius:6px;background:#1a1a1d;color:#c7c7cc;font-size:9px;letter-spacing:.01em}
+@media(max-width:640px){.reasoning-strip{gap:4px}.reasoning-chip{font-size:8px;padding:4px 6px}}
