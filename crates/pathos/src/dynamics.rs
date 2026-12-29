@@ -1,5 +1,5 @@
 use crate::appraisal::AppraisalResult;
-use crate::model::{finite_unit, lerp, AffectState, EmotionChannels};
+use crate::model::{lerp, AffectState, EmotionChannels};
 
 #[derive(Debug, Clone, Copy)]
 pub struct DynamicsConfig {
@@ -77,19 +77,22 @@ impl AffectDynamics {
                 state.episode.approach_by(
                     state.mood_baseline,
                     EmotionChannels {
-                        curiosity: 1.0 - decay_factor_scaled(elapsed, self.config.episode_tau_ms, 1.15),
-                        boredom: 1.0 - decay_factor_scaled(elapsed, self.config.episode_tau_ms, 1.30),
-                        alarm: 1.0 - decay_factor_scaled(elapsed, self.config.episode_tau_ms, 0.55),
-                        frustration: 1.0 - decay_factor_scaled(elapsed, self.config.episode_tau_ms, 1.20),
-                        satisfaction: 1.0 - decay_factor_scaled(elapsed, self.config.episode_tau_ms, 0.95),
-                        anticipation: 1.0 - decay_factor_scaled(elapsed, self.config.episode_tau_ms, 1.30),
+                        curiosity: 1.0
+                            - decay_factor_scaled(elapsed, self.config.episode_tau_ms, 1.15),
+                        boredom: 1.0
+                            - decay_factor_scaled(elapsed, self.config.episode_tau_ms, 1.30),
+                        alarm: 1.0
+                            - decay_factor_scaled(elapsed, self.config.episode_tau_ms, 0.55),
+                        frustration: 1.0
+                            - decay_factor_scaled(elapsed, self.config.episode_tau_ms, 1.20),
+                        satisfaction: 1.0
+                            - decay_factor_scaled(elapsed, self.config.episode_tau_ms, 0.95),
+                        anticipation: 1.0
+                            - decay_factor_scaled(elapsed, self.config.episode_tau_ms, 1.30),
                     },
                 );
-                let dimensions_factor = decay_factor_scaled(
-                    elapsed,
-                    self.config.dimensions_tau_ms,
-                    1.0,
-                );
+                let dimensions_factor =
+                    decay_factor_scaled(elapsed, self.config.dimensions_tau_ms, 1.0);
                 state.dimensions.decay_towards_rest(1.0 - dimensions_factor);
                 state.neuro.advance(elapsed);
             }
@@ -129,12 +132,12 @@ fn sanitize_config(mut config: DynamicsConfig) -> DynamicsConfig {
     config.episode_gain = if config.episode_gain.is_finite() {
         config.episode_gain.clamp(0.0, 1.0)
     } else {
-        0.25
+        0.32
     };
     config.event_dimension_gain = if config.event_dimension_gain.is_finite() {
         config.event_dimension_gain.clamp(0.0, 1.0)
     } else {
-        0.35
+        0.40
     };
     config
 }
