@@ -24,6 +24,7 @@ pub struct TaskStep {
     pub constraints: Vec<String>,
     pub status: StepStatus,
     pub result: Option<String>,
+    pub result_source: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,6 +86,7 @@ impl PlanStore {
         let step = plan.steps.iter_mut().find(|s| s.id == step_id).ok_or("step not found")?;
         step.status = if succeeded { StepStatus::Succeeded } else { StepStatus::Failed };
         step.result = Some(result.to_owned());
+        step.result_source = Some("user_reported".into());
         plan.revision = plan.revision.saturating_add(1);
         refresh_ready(plan);
         self.persist()
@@ -139,6 +141,7 @@ pub fn decompose(goal: &str, constraints: &[String], context: &[String], now_ms:
             preconditions, constraints: constraints.to_vec(),
             status: if id == 0 { StepStatus::Ready } else { StepStatus::Blocked },
             result: None,
+            result_source: None,
         });
     }
     let mut plan = TaskPlan {
@@ -201,7 +204,7 @@ fn render_plan(plan: &TaskPlan) -> String {
             StepStatus::InProgress => "in_progress", StepStatus::Succeeded => "succeeded",
             StepStatus::Failed => "failed", StepStatus::Skipped => "skipped" },
         step.description,
-        step.result.as_ref().map(|r| format!(" — 結果: {r}")).unwrap_or_default()
+        step.result.as_ref().map(|r| format!(" — 報告結果: {r}（source={}）", step.result_source.as_deref().unwrap_or("unknown"))).unwrap_or_default()
     )).collect::<Vec<_>>().join("\n");
     format!("計画ID: {}\n目標: {}\n{}", plan.id, plan.goal, lines)
 }
