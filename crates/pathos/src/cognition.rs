@@ -155,11 +155,9 @@ impl HierarchicalPredictionState {
         self.mean_absolute_error =
             lerp(self.mean_absolute_error, error.abs(), 0.20).clamp(0.0, 1.0);
         let actual_accuracy = (1.0 - (predicted - actual).abs()).clamp(0.0, 1.0);
-        let self_model_error = self.self_model.update(
-            actual_accuracy,
-            self.last_forecast_confidence,
-            confidence,
-        );
+        let self_model_error =
+            self.self_model
+                .update(actual_accuracy, self.last_forecast_confidence, confidence);
         self.mean_absolute_error = lerp(
             self.mean_absolute_error,
             (error.abs() + self_model_error.abs()) * 0.5,
@@ -184,8 +182,7 @@ impl HierarchicalPredictionState {
         self.contextual.absolute_error = (self.contextual.absolute_error * decay).clamp(0.0, 1.0);
         self.task.absolute_error = (self.task.absolute_error * decay).clamp(0.0, 1.0);
         self.goal.absolute_error = (self.goal.absolute_error * decay).clamp(0.0, 1.0);
-        self.self_model.absolute_error =
-            (self.self_model.absolute_error * decay).clamp(0.0, 1.0);
+        self.self_model.absolute_error = (self.self_model.absolute_error * decay).clamp(0.0, 1.0);
     }
 }
 
