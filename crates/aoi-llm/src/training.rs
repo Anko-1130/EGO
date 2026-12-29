@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use crate::model::{ModelError, NativeTransformer};
 use crate::tokenizer::{BpeTokenizer, BOS_ID, EOS_ID};
 
+const MAX_CORPUS_BYTES: usize = 32 * 1024 * 1024;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrainingConfig {
     pub epochs: usize,
@@ -159,6 +161,11 @@ pub fn train_corpus(
     corpus: &str,
     config: &TrainingConfig,
 ) -> Result<TrainingReport, TrainingError> {
+    if corpus.len() > MAX_CORPUS_BYTES {
+        return Err(TrainingError::InvalidConfig(
+            "training corpus exceeds the 32 MiB in-memory limit".into(),
+        ));
+    }
     if config.epochs == 0
         || config.sequence_length < 2
         || config.sequence_length > model.config().max_seq_len
@@ -195,15 +202,12 @@ pub fn train_corpus(
     }
 
     let stride = config.sequence_length;
-    let mut examples: Vec<(Vec<u32>, Vec<u32>)> = Vec::new();
+    let mut examples: Vec<(usize, usize)> = Vec::new();
     let mut start = 0usize;
     while start + 1 < tokens.len() {
         let end = (start + stride + 1).min(tokens.len());
         if end - start >= 2 {
-            examples.push((
-                tokens[start..end - 1].to_vec(),
-                tokens[start + 1..end].to_vec(),
-            ));
+            examples.push((start, end));
         }
         start += stride;
     }
@@ -241,7 +245,9 @@ pub fn train_corpus(
             if config.max_steps > 0 && steps >= config.max_steps {
                 break;
             }
-            let (input, target) = &examples[example_index];
+            let (start, end) = examples[example_index];
+            let input = &tokens[start..end - 1];
+            let target = &tokens[start + 1..end];
             let loss = model.loss_and_backward(input, target)?;
             let progress = if planned_steps <= 1 {
                 1.0
@@ -297,6 +303,11 @@ pub fn evaluate_corpus(
     corpus: &str,
     sequence_length: usize,
 ) -> Result<EvaluationReport, TrainingError> {
+    if corpus.len() > MAX_CORPUS_BYTES {
+        return Err(TrainingError::InvalidConfig(
+            "evaluation corpus exceeds the 32 MiB in-memory limit".into(),
+        ));
+    }
     if sequence_length == 0 || sequence_length > model.config().max_seq_len {
         return Err(TrainingError::InvalidConfig(
             "evaluation sequence length is outside model context".into(),
