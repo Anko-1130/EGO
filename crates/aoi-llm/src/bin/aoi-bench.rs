@@ -58,7 +58,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         let started = Instant::now();
         let output = model.generate(&prompt_ids, &generation)?;
         latencies.push(started.elapsed().as_nanos());
-        generated_tokens = generated_tokens.saturating_add(output.len().saturating_sub(prompt_ids.len()));
+        generated_tokens =
+            generated_tokens.saturating_add(output.len().saturating_sub(prompt_ids.len()));
     }
 
     latencies.sort_unstable();
