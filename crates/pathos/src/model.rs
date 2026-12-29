@@ -129,6 +129,26 @@ impl EmotionChannels {
         self.anticipation = finite_unit(self.anticipation * amount);
     }
 
+    /// Apply independent bounded decay factors to each concurrent emotion.
+    pub(crate) fn scale_by(&mut self, factors: Self) {
+        self.curiosity = finite_unit(self.curiosity * finite_unit(factors.curiosity));
+        self.boredom = finite_unit(self.boredom * finite_unit(factors.boredom));
+        self.alarm = finite_unit(self.alarm * finite_unit(factors.alarm));
+        self.frustration = finite_unit(self.frustration * finite_unit(factors.frustration));
+        self.satisfaction = finite_unit(self.satisfaction * finite_unit(factors.satisfaction));
+        self.anticipation = finite_unit(self.anticipation * finite_unit(factors.anticipation));
+    }
+
+    /// Move each channel towards its target using an independent interpolation amount.
+    pub(crate) fn approach_by(&mut self, target: Self, amounts: Self) {
+        self.curiosity = lerp(self.curiosity, finite_unit(target.curiosity), finite_unit(amounts.curiosity));
+        self.boredom = lerp(self.boredom, finite_unit(target.boredom), finite_unit(amounts.boredom));
+        self.alarm = lerp(self.alarm, finite_unit(target.alarm), finite_unit(amounts.alarm));
+        self.frustration = lerp(self.frustration, finite_unit(target.frustration), finite_unit(amounts.frustration));
+        self.satisfaction = lerp(self.satisfaction, finite_unit(target.satisfaction), finite_unit(amounts.satisfaction));
+        self.anticipation = lerp(self.anticipation, finite_unit(target.anticipation), finite_unit(amounts.anticipation));
+    }
+
     pub(crate) fn mix(phasic: Self, episode: Self, baseline: Self) -> Self {
         let mut mixed = Self::ZERO;
         mixed.add_scaled(phasic, 0.55);
