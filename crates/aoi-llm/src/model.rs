@@ -32,17 +32,21 @@ impl Default for ModelConfig {
 impl ModelConfig {
     pub fn validate(&self) -> Result<(), ModelError> {
         if self.vocab_size < 258
+            || self.vocab_size > 262_144
             || self.hidden_size < 8
+            || self.hidden_size > 4096
             || self.num_layers == 0
             || self.num_layers > 64
             || self.num_heads == 0
             || self.hidden_size % self.num_heads != 0
             || (self.hidden_size / self.num_heads) % 2 != 0
             || self.intermediate_size < self.hidden_size
+            || self.intermediate_size > self.hidden_size.saturating_mul(8)
             || self.max_seq_len < 2
             || self.max_seq_len > 32768
             || !self.rms_norm_epsilon.is_finite()
             || self.rms_norm_epsilon <= 0.0
+            || self.parameter_count() > 100_000_000
         {
             return Err(ModelError::InvalidConfig(
                 "dimensions, attention heads, context length or RMSNorm epsilon are invalid".into(),
