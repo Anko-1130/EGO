@@ -267,6 +267,7 @@ pub struct ExperienceRecord {
     continued_after_obstruction: bool,
     replanned: bool,
     affect: AffectVector,
+    memory_affect: AffectVector,
     memory: MemoryRecallStatsStored,
 }
 
@@ -305,6 +306,7 @@ impl ExperienceRecord {
         input: &ExperienceInput,
         effective_context: AppraisalContext,
         affect: AffectVector,
+        memory_affect: AffectVector,
         memory: MemoryRecallStats,
         sequence: u64,
     ) -> Result<Self, LedgerError> {
@@ -313,6 +315,7 @@ impl ExperienceRecord {
             .validate()
             .map_err(|_| LedgerError::InvalidRecord("invalid memory-adjusted context"))?;
         affect.validate()?;
+        memory_affect.validate()?;
 
         let record = Self {
             schema_version: SCHEMA_VERSION,
@@ -329,6 +332,7 @@ impl ExperienceRecord {
             continued_after_obstruction: input.continued_after_obstruction,
             replanned: input.replanned,
             affect,
+            memory_affect,
             memory: memory.into(),
         };
         record.validate()?;
@@ -378,6 +382,7 @@ impl ExperienceRecord {
             return Err(LedgerError::InvalidRecord("domain tags are not canonical"));
         }
         self.affect.validate()?;
+        self.memory_affect.validate()?;
         let memory: MemoryRecallStats = self.memory.into();
         if !memory.confidence.is_finite()
             || !(0.0..=1.0).contains(&memory.confidence)
@@ -411,6 +416,12 @@ impl ExperienceRecord {
 
     pub fn affect(&self) -> AffectVector {
         self.affect
+    }
+
+    /// Affective state recalled from prior experiences and primed into PATHOS
+    /// before the current event was appraised.
+    pub fn memory_affect(&self) -> AffectVector {
+        self.memory_affect
     }
 
     pub fn actual_outcome_valence(&self) -> f32 {
@@ -839,6 +850,7 @@ mod tests {
                 satisfaction: 0.3,
                 ..EmotionChannels::ZERO
             }),
+            AffectVector::from_channels(EmotionChannels::ZERO),
             MemoryRecallStats::default(),
             seq,
         )
@@ -878,6 +890,7 @@ mod tests {
         assert!(ExperienceRecord::from_input(
             &bad,
             bad.context,
+            AffectVector::from_channels(EmotionChannels::ZERO),
             AffectVector::from_channels(EmotionChannels::ZERO),
             MemoryRecallStats::default(),
             0
