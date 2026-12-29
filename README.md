@@ -45,7 +45,7 @@ PATHOSは感情ラベルを出す分類器ではなく、出来事を評価し�
 - **INT8 inference weights**：出力チャネル単位の対称量子化で推論用重みを圧縮し、サーバー起動時に一度だけ変換して複数ワーカーで共有。演算はFP32累積で、専用整数dotカーネルではありません。
 - **Training**：Next-token cross entropy、AdamW、gradient clipping、warmup、cosine learning-rate decay、コーパスシャッフル。会話JSONLではユーザー／システム文脈を保持し、assistant応答だけに損失を適用する教師あり会話微調整（SFT）にも対応。
 - **Evaluation**：held-out cross entropyとperplexity。
-- **Checkpoint**：モデル構成・Tokenizer・FP32重み・形式バージョン・整合性チェックを一体保存。temporary file、fsync、atomic renameを使用。
+- **Checkpoint**：学習用FP32形式と推論用INT8形式（AOIQ8V01）を分離。どちらもTokenizer・モデル構成・形式バージョン・整合性チェックを含み、temporary file、fsync、atomic renameで保存。サーバーは形式を自動判定し、Q8形式ならFP32モデルを再構築せず直接ロード。
 - **Reasoning**：タスク分類、計画、主分析、チャレンジ分析、創造的探索、統合、反証監査、修正をローカルモデルで実行。
 
 複数の推論役割は同じAOIモデルの重みを共有し、プロンプトとサンプリング条件を変えます。別々に学習された複数モデルと同等の独立性があるとは扱いません。
@@ -81,6 +81,13 @@ cargo run -p aoi-llm --bin aoi-train -- train ./corpus/train.txt ./models/aoi.ao
 \`\`\`bash
 cargo run -p aoi-llm --bin aoi-train -- evaluate \\
   ./models/aoi.aoi ./corpus/validation.txt
+
+# 学習済みFP32モデルをコンパクトなINT8推論形式へ変換
+cargo run -p aoi-llm --bin aoi-train -- quantize \\
+  ./models/aoi.aoi ./models/aoi.aoiq8
+
+# 形式・サイズ・モデル構成の確認
+cargo run -p aoi-llm --bin aoi-train -- inspect ./models/aoi.aoiq8
 \`\`\`
 
 会話JSONLでassistant応答だけを学習する場合は、各行を次の形式にします。
@@ -104,7 +111,7 @@ cargo run -p aoi-llm --bin aoi-train -- evaluate-chat \
 ローカル推論サーバーを起動します。
 
 \`\`\`bash
-AOI_MODEL_PATH=./models/aoi.aoi cargo run -p aoi-server
+AOI_MODEL_PATH=./models/aoi.aoiq8 cargo run -p aoi-server
 \`\`\`
 
 ブラウザーで \`http://127.0.0.1:3030\` を開きます。モデルがない場合は \`inference_ready: false\` を返し、チャットは503で応答します。外部APIへ接続する経路はありません。
@@ -211,7 +218,7 @@ node --check web/app.js
 ## 現時点の重要な限界
 
 - 大規模な事前学習済み重み・学習データはリポジトリに含まれません。学習コーパスを別途準備する必要があります。
-- 学習モデルとチェックポイントはCPU FP32です。サーバーの推論用重みは起動時にINT8量子化し、増分KV cacheを利用しますが、専用整数dotカーネル、量子化チェックポイント形式、Android実機での速度・電力測定はまだありません。
+- 学習はCPU FP32です。推論はINT8量子化重みと増分KV cacheを利用し、AOIQ8V01の量子化済みチェックポイントから直接起動できます。ただし専用整数dotカーネル、INT4、Android実機での速度・電力測定はまだありません。
 - 同じモデル重みを使う複数役割のレビューは、独立したモデルや外部の事実検証者と同等ではありません。
 - モデル品質、Android実機性能、長時間運用は独立した評価が必要です。
 - セッションJSONとPECP台帳は平文です。暗号化、鍵管理、バックアップ、削除ポリシー、認証、CSRF防御、レート制限、マルチユーザー分離は本番デプロイ前の課題です。
