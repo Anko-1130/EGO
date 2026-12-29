@@ -661,10 +661,7 @@ fn quantize_activation(input: &[f32]) -> Result<(Vec<i8>, f32), ModelError> {
             "activation vector is empty or contains non-finite values".into(),
         ));
     }
-    let maximum = input
-        .iter()
-        .map(|value| value.abs())
-        .fold(0.0f32, f32::max);
+    let maximum = input.iter().map(|value| value.abs()).fold(0.0f32, f32::max);
     let scale = if maximum == 0.0 {
         1.0
     } else {
