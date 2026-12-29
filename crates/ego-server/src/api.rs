@@ -222,8 +222,7 @@ pub(crate) async fn chat(
             object: fact.object.clone(),
             negated: fact.negated,
             evidence: fact.evidence.clone(),
-            derived: fact.evidence.starts_with("推論規則:")
-                || fact.evidence.starts_with("複数前提"),
+            derived: native_cognition::is_derived_fact(fact),
         })
         .collect();
     let now_ms = std::time::SystemTime::now()
