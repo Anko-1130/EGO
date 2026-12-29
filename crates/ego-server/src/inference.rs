@@ -411,7 +411,7 @@ mod tests {
     #[test]
     fn role_selection_never_switches_model_weights() {
         let runtime = tiny_runtime();
-        assert_eq!(runtime.model(), "AOI Native Transformer");
+        assert_eq!(runtime.model(), "AOI Native Transformer INT8");
         assert_eq!(runtime.analyst_model(), "aoi-native-primary");
         assert_eq!(runtime.learning_model(), "aoi-native-learning");
         let worker_clone = runtime.clone();
