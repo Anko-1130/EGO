@@ -1,7 +1,7 @@
 use crate::appraisal::AppraisalResult;
 use crate::context::AppraisalContext;
 use crate::event::AffectEvent;
-use crate::model::{finite_unit, lerp, EmotionChannels};
+use crate::model::{finite_unit, lerp};
 
 /// Internal regulatory variables inspired by interoception and allostasis.
 /// These are software estimates, not claims about a biological body.
