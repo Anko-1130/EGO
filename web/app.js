@@ -120,10 +120,10 @@
     return {
       mode,
       complexityScore: Number.isInteger(value.complexity_score) ? Math.max(0, Math.min(10, value.complexity_score)) : 0,
-      providerCalls: Number.isInteger(value.provider_calls) ? Math.max(1, Math.min(8, value.provider_calls)) : 1,
+      inferencePasses: Number.isInteger(value.inference_passes) ? Math.max(1, Math.min(12, value.inference_passes)) : 1,
       planValid: value.plan_valid === true,
       parallelAnalysis: value.parallel_analysis === true,
-      analysisTracks: Number.isInteger(value.analysis_tracks) ? Math.max(0, Math.min(2, value.analysis_tracks)) : 0,
+      analysisTracks: Number.isInteger(value.analysis_tracks) ? Math.max(0, Math.min(3, value.analysis_tracks)) : 0,
       reviewRounds: Number.isInteger(value.review_rounds) ? Math.max(0, Math.min(2, value.review_rounds)) : 0,
       reviewPerformed: value.review_performed === true,
       reviewValid: value.review_valid === true,
@@ -283,10 +283,10 @@
       const strip = document.createElement("div");
       strip.className = "reasoning-strip";
       const labels = reasoning.mode === "deliberative"
-        ? ["多段階推論", "LLM呼出し " + reasoning.providerCalls + "回"]
+        ? ["多段階推論", "モデル推論パス " + reasoning.inferencePasses + "回"]
         : ["直接推論"];
       if (reasoning.planValid) labels.push("タスク計画");
-      if (reasoning.parallelAnalysis) labels.push("並列分析 " + reasoning.analysisTracks + "/2系統");
+      if (reasoning.parallelAnalysis) labels.push("並列分析 " + reasoning.analysisTracks + "/3系統");
       if (reasoning.reviewRounds > 0) labels.push("反証監査 " + reasoning.reviewRounds + "回");
       if (reasoning.reviewPerformed && !reasoning.reviewValid) labels.push("監査形式不正");
       else if (reasoning.reviewStatus === "unavailable" || reasoning.reviewStatus === "unavailable_after_revision") labels.push("監査未完了");
@@ -455,8 +455,8 @@
       if (!response.ok) throw new Error("health endpoint unavailable");
       const data = await response.json();
       if (!data || data.status !== "ok") throw new Error("core not ready");
-      if (data.provider_configured === false) {
-        updateConnection("offline", "推論モデル未設定");
+      if (data.inference_ready === false) {
+        updateConnection("offline", "AOI独自LLM未準備");
         return false;
       }
       updateConnection("online", "AOI 接続済み");
