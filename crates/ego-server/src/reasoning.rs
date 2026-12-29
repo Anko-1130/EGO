@@ -98,9 +98,8 @@ pub async fn generate(
 ) -> Result<(String, ReasoningTelemetry), ProviderError> {
     let control = bounded_control(control);
     let score = complexity_score(user_message);
-    let drive_triggered = policy == ReasoningPolicy::Auto
-        && score < 2
-        && drive_requests_deliberation(control);
+    let drive_triggered =
+        policy == ReasoningPolicy::Auto && score < 2 && drive_requests_deliberation(control);
     let deliberate = match policy {
         ReasoningPolicy::Direct => false,
         ReasoningPolicy::Deep => true,
