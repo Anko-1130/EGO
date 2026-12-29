@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::cognition::{build_reasoning_control, record_explicit_feedback, record_user_observation};
+use crate::cognition::{
+    build_reasoning_control, record_explicit_feedback, record_user_observation,
+};
 use crate::knowledge::{KnowledgeInput, KnowledgeStore};
 use crate::learning::{self, LearningMemoryStore};
 use crate::native_cognition::{self, LearningState};
@@ -287,50 +289,50 @@ pub(crate) async fn chat(
         .collect();
     let (plan_context, plan_id, plan_valid) =
         if parsed_request.intent == native_cognition::Intent::Request {
-        let plan = planner::decompose_adaptive(
-            message,
-            &parsed_request.constraints,
-            &planning_context,
-            now_ms,
-            learning_state.reliability("plan_execution"),
-        );
-        let id = plan.id.clone();
-        let valid = plan.valid;
-        let rendered = format!(
-            "PLAN STATE (proposed; no steps are marked completed):\n{}",
-            plan.steps
-                .iter()
-                .map(|step| format!(
-                    "{}. [{:?}] {} | dependencies={:?} | preconditions={:?}",
-                    step.id + 1,
-                    step.status,
-                    step.description,
-                    step.depends_on,
-                    step.preconditions
-                ))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-        state
-            .plans
-            .lock()
-            .map_err(|_| {
-                api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "計画ストアのロックに失敗しました。",
-                )
-            })?
-            .upsert(plan)
-            .map_err(|_| {
-                api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "計画を永続化できませんでした。",
-                )
-            })?;
-        (rendered, Some(id), valid)
-    } else {
-        (String::new(), None, false)
-    };
+            let plan = planner::decompose_adaptive(
+                message,
+                &parsed_request.constraints,
+                &planning_context,
+                now_ms,
+                learning_state.reliability("plan_execution"),
+            );
+            let id = plan.id.clone();
+            let valid = plan.valid;
+            let rendered = format!(
+                "PLAN STATE (proposed; no steps are marked completed):\n{}",
+                plan.steps
+                    .iter()
+                    .map(|step| format!(
+                        "{}. [{:?}] {} | dependencies={:?} | preconditions={:?}",
+                        step.id + 1,
+                        step.status,
+                        step.description,
+                        step.depends_on,
+                        step.preconditions
+                    ))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+            state
+                .plans
+                .lock()
+                .map_err(|_| {
+                    api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "計画ストアのロックに失敗しました。",
+                    )
+                })?
+                .upsert(plan)
+                .map_err(|_| {
+                    api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "計画を永続化できませんでした。",
+                    )
+                })?;
+            (rendered, Some(id), valid)
+        } else {
+            (String::new(), None, false)
+        };
 
     let memory_context = {
         let mut memory = state.learning_memory.lock().map_err(|_| {
