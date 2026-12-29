@@ -232,7 +232,7 @@ pub fn generate(
         2_400,
     );
     let plan_body = plan_context
-        .strip_prefix("PLAN STATE (proposed; no steps are marked completed):\\n")
+        .strip_prefix("PLAN STATE (proposed; no steps are marked completed):\n")
         .unwrap_or(plan_context);
     append_context_section(
         &mut reply,
@@ -325,12 +325,12 @@ fn append_context_section(
         if section.chars().count() >= max_chars {
             break;
         }
-        section.push('\\n');
+        section.push('\n');
     }
     if !section.trim().is_empty() {
-        reply.push_str("\\n\\n");
+        reply.push_str("\n\n");
         reply.push_str(heading);
-        reply.push_str(":\\n");
+        reply.push_str(":\n");
         reply.push_str(section.trim_end());
     }
 }
@@ -418,7 +418,7 @@ mod tests {
             "計画を作ってください。",
             "",
             "AOI uses local inference [status=Disputed, confidence=0.35, evidence=2, support=1, counter=1, legacy_unknown=0]",
-            "PLAN STATE (proposed; no steps are marked completed):\\n1. [Pending] Verify the repository state | dependencies=[] | preconditions=[]",
+            "PLAN STATE (proposed; no steps are marked completed):\n1. [Pending] Verify the repository state | dependencies=[] | preconditions=[]",
             control(),
             &LearningState::default(),
         );
