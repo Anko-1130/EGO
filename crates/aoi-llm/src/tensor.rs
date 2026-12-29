@@ -92,7 +92,7 @@ impl Tensor {
 
     pub fn set_data(&self, values: &[f32]) -> Result<(), String> {
         let mut node = self.0.lock().expect("tensor lock poisoned");
-        if !matches!(node.op, Op::Leaf) || node.data.len() != values.len() {
+        if !matches!(&node.op, Op::Leaf) || node.data.len() != values.len() {
             return Err("only compatible leaf tensors can be updated".into());
         }
         if values.iter().any(|value| !value.is_finite()) {
@@ -393,7 +393,7 @@ impl Tensor {
                 node.op.clone(),
             )
         };
-        if matches!(op, Op::Leaf) {
+        if matches!(&op, Op::Leaf) {
             return Ok(());
         }
         match op {
