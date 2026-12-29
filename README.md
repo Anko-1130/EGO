@@ -61,6 +61,8 @@ export AOI_REASONING_MODE="auto" # auto / deep / direct
 export AOI_ANALYST_MODEL="analysis-model-id"
 export AOI_CRITIC_MODEL="critic-model-id"
 export AOI_REVIEW_MODEL="review-model-id"
+# optional: route semantic extraction and long-term memory through a smaller model
+export AOI_LEARNING_MODEL="small-learning-model-id"
 # 任意: 意味抽出・長期記憶専用の低コストモデル
 export AOI_LEARNING_MODEL="small-learning-model-id"
 cargo run -p aoi-server
