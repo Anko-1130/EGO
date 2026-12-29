@@ -632,6 +632,16 @@ pub fn parse(input: &str) -> ParsedUtterance {
 }
 
 pub fn parse_with_context(input: &str, history: &[String]) -> ParsedUtterance {
+    parse_with_context_and_memory(input, history, &[])
+}
+
+/// Resolves references against dialogue history and separately retrieved user
+/// memory. Recalled memory receives lower salience than explicit dialogue turns.
+pub fn parse_with_context_and_memory(
+    input: &str,
+    history: &[String],
+    recalled_memories: &[String],
+) -> ParsedUtterance {
     let trimmed = input.trim();
     let tokens = tokenize(trimmed);
     let ascii_words = tokens
@@ -733,7 +743,7 @@ pub fn parse_with_context(input: &str, history: &[String]) -> ParsedUtterance {
 
     // Build a bounded discourse model from recent context, rather than selecting
     // the first entity in the oldest message. Ambiguous references stay unresolved.
-    let mut antecedent_candidates: Vec<(String, f32)> = Vec::new();
+    let mut antecedent_candidates: Vec<(String, f32, String)> = Vec::new();
     for (distance, prior) in history.iter().rev().take(32).enumerate() {
         let (role, body) = prior.split_once(": ").unwrap_or(("", prior));
         let role_score = match role {
@@ -754,21 +764,66 @@ pub fn parse_with_context(input: &str, history: &[String]) -> ParsedUtterance {
                 let score = role_score + grammatical_score - distance as f32 * 0.1;
                 if let Some(existing) = antecedent_candidates
                     .iter_mut()
-                    .find(|(name, _)| name == &value)
+                    .find(|(name, _, _)| name == &value)
                 {
-                    existing.1 = existing.1.max(score);
+                    if score > existing.1 {
+                        existing.1 = score;
+                        existing.2 = "conversation_context".into();
+                    }
                 } else {
-                    antecedent_candidates.push((value, score));
+                    antecedent_candidates.push((
+                        value,
+                        score,
+                        "conversation_context".into(),
+                    ));
                 }
             }
         }
     }
+
+    for (distance, remembered) in recalled_memories.iter().take(12).enumerate() {
+        let remembered = remembered.trim();
+        if remembered.is_empty() || remembered.len() > MAX_INPUT_CHARS {
+            continue;
+        }
+        let memory_language = if contains_japanese(remembered) {
+            Language::Japanese
+        } else if remembered.chars().any(|c| c.is_ascii_alphabetic()) {
+            Language::English
+        } else {
+            Language::Unknown
+        };
+        let (subject, _, object) = extract_triplet(remembered, memory_language);
+        for (entity, grammatical_score) in [(subject, 4.0_f32), (object, 2.0_f32)] {
+            if let Some(value) = entity.filter(|value| !value.trim().is_empty()) {
+                // Memory is an attributed fallback, not a newer or stronger
+                // conversational observation.
+                let score = 35.0 + grammatical_score - distance as f32 * 0.1;
+                if let Some(existing) = antecedent_candidates
+                    .iter_mut()
+                    .find(|(name, _, _)| name == &value)
+                {
+                    if score > existing.1 {
+                        existing.1 = score;
+                        existing.2 = "persistent_user_memory".into();
+                    }
+                } else {
+                    antecedent_candidates.push((
+                        value,
+                        score,
+                        "persistent_user_memory".into(),
+                    ));
+                }
+            }
+        }
+    }
+
     antecedent_candidates.sort_by(|left, right| right.1.total_cmp(&left.1));
     let mut antecedent: Option<(String, String)> = antecedent_candidates.first().and_then(|best| {
         let ambiguous = antecedent_candidates
             .get(1)
             .is_some_and(|second| best.1 - second.1 < 1.0);
-        (!ambiguous).then(|| (best.0.clone(), "conversation_context".into()))
+        (!ambiguous).then(|| (best.0.clone(), best.2.clone()))
     });
 
     let mut clauses = Vec::new();
@@ -1612,7 +1667,16 @@ pub fn build_plan(goal: &str, constraints: &[String]) -> Plan {
 }
 
 pub fn analyze(input: &str, history: &[String], learning: &LearningState) -> CognitiveResult {
-    let mut parsed = parse_with_context(input, history);
+    analyze_with_memory(input, history, &[], learning)
+}
+
+pub fn analyze_with_memory(
+    input: &str,
+    history: &[String],
+    recalled_memories: &[String],
+    learning: &LearningState,
+) -> CognitiveResult {
+    let mut parsed = parse_with_context_and_memory(input, history, recalled_memories);
     // When accumulated feedback says coreference resolution is unreliable,
     // prefer an unresolved pronoun over a potentially incorrect entity binding.
     if learning.reliability("semantic_parse") < 0.35 {
@@ -1914,6 +1978,25 @@ mod tests {
         );
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].object, "wet");
+    }
+
+
+    #[test]
+    fn retrieved_user_memory_supports_reference_resolution_below_dialogue_salience() {
+        let memory = vec!["AOIは独自の認知システムです。".to_owned()];
+        let parsed = parse_with_context_and_memory("それは学習します。", &[], &memory);
+        assert_eq!(parsed.references.len(), 1);
+        assert_eq!(parsed.references[0].antecedent, "AOI");
+        assert_eq!(parsed.references[0].source, "persistent_user_memory");
+
+        let history = vec!["user: PATHOSは認知制御機構です。".to_owned()];
+        let with_dialogue = parse_with_context_and_memory(
+            "それは重要です。",
+            &history,
+            &memory,
+        );
+        assert_eq!(with_dialogue.references[0].antecedent, "PATHOS");
+        assert_eq!(with_dialogue.references[0].source, "conversation_context");
     }
 
     #[test]
