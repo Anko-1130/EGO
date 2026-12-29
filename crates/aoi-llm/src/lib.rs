@@ -14,7 +14,7 @@ pub use model::{GenerationConfig, ModelConfig, ModelError, NativeTransformer};
 pub use reasoning::{assess_task, ReasoningMode, TaskAssessment, TaskClass};
 pub use tensor::Tensor;
 pub use tokenizer::{BpeTokenizer, TokenizerError, BOS_ID, EOS_ID};
-pub use training::{train_corpus, TrainingConfig, TrainingReport, TrainingError};
+pub use training::{evaluate_corpus, train_corpus, EvaluationReport, TrainingConfig, TrainingReport, TrainingError};
 
 pub const ENGINE_NAME: &str = "AOI Native Transformer";
 pub const CHECKPOINT_FORMAT_VERSION: u32 = 1;
