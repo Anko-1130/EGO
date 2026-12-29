@@ -9,6 +9,7 @@ mod appraisal;
 mod arbitration;
 mod boundary;
 mod cognition;
+mod complex;
 mod context;
 mod drive;
 mod dynamics;
@@ -34,6 +35,7 @@ pub use boundary::{
 pub use cognition::{
     HierarchicalPredictionState, MetaCognitiveFeedback, MetaCognitiveState, PredictionLevel,
 };
+pub use complex::{AffectComplexError, AffectiveComplexes, SocialAffectEvidence};
 pub use context::{AppraisalContext, ContextValidationError};
 pub use drive::{Drive, DriveEvidence, DriveGenerator, DriveKind};
 pub use dynamics::{AffectDynamics, DynamicsConfig, DynamicsError};

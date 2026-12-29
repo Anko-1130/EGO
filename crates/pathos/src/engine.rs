@@ -2,6 +2,7 @@ use std::collections::{HashSet, VecDeque};
 
 use crate::appraisal::{AffectAppraisalBreakdown, AppraisalEngine, AppraisalError};
 use crate::arbitration::{ArbitrationConfig, ArbitrationResult, DriveArbitrator};
+use crate::complex::{AffectComplexError, AffectiveComplexes, SocialAffectEvidence};
 use crate::context::{AppraisalContext, ContextValidationError};
 use crate::drive::{Drive, DriveEvidence, DriveGenerator};
 use crate::dynamics::{AffectDynamics, DynamicsConfig, DynamicsError};
@@ -169,6 +170,15 @@ impl AffectEngine {
 
     pub fn personality(&self) -> PersonalityProfile {
         self.personality
+    }
+
+    /// Derive higher-order affect and evidence-grounded social-care signals.
+    /// This is a pure read: it neither changes emotion state nor grants authority.
+    pub fn synthesize_complexes(
+        &self,
+        social: Option<SocialAffectEvidence>,
+    ) -> Result<AffectiveComplexes, AffectComplexError> {
+        AffectiveComplexes::derive(&self.state, self.personality.traits(), social)
     }
 
     /// Replace the active disposition with a previously validated profile.
