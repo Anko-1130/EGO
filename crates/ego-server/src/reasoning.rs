@@ -57,10 +57,11 @@ pub fn generate(
     history: &[StoredMessage],
     user_message: &str,
     control: ReasoningControl,
+    learning: &LearningState,
 ) -> (String, ReasoningTelemetry) {
     let history_text: Vec<String> = history.iter().rev().take(8)
         .map(|m| format!("{}: {}", m.role, truncate(&m.content, 400))).collect();
-    let result = native_cognition::analyze(user_message, &history_text, &LearningState::default());
+    let result = native_cognition::analyze(user_message, &history_text, learning);
     let score = result.parsed.tokens.len().saturating_add(result.parsed.clauses.len() * 2)
         .saturating_add(result.parsed.constraints.len() * 2).min(10) as u8;
     let drive_triggered = control.verification >= 0.55 || control.protection >= 0.62
@@ -128,7 +129,7 @@ mod tests {
 
     #[test]
     fn native_path_never_calls_a_provider() {
-        let (_, telemetry) = generate(ReasoningPolicy::Auto, "", &[], "こんにちは", control());
+        let (_, telemetry) = generate(ReasoningPolicy::Auto, "", &[], "こんにちは", control(), &LearningState::default());
         assert_eq!(telemetry.provider_calls, 0);
         assert!(telemetry.mode.starts_with("native_"));
     }
@@ -136,7 +137,7 @@ mod tests {
     #[test]
     fn policy_and_pathos_can_select_deeper_analysis() {
         let c = ReasoningControl { verification: 0.9, ..ReasoningControl::default() };
-        let (_, telemetry) = generate(ReasoningPolicy::Auto, "", &[], "計画を検証してください", c);
+        let (_, telemetry) = generate(ReasoningPolicy::Auto, "", &[], "計画を検証してください", c, &LearningState::default());
         assert!(telemetry.drive_triggered_deliberation);
         assert_eq!(telemetry.review_budget, 2);
     }
