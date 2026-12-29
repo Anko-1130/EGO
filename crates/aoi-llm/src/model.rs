@@ -157,7 +157,12 @@ impl NativeTransformer {
                 query: random_weight(&mut rng, d, d, 1.0 / (d as f32).sqrt())?,
                 key: random_weight(&mut rng, d, d, 1.0 / (d as f32).sqrt())?,
                 value: random_weight(&mut rng, d, d, 1.0 / (d as f32).sqrt())?,
-                attention_output: random_weight(&mut rng, d, d, residual_scale / (d as f32).sqrt())?,
+                attention_output: random_weight(
+                    &mut rng,
+                    d,
+                    d,
+                    residual_scale / (d as f32).sqrt(),
+                )?,
                 mlp_norm: ones(1, d)?,
                 gate: random_weight(&mut rng, d, f, 1.0 / (d as f32).sqrt())?,
                 up: random_weight(&mut rng, d, f, 1.0 / (d as f32).sqrt())?,
@@ -190,10 +195,17 @@ impl NativeTransformer {
         if input_ids.is_empty()
             || input_ids.len() != target_ids.len()
             || input_ids.len() > self.config.max_seq_len
-            || input_ids.iter().any(|id| *id as usize >= self.config.vocab_size)
-            || target_ids.iter().any(|id| *id as usize >= self.config.vocab_size)
+            || input_ids
+                .iter()
+                .any(|id| *id as usize >= self.config.vocab_size)
+            || target_ids
+                .iter()
+                .any(|id| *id as usize >= self.config.vocab_size)
         {
-            return Err(ModelError::InvalidInput("training sequence is empty, mismatched or outside the model context/vocabulary".into()));
+            return Err(ModelError::InvalidInput(
+                "training sequence is empty, mismatched or outside the model context/vocabulary"
+                    .into(),
+            ));
         }
         let logits = self.forward(input_ids)?;
         let targets: Vec<usize> = target_ids.iter().map(|id| *id as usize).collect();
@@ -211,10 +223,17 @@ impl NativeTransformer {
         if input_ids.is_empty()
             || input_ids.len() != target_ids.len()
             || input_ids.len() > self.config.max_seq_len
-            || input_ids.iter().any(|id| *id as usize >= self.config.vocab_size)
-            || target_ids.iter().any(|id| *id as usize >= self.config.vocab_size)
+            || input_ids
+                .iter()
+                .any(|id| *id as usize >= self.config.vocab_size)
+            || target_ids
+                .iter()
+                .any(|id| *id as usize >= self.config.vocab_size)
         {
-            return Err(ModelError::InvalidInput("evaluation sequence is empty, mismatched or outside the model context/vocabulary".into()));
+            return Err(ModelError::InvalidInput(
+                "evaluation sequence is empty, mismatched or outside the model context/vocabulary"
+                    .into(),
+            ));
         }
         let logits = self.forward(input_ids)?;
         let targets: Vec<usize> = target_ids.iter().map(|id| *id as usize).collect();
@@ -231,9 +250,13 @@ impl NativeTransformer {
         generation: &GenerationConfig,
     ) -> Result<Vec<u32>, ModelError> {
         if prompt_ids.is_empty()
-            || prompt_ids.iter().any(|id| *id as usize >= self.config.vocab_size)
+            || prompt_ids
+                .iter()
+                .any(|id| *id as usize >= self.config.vocab_size)
         {
-            return Err(ModelError::InvalidInput("generation prompt must contain valid token ids".into()));
+            return Err(ModelError::InvalidInput(
+                "generation prompt must contain valid token ids".into(),
+            ));
         }
         if !generation.temperature.is_finite()
             || generation.temperature < 0.0
@@ -242,7 +265,9 @@ impl NativeTransformer {
             || !generation.repetition_penalty.is_finite()
             || generation.repetition_penalty <= 0.0
         {
-            return Err(ModelError::InvalidInput("generation sampling parameters are invalid".into()));
+            return Err(ModelError::InvalidInput(
+                "generation sampling parameters are invalid".into(),
+            ));
         }
 
         let mut output = prompt_ids.to_vec();
@@ -255,12 +280,7 @@ impl NativeTransformer {
             let vocab = self.config.vocab_size;
             let last = &logits[(context.len() - 1) * vocab..context.len() * vocab];
             let recent_start = output.len().saturating_sub(generation.repetition_window);
-            let next = sample_next(
-                last,
-                &output[recent_start..],
-                generation,
-                &mut rng,
-            );
+            let next = sample_next(last, &output[recent_start..], generation, &mut rng);
             if generation.stop_at_eos && next == EOS_ID {
                 break;
             }
@@ -273,11 +293,17 @@ impl NativeTransformer {
         let mut parameters = vec![("token_embedding".into(), self.token_embedding.clone())];
         for (index, layer) in self.layers.iter().enumerate() {
             let prefix = format!("layers.{index}");
-            parameters.push((format!("{prefix}.attention_norm"), layer.attention_norm.clone()));
+            parameters.push((
+                format!("{prefix}.attention_norm"),
+                layer.attention_norm.clone(),
+            ));
             parameters.push((format!("{prefix}.query"), layer.query.clone()));
             parameters.push((format!("{prefix}.key"), layer.key.clone()));
             parameters.push((format!("{prefix}.value"), layer.value.clone()));
-            parameters.push((format!("{prefix}.attention_output"), layer.attention_output.clone()));
+            parameters.push((
+                format!("{prefix}.attention_output"),
+                layer.attention_output.clone(),
+            ));
             parameters.push((format!("{prefix}.mlp_norm"), layer.mlp_norm.clone()));
             parameters.push((format!("{prefix}.gate"), layer.gate.clone()));
             parameters.push((format!("{prefix}.up"), layer.up.clone()));
@@ -290,7 +316,9 @@ impl NativeTransformer {
     pub(crate) fn set_parameters(&self, values: &[Vec<f32>]) -> Result<(), ModelError> {
         let parameters = self.parameter_tensors();
         if parameters.len() != values.len() {
-            return Err(ModelError::InvalidInput("checkpoint parameter count does not match architecture".into()));
+            return Err(ModelError::InvalidInput(
+                "checkpoint parameter count does not match architecture".into(),
+            ));
         }
         for ((_, parameter), value) in parameters.iter().zip(values.iter()) {
             parameter.set_data(value)?;
@@ -301,9 +329,13 @@ impl NativeTransformer {
     fn forward(&self, input_ids: &[u32]) -> Result<Tensor, ModelError> {
         if input_ids.is_empty()
             || input_ids.len() > self.config.max_seq_len
-            || input_ids.iter().any(|id| *id as usize >= self.config.vocab_size)
+            || input_ids
+                .iter()
+                .any(|id| *id as usize >= self.config.vocab_size)
         {
-            return Err(ModelError::InvalidInput("input token sequence is empty, too long or outside vocabulary".into()));
+            return Err(ModelError::InvalidInput(
+                "input token sequence is empty, too long or outside vocabulary".into(),
+            ));
         }
         let ids: Vec<usize> = input_ids.iter().map(|id| *id as usize).collect();
         let d = self.config.hidden_size;
@@ -311,7 +343,8 @@ impl NativeTransformer {
         let mut hidden = Tensor::embedding(&ids, &self.token_embedding)?;
 
         for layer in &self.layers {
-            let normalized = hidden.rms_norm(&layer.attention_norm, self.config.rms_norm_epsilon)?;
+            let normalized =
+                hidden.rms_norm(&layer.attention_norm, self.config.rms_norm_epsilon)?;
             let query = normalized.matmul(&layer.query)?;
             let key = normalized.matmul(&layer.key)?;
             let value = normalized.matmul(&layer.value)?;
@@ -404,7 +437,10 @@ fn sample_next(
         candidates.truncate(config.top_k);
     }
     let maximum = candidates.first().map(|item| item.1).unwrap_or(0.0);
-    let mut weights: Vec<f32> = candidates.iter().map(|item| (item.1 - maximum).exp()).collect();
+    let mut weights: Vec<f32> = candidates
+        .iter()
+        .map(|item| (item.1 - maximum).exp())
+        .collect();
     let total: f32 = weights.iter().sum();
     if !total.is_finite() || total <= 0.0 {
         return candidates.first().map(|item| item.0 as u32).unwrap_or(0);
@@ -475,7 +511,8 @@ mod tests {
                 rms_norm_epsilon: 1.0e-5,
             },
             17,
-        ).unwrap()
+        )
+        .unwrap()
     }
 
     #[test]
@@ -510,14 +547,16 @@ mod tests {
     #[test]
     fn generation_obeys_token_budget_and_vocabulary_bounds() {
         let model = tiny_model();
-        let generated = model.generate(
-            &[1, 2],
-            &GenerationConfig {
-                max_new_tokens: 4,
-                temperature: 0.0,
-                ..GenerationConfig::default()
-            },
-        ).unwrap();
+        let generated = model
+            .generate(
+                &[1, 2],
+                &GenerationConfig {
+                    max_new_tokens: 4,
+                    temperature: 0.0,
+                    ..GenerationConfig::default()
+                },
+            )
+            .unwrap();
         assert!(generated.len() >= 2 && generated.len() <= 6);
         assert!(generated.iter().all(|id| *id < 258));
     }
