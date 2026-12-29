@@ -108,8 +108,7 @@ impl HippocampalRecall {
         if weight <= 0.0 {
             return context;
         }
-        context.expected_outcome_valence = (context.expected_outcome_valence
-            * (1.0 - weight)
+        context.expected_outcome_valence = (context.expected_outcome_valence * (1.0 - weight)
             + self.remembered_outcome_valence * weight)
             .clamp(-1.0, 1.0);
         context.forecast_confidence = (context.forecast_confidence * (1.0 - weight * 0.65)
@@ -120,10 +119,8 @@ impl HippocampalRecall {
             - self.mean_information_gain * weight * 0.05)
             .clamp(0.0, 1.0);
         context.learnability =
-            (context.learnability + self.mean_prediction_error * weight * 0.35)
-                .clamp(0.0, 1.0);
-        context.learning_progress = (context.learning_progress
-            * (1.0 - weight * 0.25)
+            (context.learnability + self.mean_prediction_error * weight * 0.35).clamp(0.0, 1.0);
+        context.learning_progress = (context.learning_progress * (1.0 - weight * 0.25)
             + self.mean_information_gain * weight * 0.25)
             .clamp(0.0, 1.0);
         context
@@ -213,8 +210,7 @@ impl HippocampalMemory {
         for tag in tags {
             self.update_semantic(&tag, &trace);
         }
-        self.mean_salience =
-            self.mean_salience * 0.90 + trace.salience * 0.10;
+        self.mean_salience = self.mean_salience * 0.90 + trace.salience * 0.10;
     }
 
     fn update_semantic(&mut self, tag: &str, trace: &EpisodicTrace) {
@@ -222,19 +218,19 @@ impl HippocampalMemory {
         if let Some(index) = self.semantic.iter().position(|item| item.tag == tag) {
             let item = &mut self.semantic[index];
             let alpha = (weight / (item.mass + weight).max(0.001)).clamp(0.02, 0.25);
-            item.outcome_valence =
-                lerp_signed(item.outcome_valence, trace.outcome_valence, alpha);
-            item.prediction_accuracy =
-                lerp(item.prediction_accuracy, 1.0 - trace.prediction_error, alpha);
-            item.information_gain =
-                lerp(item.information_gain, trace.information_gain, alpha);
+            item.outcome_valence = lerp_signed(item.outcome_valence, trace.outcome_valence, alpha);
+            item.prediction_accuracy = lerp(
+                item.prediction_accuracy,
+                1.0 - trace.prediction_error,
+                alpha,
+            );
+            item.information_gain = lerp(item.information_gain, trace.information_gain, alpha);
             for (slot, value) in item.affect.iter_mut().zip(trace.affect.channels) {
                 *slot = lerp(*slot, value, alpha).clamp(0.0, 1.0);
             }
             item.mass = (item.mass + weight).min(32.0);
             item.samples = item.samples.saturating_add(1);
-            item.strength = (item.strength * 0.95 + trace.salience * 0.05)
-                .clamp(0.0, 1.0);
+            item.strength = (item.strength * 0.95 + trace.salience * 0.05).clamp(0.0, 1.0);
             item.last_sequence = trace.sequence;
             return;
         }
@@ -259,8 +255,7 @@ impl HippocampalMemory {
             .min_by(|(_, left), (_, right)| left.strength.total_cmp(&right.strength))
         {
             if concept.strength > weakest.strength
-                || (concept.strength == weakest.strength
-                    && concept.tag < weakest.tag)
+                || (concept.strength == weakest.strength && concept.tag < weakest.tag)
             {
                 self.semantic[weakest_index] = concept;
             }
@@ -283,11 +278,7 @@ impl HippocampalMemory {
         }
 
         let query_affect = AffectVector::from_channels(current_affect);
-        let latest_sequence = self
-            .working
-            .back()
-            .map(|item| item.sequence)
-            .unwrap_or(0);
+        let latest_sequence = self.working.back().map(|item| item.sequence).unwrap_or(0);
         let mut candidates: Vec<(&EpisodicTrace, f32)> = self
             .episodic
             .iter()
@@ -298,8 +289,7 @@ impl HippocampalMemory {
                 }
                 let affect_score = affect_similarity(query_affect, trace.affect);
                 let outcome_score = (1.0
-                    - (query.context.expected_outcome_valence - trace.outcome_valence).abs()
-                        * 0.5)
+                    - (query.context.expected_outcome_valence - trace.outcome_valence).abs() * 0.5)
                     .clamp(0.0, 1.0);
                 let age = latest_sequence.saturating_sub(trace.sequence) as f32;
                 let recency = 0.92_f32.powf(age / 48.0);
