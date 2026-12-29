@@ -592,6 +592,7 @@ impl Tensor {
             Op::CrossEntropy { targets } => {
                 let vocab = parents[0].cols();
                 let logits_rows = parents[0].rows();
+                let output_gradient = grad[0];
                 let logits = parents[0].data();
                 let mut logits_grad = vec![0.0; logits_rows * vocab];
                 for row in 0..logits_rows {
@@ -606,8 +607,9 @@ impl Tensor {
                         .sum::<f32>();
                     for col in 0..vocab {
                         let probability = (logits[base + col] - maximum).exp() / denominator;
-                        logits_grad[base + col] = (probability
-                            - if col == targets[row] { 1.0 } else { 0.0 })
+                        logits_grad[base + col] = output_gradient
+                            * (probability
+                                - if col == targets[row] { 1.0 } else { 0.0 })
                             / logits_rows as f32;
                     }
                 }
