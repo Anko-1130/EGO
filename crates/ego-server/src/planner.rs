@@ -149,7 +149,6 @@ impl PlanStore {
         Ok(())
     }
 
-
     fn persist(&self) -> Result<(), String> {
         let file = PlanFile {
             schema: SCHEMA,

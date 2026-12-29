@@ -555,7 +555,10 @@ pub fn extract_dialogue_learning(
         } else {
             0.25
         },
-        goal_relevance: if lower.contains("目標") || lower.contains("方針") || lower.contains("実装") {
+        goal_relevance: if lower.contains("目標")
+            || lower.contains("方針")
+            || lower.contains("実装")
+        {
             0.85
         } else {
             0.55
@@ -575,7 +578,10 @@ pub fn extract_dialogue_learning(
         } else {
             0.0
         },
-        obstruction: if lower.contains("できない") || lower.contains("失敗") || lower.contains("問題") {
+        obstruction: if lower.contains("できない")
+            || lower.contains("失敗")
+            || lower.contains("問題")
+        {
             0.55
         } else {
             0.0
