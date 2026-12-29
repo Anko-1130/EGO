@@ -111,15 +111,19 @@ pub async fn generate(
     let plan_json = serde_json::to_string(&plan).unwrap_or_else(|_| "{}".into());
 
     let primary_prompt = format!("{system_prompt}\n\n{}",
-        "AOI PRIMARY ANALYST: Develop the strongest technically sound solution. Address requirements, constraints, dependencies, correctness, and trade-offs. Identify claims needing evidence. Treat the plan as a checklist, not evidence. Return concise findings, not private chain-of-thought."
+        "AOI PRIMARY ANALYST: Build the strongest complete solution for the user's actual target. Preserve the full ambition and every explicit requirement; do not silently downgrade scope. Explore technically strong routes, dependencies, implementation details, and trade-offs. Convert obstacles into concrete alternatives. Identify only material claims that genuinely need evidence. Treat the plan as a checklist, not evidence. Return concise actionable findings, not private chain-of-thought."
     );
     let challenger_prompt = format!("{system_prompt}\n\n{}",
         "AOI INDEPENDENT CHALLENGER: Independently derive another approach. Seek counterexamples, omitted requirements, hidden assumptions, boundary conditions, failure modes, security and performance risks. For code inspect types, error paths, concurrency, security, and compatibility. For quantitative tasks inspect assumptions, units, and limiting cases. Do not invent objections. You cannot browse or execute code. Return concise actionable findings, not private chain-of-thought."
     );
+    let explorer_prompt = format!("{system_prompt}\n\n{}",
+        "AOI CREATIVE EXPLORER: Independently search for a powerful alternative solution space. Look for new architectures, cross-domain analogies, combinations of techniques, simplifications that preserve capability, and high-leverage implementation sequences. Do not confuse unconventional with incorrect. Preserve the user's full target; do not shrink it to the easiest conventional solution. Explain mechanisms and dependencies, not just speculative names. You cannot browse or execute code. Return concise, technically actionable findings, not private chain-of-thought."
+    );
     let primary_input =
-        format!("REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nDevelop the primary analysis.");
-    let challenger_input = format!("REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nDevelop an independent challenge analysis.");
-    let (primary_result, challenger_result) = tokio::join!(
+        format!("REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nDevelop the primary solution.");
+    let challenger_input = format!("REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nIndependently challenge the solution and find material failure modes.");
+    let explorer_input = format!("REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nExplore high-capability alternative approaches and combinations.");
+    let (primary_result, challenger_result, explorer_result) = tokio::join!(
         provider.complete_with_model(
             provider.analyst_model(),
             &primary_prompt,
@@ -135,25 +139,38 @@ pub async fn generate(
             &challenger_input,
             ANALYSIS_TOKENS,
             0.15
+        ),
+        provider.complete_with_options(
+            &explorer_prompt,
+            history,
+            &explorer_input,
+            ANALYSIS_TOKENS,
+            0.45
         )
     );
-    let (primary, challenger) = match (primary_result, challenger_result) {
-        (Ok(a), Ok(b)) => (Some(a), Some(b)),
-        (Ok(a), Err(_)) => (Some(a), None),
-        (Err(_), Ok(b)) => (None, Some(b)),
-        (Err(first), Err(_)) => return Err(first),
-    };
-    let tracks = u8::from(primary.is_some()) + u8::from(challenger.is_some());
+    let primary = primary_result.ok();
+    let challenger = challenger_result.ok();
+    let explorer = explorer_result.ok();
+    if primary.is_none() && challenger.is_none() && explorer.is_none() {
+        return Err(ProviderError::Transport);
+    }
+    let tracks = u8::from(primary.is_some())
+        + u8::from(challenger.is_some())
+        + u8::from(explorer.is_some());
     let primary = primary.unwrap_or_else(|| "Primary analysis unavailable.".into());
     let challenger = challenger
-        .unwrap_or_else(|| "Challenge analysis unavailable; check edge cases directly.".into());
+        .unwrap_or_else(|| "Challenge analysis unavailable; check material edge cases directly.".into());
+    let explorer = explorer
+        .unwrap_or_else(|| "Creative exploration unavailable; continue with the available solution tracks.".into());
 
     let synthesis_prompt = format!("{system_prompt}\n\n{}",
-        "AOI SYNTHESIZER: Integrate useful findings from both analyses, resolve material disagreements, discard unsupported claims, and use the plan as a coverage checklist. Separate facts, assumptions, and inferences where material. Check calculations, types, error paths, security, concurrency, performance, and compatibility conceptually. Never claim browsing, source verification, compilation, tests, or execution that did not happen. Do not reveal private chain-of-thought."
+        "AOI SYNTHESIZER: Integrate the strongest useful findings from the primary solution, independent challenge, and creative exploration. Preserve the user's full target and explicit requirements. Do not downgrade scope merely because one route is difficult; choose or combine the strongest viable routes and explain how to overcome obstacles. Resolve material disagreements, discard unsupported factual claims, and use the plan as a coverage checklist. Separate facts, assumptions, and inferences where it materially matters. Check calculations, types, error paths, security, concurrency, performance, and compatibility conceptually. Never claim browsing, source verification, compilation, tests, or execution that did not happen. Do not reveal private chain-of-thought."
     );
     let synthesis_input = format!(
-        "REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nPRIMARY ANALYSIS\n{}\n\nINDEPENDENT CHALLENGE\n{}\n\nProduce a complete candidate answer and preserve uncertainty where evidence is insufficient.",
-        bounded_text(&primary, 10000), bounded_text(&challenger, 10000)
+        "REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nPRIMARY SOLUTION\n{}\n\nINDEPENDENT CHALLENGE\n{}\n\nCREATIVE EXPLORATION\n{}\n\nProduce the strongest complete candidate answer. Retain useful ambition while keeping factual claims accurate.",
+        bounded_text(&primary, 10000),
+        bounded_text(&challenger, 10000),
+        bounded_text(&explorer, 10000)
     );
     let mut draft = provider
         .complete_with_options(
@@ -164,7 +181,7 @@ pub async fn generate(
             0.3,
         )
         .await?;
-    let mut calls = 4u8;
+    let mut calls = 5u8;
     let mut review_rounds = 0u8;
     let mut review_performed = false;
     let mut review_valid = false;
@@ -173,7 +190,7 @@ pub async fn generate(
 
     for round in 0..MAX_REVIEW_ROUNDS {
         let review_prompt = format!("{system_prompt}\n\n{}",
-            "AOI ADVERSARIAL AUDITOR: Compare the answer with the request and plan. Check unsupported facts, logic, omissions, contradictions, calculations, code assumptions, security, privacy, concurrency, performance, and compatibility. Do not invent defects. You cannot browse or execute code. Return only JSON with exactly: decision (accept or revise), issues (up to 8 concrete defects), corrections (up to 8 fixes). Choose revise for any material defect. Do not reveal private chain-of-thought."
+            "AOI ADVERSARIAL AUDITOR: Compare the answer with the request and plan. Check unsupported factual claims, actual logical defects, omitted requirements, contradictions, calculations, code assumptions, security, privacy, concurrency, performance, and compatibility. Distinguish a real defect from a merely unmeasured benefit or an ambitious target. Do not demand scope reduction solely because a capability has not yet been demonstrated. Do not invent defects. You cannot browse or execute code. Return only JSON with exactly: decision (accept or revise), issues (up to 8 material defects), corrections (up to 8 concrete fixes). Choose revise only for a material defect. Do not reveal private chain-of-thought."
         );
         let review_input = format!("REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nCANDIDATE\n{draft}\n\nAudit this answer.");
         calls = calls.saturating_add(1);
@@ -237,7 +254,7 @@ pub async fn generate(
         };
 
         let repair_prompt = format!("{system_prompt}\n\n{}",
-            "AOI TARGETED REPAIR: Fix substantive defects while preserving correct content and every user constraint. Do not blindly follow faulty criticism. Qualify unsupported claims. Never claim browsing, tests, or execution that did not happen. Return only the user-facing answer in the user's language. Do not expose private chain-of-thought."
+            "AOI TARGETED REPAIR: Fix genuine substantive defects while preserving the full requested scope, correct content, useful creative approaches, and every user constraint. Do not blindly follow faulty criticism or shrink the target to make the answer safer-sounding. Qualify only claims that materially require qualification. Never claim browsing, tests, or execution that did not happen. Return only the user-facing answer in the user's language. Do not expose private chain-of-thought."
         );
         let repair_input = format!(
             "REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nCANDIDATE\n{draft}\n\nAUDIT FINDINGS\n- {}\n\nReturn the repaired answer.",
