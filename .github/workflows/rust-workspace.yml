@@ -28,8 +28,10 @@ jobs:
     name: Format, test, and lint workspace
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout PR head or pushed commit
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
         with:
