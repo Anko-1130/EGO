@@ -10,7 +10,10 @@ mod tokenizer;
 mod training;
 
 pub use aoi_quantum::{AnnealingConfig, IsingModel, QuboError, QuboModel, QuboSolution, QuboTerm};
-pub use checkpoint::{load_checkpoint, save_checkpoint, CheckpointError};
+pub use checkpoint::{
+    load_checkpoint, load_inference_checkpoint, load_quantized_checkpoint, save_checkpoint,
+    save_quantized_checkpoint, CheckpointError,
+};
 pub use model::{
     GenerationConfig, ModelConfig, ModelError, NativeTransformer, QuantizedNativeTransformer,
 };
