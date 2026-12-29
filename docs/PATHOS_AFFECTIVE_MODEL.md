@@ -52,6 +52,31 @@ override factual evidence, authorization boundaries, or the user's expressed
 intent. The model must not claim subjective emotion or use affect to foster
 emotional dependence.
 
+## Predictive self-model and adaptive reasoning
+
+The predictive hierarchy includes a fifth, self-model calibration level. It
+stores the system's forecast of its own outcome accuracy separately from the
+goal/outcome prediction. A forecast-confidence estimate is captured when an
+experience is appraised; only later outcome evidence updates the self-model.
+This prevents confidence from being treated as its own proof.
+
+PECP exposes reliability-weighted episodic-memory quality, semantic coverage,
+reconsolidation error, unresolved high-error observations, and hypothesis
+verification pressure. The server combines these with PATHOS self-monitoring
+need, prediction error, cognitive load, attention precision, and self-model
+calibration error.
+
+These signals adapt the reasoning controller:
+- unresolved evidence and high epistemic pressure can trigger deliberation;
+- high calibration error or self-model error increases adversarial review;
+- weak memory confidence under cognitive load triggers deeper checking rather
+  than treating recalled patterns as facts;
+- cognitive load moderates creative exploration temperature.
+
+The controller changes reasoning effort, not factual truth or permissions.
+PECP's append-only experience ledger remains authoritative; derived memory and
+knowledge indexes are reconstructed from that ledger.
+
 ## Validation
 
 The Rust tests cover bounded values, distinct temporal decay, positive and
