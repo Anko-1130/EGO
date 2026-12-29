@@ -515,7 +515,7 @@ impl QuantizedEmbedding {
 
         let mut values = vec![0i8; source.len()];
         let mut row_scales = vec![1.0f32; vocab_size];
-        for row in 0..vocab_size {
+        for (row, scale_slot) in row_scales.iter_mut().enumerate() {
             let start = row * hidden_size;
             let end = start + hidden_size;
             let maximum = source[start..end]
@@ -523,7 +523,7 @@ impl QuantizedEmbedding {
                 .map(|value| value.abs())
                 .fold(0.0f32, f32::max);
             let scale = if maximum == 0.0 { 1.0 } else { maximum / 127.0 };
-            row_scales[row] = scale;
+            *scale_slot = scale;
             for index in start..end {
                 values[index] = (source[index] / scale).round().clamp(-127.0, 127.0) as i8;
             }
@@ -813,6 +813,12 @@ fn incremental_forward(
 impl QuantizedNativeTransformer {
     pub fn config(&self) -> &ModelConfig {
         &self.config
+    }
+
+    /// Logical bytes held by quantized weights, FP32 scales and normalization vectors.
+    /// Excludes allocator overhead, tokenizer data, KV caches and temporary buffers.
+    pub fn weight_storage_bytes(&self) -> usize {
+        self.weights.storage_bytes()
     }
 
     pub fn generate(
