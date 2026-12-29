@@ -61,7 +61,7 @@ cargo run -p aoi-server
   "reasoning": {
     "mode": "deliberative",
     "complexity_score": 3,
-    "provider_calls": 8,
+    "provider_calls": 9,
     "learning_extraction_calls": 1,
     "learning_extraction_succeeded": true,
     "plan_valid": true,
