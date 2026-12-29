@@ -248,10 +248,6 @@ impl LearningMemoryStore {
         self.entries.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
     pub fn remember(
         &mut self,
         candidates: &[MemoryCandidate],
@@ -688,7 +684,7 @@ mod tests {
                 .unwrap(),
             0
         );
-        assert!(store.is_empty());
+        assert_eq!(store.len(), 0);
         let _ = fs::remove_file(path);
     }
 }
