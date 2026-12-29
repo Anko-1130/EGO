@@ -715,8 +715,27 @@ fn classify(word: &str, japanese: bool) -> PartOfSpeech {
     if ["的", "性", "化", "者", "さん", "ちゃん", "らしさ"].contains(&word) {
         return PartOfSpeech::Suffix;
     }
-    if ["とても", "非常に", "すぐ", "常に", "必ず", "ゆっくり", "かなり", "only", "just", "very", "really", "quickly", "slowly", "already", "often", "always", "never"]
-        .iter().any(|term| term.eq_ignore_ascii_case(word))
+    if [
+        "とても",
+        "非常に",
+        "すぐ",
+        "常に",
+        "必ず",
+        "ゆっくり",
+        "かなり",
+        "only",
+        "just",
+        "very",
+        "really",
+        "quickly",
+        "slowly",
+        "already",
+        "often",
+        "always",
+        "never",
+    ]
+    .iter()
+    .any(|term| term.eq_ignore_ascii_case(word))
     {
         return PartOfSpeech::Adverb;
     }
@@ -1439,7 +1458,11 @@ pub(crate) fn enrich_native(
             })
             .collect();
         parsed.dependencies = Vec::new();
-        for reference in analysis.references.iter().filter(|reference| reference.resolved) {
+        for reference in analysis
+            .references
+            .iter()
+            .filter(|reference| reference.resolved)
+        {
             parsed.dependencies.push(DependencyArc {
                 head: reference.antecedent.clone(),
                 dependent: reference.expression.clone(),
@@ -1606,10 +1629,22 @@ mod tests {
     #[test]
     fn japanese_affixes_and_adverbs_receive_distinct_grammatical_tags() {
         let result = analyze("AOIの再構成の重要性を非常に高める。", &[]);
-        assert!(result.morphemes.iter().any(|item| item.pos == PartOfSpeech::ProperNoun));
-        assert!(result.morphemes.iter().any(|item| item.pos == PartOfSpeech::Prefix));
-        assert!(result.morphemes.iter().any(|item| item.pos == PartOfSpeech::Suffix));
-        assert!(result.morphemes.iter().any(|item| item.pos == PartOfSpeech::Adverb));
+        assert!(result
+            .morphemes
+            .iter()
+            .any(|item| item.pos == PartOfSpeech::ProperNoun));
+        assert!(result
+            .morphemes
+            .iter()
+            .any(|item| item.pos == PartOfSpeech::Prefix));
+        assert!(result
+            .morphemes
+            .iter()
+            .any(|item| item.pos == PartOfSpeech::Suffix));
+        assert!(result
+            .morphemes
+            .iter()
+            .any(|item| item.pos == PartOfSpeech::Adverb));
     }
 
     #[test]
