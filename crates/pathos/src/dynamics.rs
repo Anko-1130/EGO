@@ -81,8 +81,7 @@ impl AffectDynamics {
                             - decay_factor_scaled(elapsed, self.config.episode_tau_ms, 1.15),
                         boredom: 1.0
                             - decay_factor_scaled(elapsed, self.config.episode_tau_ms, 1.30),
-                        alarm: 1.0
-                            - decay_factor_scaled(elapsed, self.config.episode_tau_ms, 0.55),
+                        alarm: 1.0 - decay_factor_scaled(elapsed, self.config.episode_tau_ms, 0.55),
                         frustration: 1.0
                             - decay_factor_scaled(elapsed, self.config.episode_tau_ms, 1.20),
                         satisfaction: 1.0
@@ -206,7 +205,9 @@ mod tests {
             state.phasic.anticipation,
             state.episode.alarm,
             state.episode.anticipation,
-        ].iter().all(|value| value.is_finite() && (0.0..=1.0).contains(value)));
+        ]
+        .iter()
+        .all(|value| value.is_finite() && (0.0..=1.0).contains(value)));
     }
 
     #[test]
