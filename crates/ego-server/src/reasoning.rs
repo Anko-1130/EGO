@@ -57,6 +57,7 @@ pub struct ReasoningTelemetry {
     pub self_monitoring_pressure: f32,
     pub prediction_error_pressure: f32,
     pub memory_confidence: f32,
+    pub self_model_error: f32,
     pub plan_valid: bool,
     pub parallel_analysis: bool,
     pub analysis_tracks: u8,
@@ -313,6 +314,7 @@ pub async fn generate(
             self_monitoring_pressure: control.self_monitoring_need,
             prediction_error_pressure: control.prediction_error,
             memory_confidence: control.memory_confidence,
+            self_model_error: control.self_model_error,
             plan_valid,
             parallel_analysis: true,
             analysis_tracks: tracks,
@@ -344,6 +346,7 @@ fn direct_telemetry(score: u8, control: ReasoningControl) -> ReasoningTelemetry 
         self_monitoring_pressure: control.self_monitoring_need,
         prediction_error_pressure: control.prediction_error,
         memory_confidence: control.memory_confidence,
+        self_model_error: control.self_model_error,
         plan_valid: false,
         parallel_analysis: false,
         analysis_tracks: 0,
@@ -378,6 +381,7 @@ fn bounded_control(control: ReasoningControl) -> ReasoningControl {
         prediction_error: bounded(control.prediction_error),
         cognitive_load: bounded(control.cognitive_load),
         attention_precision: bounded(control.attention_precision),
+        self_model_error: bounded(control.self_model_error),
     }
 }
 
@@ -390,6 +394,7 @@ fn drive_requests_deliberation(control: ReasoningControl) -> bool {
         || control.epistemic_pressure >= 0.48
         || control.self_monitoring_need >= 0.62
         || control.prediction_error >= 0.48
+        || control.self_model_error >= 0.48
         || (control.memory_confidence < 0.20 && control.cognitive_load >= 0.35)
 }
 
@@ -400,6 +405,7 @@ fn selected_review_budget(control: ReasoningControl) -> u8 {
         || control.epistemic_pressure >= 0.72
         || control.self_monitoring_need >= 0.78
         || control.prediction_error >= 0.72
+        || control.self_model_error >= 0.70
     {
         MAX_REVIEW_ROUNDS
     } else {
@@ -616,6 +622,13 @@ mod tests {
             ..ReasoningControl::default()
         };
         assert!(drive_requests_deliberation(low_memory));
+
+        let self_model_miss = ReasoningControl {
+            self_model_error: 0.82,
+            ..ReasoningControl::default()
+        };
+        assert!(drive_requests_deliberation(self_model_miss));
+        assert_eq!(selected_review_budget(self_model_miss), MAX_REVIEW_ROUNDS);
     }
 
     #[test]
