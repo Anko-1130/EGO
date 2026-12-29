@@ -209,10 +209,11 @@ fn build_prompt_tokens(
 
     let user_header = tokenizer.encode("<|user|>\n");
     let user_footer = tokenizer.encode("\n<|assistant|>\n");
-    let mut user_body = tokenizer.encode(user);
+    let safe_user = aoi_llm::escape_chat_content(user);
+    let mut user_body = tokenizer.encode(&safe_user);
     let marker_budget = user_header.len().saturating_add(user_footer.len());
     if marker_budget >= content_budget {
-        let fallback = tokenizer.encode(user);
+        let fallback = tokenizer.encode(&safe_user);
         let keep_from = fallback.len().saturating_sub(content_budget);
         let mut ids = vec![aoi_llm::BOS_ID];
         ids.extend_from_slice(&fallback[keep_from..]);
@@ -230,7 +231,8 @@ fn build_prompt_tokens(
     user_ids.extend(user_body);
     user_ids.extend(user_footer);
 
-    let mut system_ids = tokenizer.encode(&format!("<|system|>\n{system}\n"));
+    let safe_system = aoi_llm::escape_chat_content(system);
+    let mut system_ids = tokenizer.encode(&format!("<|system|>\n{safe_system}\n"));
     let system_budget = content_budget.saturating_sub(user_ids.len());
     system_ids.truncate(system_budget);
 
@@ -251,7 +253,8 @@ fn build_prompt_tokens(
         } else {
             "user"
         };
-        let chunk = tokenizer.encode(&format!("<|{role}|>\n{}\n", message.content));
+        let safe_content = aoi_llm::escape_chat_content(&message.content);
+        let chunk = tokenizer.encode(&format!("<|{role}|>\n{safe_content}\n"));
         if history_used.saturating_add(chunk.len()) > history_budget {
             break;
         }
@@ -274,7 +277,7 @@ fn build_prompt(system: &str, history: &[StoredMessage], user: &str) -> String {
     let mut output =
         String::with_capacity(system.len().saturating_add(user.len()).saturating_add(2048));
     output.push_str("<|system|>\n");
-    output.push_str(system);
+    output.push_str(&aoi_llm::escape_chat_content(system));
     output.push('\n');
 
     let mut selected: Vec<&StoredMessage> = history
@@ -303,11 +306,11 @@ fn build_prompt(system: &str, history: &[StoredMessage], user: &str) -> String {
         output.push_str("<|");
         output.push_str(role);
         output.push_str("|>\n");
-        output.push_str(&message.content);
+        output.push_str(&aoi_llm::escape_chat_content(&message.content));
         output.push('\n');
     }
     output.push_str("<|user|>\n");
-    output.push_str(user);
+    output.push_str(&aoi_llm::escape_chat_content(user));
     output.push_str("\n<|assistant|>\n");
     output
 }
