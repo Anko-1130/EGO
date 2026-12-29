@@ -202,6 +202,25 @@ impl NativeTransformer {
         Ok(value)
     }
 
+    /// Compute teacher-forced next-token cross-entropy without changing weights.
+    pub fn loss(&self, input_ids: &[u32], target_ids: &[u32]) -> Result<f32, ModelError> {
+        if input_ids.is_empty()
+            || input_ids.len() != target_ids.len()
+            || input_ids.len() > self.config.max_seq_len
+            || input_ids.iter().any(|id| *id as usize >= self.config.vocab_size)
+            || target_ids.iter().any(|id| *id as usize >= self.config.vocab_size)
+        {
+            return Err(ModelError::InvalidInput("evaluation sequence is empty, mismatched or outside the model context/vocabulary".into()));
+        }
+        let logits = self.forward(input_ids)?;
+        let targets: Vec<usize> = target_ids.iter().map(|id| *id as usize).collect();
+        let value = Tensor::cross_entropy(&logits, &targets)?.data()[0];
+        if !value.is_finite() {
+            return Err(ModelError::Tensor("evaluation loss is not finite".into()));
+        }
+        Ok(value)
+    }
+
     pub fn generate(
         &self,
         prompt_ids: &[u32],
