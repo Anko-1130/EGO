@@ -489,6 +489,13 @@ mod tests {
     use super::*;
     use crate::sessions::SessionStore;
 
+    #[test]
+    fn bearer_token_comparison_accepts_only_exact_match() {
+        assert!(constant_time_eq(b"correct-token", b"correct-token"));
+        assert!(!constant_time_eq(b"correct-token", b"incorrect-token"));
+        assert!(!constant_time_eq(b"short", b"longer"));
+    }
+
     #[tokio::test]
     async fn health_reports_memory_count_and_provider_readiness() {
         let root = std::env::temp_dir().join(format!("aoi-health-{}", Uuid::new_v4()));
