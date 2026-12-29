@@ -43,6 +43,7 @@ EGO（Emergent Generative Organism）は、情と理を不可分の中核とし�
 │   │       ├── arbitration.rs
 │   │       ├── boundary.rs
 │   │       ├── context.rs
+│   │       ├── cognition.rs
 │   │       ├── drive.rs
 │   │       ├── dynamics.rs
 │   │       ├── engine.rs
@@ -56,6 +57,7 @@ EGO（Emergent Generative Organism）は、情と理を不可分の中核とし�
 │       └── src/
 │           ├── core.rs
 │           ├── executor.rs
+│           ├── hippocampus.rs
 │           ├── ledger.rs
 │           ├── memory.rs
 │           ├── reflection.rs
@@ -72,20 +74,18 @@ EGO（Emergent Generative Organism）は、情と理を不可分の中核とし�
 
 ## PATHOSの処理フロー
 
-1. **Event validation** — 入力イベント、数値、識別子、時刻を検証します。
-2. **Context validation** — 予測の価値・確信度・時間的近さ・学習可能性を検証します。
-3. **Appraisal** — 好奇心、退屈、危機感、不満、満足、期待をそれぞれ複数の要素に分解して評価します。
-4. **Hierarchical predictive coding** — 感覚・文脈・タスク・目標の4階層で予測と誤差を往復させ、各階層の精度を観測信頼度から更新します。
-5. **Metacognitive monitoring** — 予測確信度を実績精度と比較し、過信・過小信頼・リスク校正を追跡します。自己監視要求は次の注意・警戒調整へ戻ります。
-6. **Predictive / neuromodulatory regulation** — 階層的予測誤差と観測結果との差を使い、注意精度・警戒ゲイン・報酬学習感度を調整します。
-7. **Homeostatic regulation** — 認知負荷・不確実性圧力・探索必要性・安定化必要性を保持し、休止時には基準値へ緩やかに戻します。
-8. **Affect dynamics** — 短期反応・持続エピソード・気分基線・神経調整状態を別々の時間尺度で発展させます。
-9. **Personality modulation** — 開放性、持続性、慎重さ、熟考性、欲求不満耐性、情動反応性で評価傾向を調整します。
-10. **Drive generation / arbitration** — 探索、継続、準備、切替、検証、防衛、再計画、記憶整理の要求を生成し、主動機とGuardを調停します。
-11. **PECP memory recall** — 作業記憶・重要エピソード・意味記憶を検索し、関連経験を優先再生します。記憶と現在の証拠が矛盾すれば、予測を限定的に再評価して不確実性を上げます。
+1. **Event / Context validation** — 入力イベント、予測値、確信度、識別子、時刻、学習コンテキストを検証します。
+2. **PECP memory retrieval** — 連想記憶と海馬着想の作業・エピソード・意味記憶から関連経験を優先再生します。
+3. **Memory-conditioned context** — 記憶の影響を上限付きで予測・情報不足・学習可能性へ反映し、想起された情動を持続エピソードへ弱く反映します。
+4. **Appraisal + hierarchical predictive coding** — 現在の観測を感覚・文脈・タスク・目標の4階層で評価し、上位予測と下位誤差を循環させます。
+5. **Metacognitive and neuromodulatory regulation** — 継続的な確信度校正・リスク校正・自己監視状態を使って、次の注意精度・警戒ゲインを調整します。
+6. **Affect dynamics + cross-channel interactions** — 複数の感情を同時に保ち、慎重な好奇心・両価性・再計画圧力などを調停します。
+7. **Personality modulation + Drive arbitration** — 長期傾向と現在状態から探索・継続・検証・保護・再計画などを生成・調停します。
+8. **ExecutionGateway** — TrustedPermissionAuthorityによる対象分類、同意・確認の検証、実行環境のSandbox確認を通過した操作だけをExecutorへ渡します。
+9. **Observed outcome feedback** — 実績を受け取り、報酬予測誤差・階層予測・メタ認知校正を更新します。
+10. **Append-only experience commit** — 元の入力・実際に使った予測コンテキスト・記憶由来の影響・結果を追記型台帳へ記録します。
+11. **Hippocampal / semantic consolidation** — 重要エピソードを索引化し、ドメイン概念の意味記憶プロトタイプを更新します。
 12. **Self-reflection** — 経験窓から予測誤差・リスク校正・確信度校正・学習成果・行動傾向を評価し、十分な根拠がある場合だけ人格と気分基線を緩やかに更新します。
-13. **ExecutionGateway** — TrustedPermissionAuthorityによる対象分類、同意・確認の検証、実行環境のSandbox確認を通過した操作だけをExecutorへ渡します。
-14. **Execution feedback** — Executorの観測結果を経験記憶へ戻し、次の情動評価に接続します。
 
 ## 人格と感情の分離
 
