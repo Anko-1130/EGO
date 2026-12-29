@@ -213,8 +213,17 @@ impl LearningState {
                     || file.strategy_success.len() > 128 || file.failure_patterns.len() > 128
                     || file.candidate_rules.len() > 128
                     || file.rule_success.iter().chain(file.strategy_success.iter()).any(|(key, _)|
-                        key.is_empty() || key.len() > 64
-                        || !key.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')) {
+                        !valid_learning_key(key))
+                    || file.failure_patterns.keys().any(|key| {
+                        let mut parts = key.split(':');
+                        match (parts.next(), parts.next(), parts.next()) {
+                            (Some(strategy), Some(kind), None) => !valid_learning_key(strategy) || !valid_learning_key(kind),
+                            _ => true,
+                        }
+                    })
+                    || file.candidate_rules.iter().any(|(id, candidate)|
+                        id != &candidate.id || id.len() > 64 || candidate.rationale.len() > 256
+                        || candidate.id.is_empty()) {
                     return Err("native learning state schema or values are invalid".into());
                 }
                 file
