@@ -13,6 +13,7 @@ use crate::cognition::{build_system_prompt, record_explicit_feedback, record_use
 use crate::learning::{self, LearningMemoryStore};
 use crate::native_cognition::{self, LearningState};
 use crate::knowledge::{KnowledgeInput, KnowledgeStore};
+use crate::planner::{self, PlanStore};
 use crate::reasoning::{self, ReasoningPolicy, ReasoningTelemetry};
 use crate::sessions::{SessionError, SessionStore, StoredMessage};
 
@@ -22,6 +23,7 @@ pub struct AppState {
     pub learning_memory: Mutex<LearningMemoryStore>,
     pub native_learning: Mutex<LearningState>,
     pub knowledge: Mutex<KnowledgeStore>,
+    pub plans: Mutex<PlanStore>,
     pub sessions: SessionStore,
 }
 
@@ -193,6 +195,20 @@ pub(crate) async fn chat(
         })?;
         knowledge.context_for(message, 8)
     };
+    let parsed_request = native_cognition::parse(message);
+    let plan_context = if parsed_request.intent == native_cognition::Intent::Request {
+        let plan = planner::decompose(message, &parsed_request.constraints, &[], now_ms);
+        let rendered = format!("PLAN STATE (proposed; no steps are marked completed):\n{}",
+            plan.steps.iter().map(|step| format!("{}. [{:?}] {} | dependencies={:?} | preconditions={:?}",
+                step.id + 1, step.status, step.description, step.depends_on, step.preconditions))
+                .collect::<Vec<_>>().join("\n"));
+        state.plans.lock().map_err(|_| {
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "計画ストアのロックに失敗しました。")
+        })?.upsert(plan).map_err(|_| {
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "計画を永続化できませんでした。")
+        })?;
+        rendered
+    } else { String::new() };
 
     let memory_context = {
         let mut memory = state.learning_memory.lock().map_err(|_| {
@@ -239,6 +255,10 @@ pub(crate) async fn chat(
     if !knowledge_context.is_empty() {
         system_prompt.push_str("\n\nAOI KNOWLEDGE CANDIDATES (evidence-attributed; disputed items are not settled facts)\n");
         system_prompt.push_str(&knowledge_context);
+    }
+    if !plan_context.is_empty() {
+        system_prompt.push_str("\n\n");
+        system_prompt.push_str(&plan_context);
     }
 
     let learning_state = state.native_learning.lock().map_err(|_| {
@@ -458,6 +478,7 @@ mod tests {
             learning_memory: Mutex::new(LearningMemoryStore::open_file(&memory_path).unwrap()),
             native_learning: Mutex::new(LearningState::default()),
             knowledge: Mutex::new(KnowledgeStore::open(root.join("knowledge.json")).unwrap()),
+            plans: Mutex::new(PlanStore::open(root.join("plans.json")).unwrap()),
             sessions: SessionStore::load(root.join("conversations")).unwrap(),
         });
         let response = health(State(state)).await;
