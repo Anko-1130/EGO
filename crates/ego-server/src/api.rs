@@ -10,8 +10,8 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::cognition::{build_system_prompt, record_explicit_feedback, record_user_observation};
-use crate::learning::{self, DialogueLearning, LearningMemoryStore};
 use crate::inference::{InferenceError, LocalLanguageModel};
+use crate::learning::{self, DialogueLearning, LearningMemoryStore};
 use crate::reasoning::{self, ReasoningPolicy, ReasoningTelemetry};
 use crate::sessions::{SessionError, SessionStore, StoredMessage};
 
@@ -116,10 +116,7 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<HealthRes
     let (ledger_records, model) = match state.cognitive.lock() {
         Ok(core) => (
             core.record_count(),
-            state
-                .model
-                .as_ref()
-                .map(|model| model.model().to_owned()),
+            state.model.as_ref().map(|model| model.model().to_owned()),
         ),
         Err(_) => (0, None),
     };
