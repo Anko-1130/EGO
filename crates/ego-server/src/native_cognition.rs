@@ -745,7 +745,10 @@ pub fn parse_with_context(input: &str, history: &[String]) -> ParsedUtterance {
         for (entity, grammatical_score) in [(subject, 4.0_f32), (object, 2.0_f32)] {
             if let Some(value) = entity.filter(|s| !s.trim().is_empty()) {
                 let score = role_score + grammatical_score - distance as f32 * 0.1;
-                if let Some(existing) = antecedent_candidates.iter_mut().find(|(name, _)| name == &value) {
+                if let Some(existing) = antecedent_candidates
+                    .iter_mut()
+                    .find(|(name, _)| name == &value)
+                {
                     existing.1 = existing.1.max(score);
                 } else {
                     antecedent_candidates.push((value, score));
