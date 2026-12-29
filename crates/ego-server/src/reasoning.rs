@@ -286,7 +286,7 @@ pub async fn generate(
             .complete_with_options(&repair_prompt, history, &repair_input, ANSWER_TOKENS, 0.2)
             .await?;
         revision_rounds = revision_rounds.saturating_add(1);
-        if round + 1 == MAX_REVIEW_ROUNDS {
+        if round + 1 == review_budget {
             review_status = "revision_limit_reached";
         }
     }
