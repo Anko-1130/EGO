@@ -253,7 +253,9 @@ impl NativeTransformer {
     ) -> Result<f32, ModelError> {
         self.validate_training_sequence(input_ids, target_ids)?;
         if mask.len() != target_ids.len() || !mask.iter().any(|active| *active) {
-            return Err(ModelError::InvalidInput("supervision mask must match targets and select at least one token".into()));
+            return Err(ModelError::InvalidInput(
+                "supervision mask must match targets and select at least one token".into(),
+            ));
         }
         let logits = self.forward(input_ids)?;
         let targets: Vec<usize> = target_ids.iter().map(|id| *id as usize).collect();
