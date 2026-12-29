@@ -41,6 +41,12 @@ pub struct ReasoningTelemetry {
     pub memory_confidence: f32,
     pub self_model_error: f32,
     pub plan_valid: bool,
+    pub parse_confidence: f32,
+    pub concept_count: u16,
+    pub contradiction_count: u16,
+    pub reference_count: u16,
+    pub candidate_strategy_count: u16,
+    pub parse_strategy_reliability: f32,
     pub parallel_analysis: bool,
     pub analysis_tracks: u8,
     pub review_rounds: u8,
@@ -75,6 +81,10 @@ pub fn generate(
         .all(|pair| pair[0].index < pair[1].index);
     let fact_count = result.knowledge.facts.len();
     let inferred_count = result.inferred_facts.len();
+    let contradiction_count = result.contradictions.len();
+    let reference_count = result.parsed.references.len();
+    let candidate_strategy_count = learning.candidate_rules.len();
+    let parse_strategy_reliability = learning.reliability("semantic_parse");
     let score = result.parsed.tokens.len().saturating_add(result.parsed.clauses.len() * 2)
         .saturating_add(result.parsed.constraints.len() * 2)
         .saturating_add(concept_count.min(2)).min(10) as u8;
@@ -95,6 +105,12 @@ pub fn generate(
     if deliberate && result.parsed.intent != native_cognition::Intent::Greeting {
         reply.push_str(&format!(" 内部解析: 語彙多様度{}、概念{}件（根拠付き{}件）、関係{}件、命題{}件、導出{}件。",
             lexical_diversity, concept_count, supported_concepts, relation_count, fact_count, inferred_count));
+        if contradiction_count > 0 {
+            reply.push_str(&format!(" 矛盾検出: {}組。確定せず保留します。", contradiction_count));
+        }
+        if reference_count > 0 {
+            reply.push_str(&format!(" 照応候補: {}件。", reference_count));
+        }
         if let Some(concept) = result.concepts.concepts.values().next() {
             reply.push_str(&format!(" 代表概念: {}（{}）。", concept.label, concept.id));
         }
@@ -137,6 +153,12 @@ pub fn generate(
         memory_confidence: bounded(control.memory_confidence),
         self_model_error: bounded(control.self_model_error),
         plan_valid: result.plan.as_ref().map(|p| p.valid).unwrap_or(false),
+        parse_confidence: result.confidence,
+        concept_count: concept_count.min(u16::MAX as usize) as u16,
+        contradiction_count: contradiction_count.min(u16::MAX as usize) as u16,
+        reference_count: reference_count.min(u16::MAX as usize) as u16,
+        candidate_strategy_count: candidate_strategy_count.min(u16::MAX as usize) as u16,
+        parse_strategy_reliability,
         parallel_analysis: false,
         analysis_tracks: 1,
         review_rounds: 0,
