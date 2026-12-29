@@ -415,8 +415,11 @@ pub fn parse_with_context(input: &str, history: &[String]) -> ParsedUtterance {
         _ => Language::Unknown,
     };
     let lower = trimmed.to_lowercase();
-    let intent = if ["こんにちは", "こんばんは", "おはよう", "やあ", "hello", "hi", "good morning"]
-        .iter().any(|s| lower.contains(s)) {
+    let english_words: Vec<&str> = lower.split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric())).collect();
+    let intent = if ["こんにちは", "こんばんは", "おはよう", "やあ"].iter().any(|s| lower.contains(s))
+        || ["hello", "hi", "hey"].iter().any(|s| english_words.contains(s))
+        || lower.trim() == "good morning" {
         Intent::Greeting
     } else if ["訂正", "違います", "ではなく", "誤り", "correction:", "that is wrong", "not true"]
         .iter().any(|s| lower.contains(s)) {
