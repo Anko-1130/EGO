@@ -168,7 +168,7 @@ impl PlanStore {
         }
         let temp = self.path.with_extension("tmp");
         fs::write(&temp, bytes).map_err(|_| "cannot write plan store")?;
-        fs::rename(&temp, &self.path).map_err(|_| "cannot commit plan store")
+        fs::rename(&temp, &self.path).map_err(|_| "cannot commit plan store".to_owned())
     }
 }
 
@@ -184,41 +184,18 @@ pub fn decompose_adaptive(
     strategy_reliability: f32,
 ) -> TaskPlan {
     let mut actions: Vec<(&str, &str)> = Vec::new();
-    let patterns = [
-        (
-            ["調査", "research", "investigate"],
-            "要件・現状・根拠を調査する",
-        ),
-        (
-            ["整理", "analyze", "分析"],
-            "問題を分解し、前提と論点を整理する",
-        ),
-        (
-            ["設計", "design", "architecture"],
-            "構成・依存関係・制約を設計する",
-        ),
-        (
-            ["実装", "implement", "build", "create"],
-            "設計に沿って変更を実装する",
-        ),
-        (
-            ["テスト", "検証", "test", "verify"],
-            "正常系・異常系・境界条件を検証する",
-        ),
-        (
-            ["統合", "integrate", "merge"],
-            "既存機能との整合性を確認して統合する",
-        ),
-        (
-            ["評価", "review", "evaluate"],
-            "結果を評価し、未解決事項を記録する",
-        ),
+    let patterns: &[(&[&str], &str)] = &[
+        (&["調査", "research", "investigate"], "要件・現状・根拠を調査する"),
+        (&["整理", "analyze", "分析"], "問題を分解し、前提と論点を整理する"),
+        (&["設計", "design", "architecture"], "構成・依存関係・制約を設計する"),
+        (&["実装", "implement", "build", "create"], "設計に沿って変更を実装する"),
+        (&["テスト", "検証", "test", "verify"], "正常系・異常系・境界条件を検証する"),
+        (&["統合", "integrate", "merge"], "既存機能との整合性を確認して統合する"),
+        (&["評価", "review", "evaluate"], "結果を評価し、未解決事項を記録する"),
     ];
-    for (terms, description) in patterns {
-        if terms
-            .iter()
-            .any(|term| goal.to_lowercase().contains(term) || goal.contains(term))
-        {
+    let normalized_goal = goal.to_lowercase();
+    for &(terms, description) in patterns {
+        if terms.iter().any(|term| normalized_goal.contains(term) || goal.contains(term)) {
             actions.push((terms[0], description));
         }
     }
