@@ -122,7 +122,7 @@ The initial contract distinguishes:
 
 Public reading is permitted. Unknown ownership is denied. Private user or third-party resources require matching owner consent. Execution requires an isolated sandbox. A curiosity score, Drive priority, or emotional state cannot override these checks.
 
-ExplorationRequest metadata and PermissionGrant creation are restricted to crate-internal code; external callers cannot label an arbitrary resource as public or mint a consent grant. A future PECP adapter must classify resource ownership from trusted metadata and create grants only from authenticated consent records. The Rust type is a contract, not a cryptographic proof that consent was actually obtained. The eventual PECP/tool-execution adapter must enforce the decision before any read or side effect; this crate does not itself access files, accounts, devices, or external services.
+PATHOS retains the affect-side distinction between desire and authority. The authoritative execution gate now lives in the separate PECP crate: it classifies resources through a trusted authority, requires matching authenticated consent where applicable, checks expiry and explicit confirmation, and passes an opaque authorization capability to the executor. PATHOS itself does not access files, accounts, devices, or external services.
 
 ## 6. Interaction and temporal behavior
 
@@ -151,4 +151,4 @@ The last accepted appraisal breakdown and the current personality profile are in
 
 Tests cover input validation, positive/negative/uncertain anticipation, curiosity and learnability, risk attenuation, simultaneous emotions, personality modulation, slow personality consolidation, invalid-context non-mutation, public-read behavior, consent matching, expiration, explicit confirmation, and sandboxed execution.
 
-This increment does not establish human-like subjective feeling, a complete social-emotional model, autobiographical selfhood, or a fully integrated PECP authorization service. Those require additional implementation and empirical validation. It does establish a more expressive, inspectable affect-control layer and a clear permission boundary for future executors.
+This increment does not establish human-like subjective feeling, a complete social-emotional model, or autobiographical selfhood. PECP's separate experience ledger and execution gate are described in docs/PECP_INTEGRATION.md. The actual platform-specific identity, consent, resource-classification, and sandbox adapters still require implementation and security review.
