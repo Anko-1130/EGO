@@ -915,9 +915,14 @@ fn parse_japanese_frame(sentence: &str, tokens: &[Morpheme]) -> Option<SemanticF
     let sentence_flat = sentence.replace(' ', "");
     let double_negative =
         sentence_flat.contains("なくはない") || sentence_flat.contains("ないわけではない");
+    let uncertain_polarity = sentence_flat.contains("とは言い切れない")
+        || sentence_flat.contains("かどうか分からない")
+        || sentence_flat.contains("かどうか分かりません");
     let negated = negative.iter().any(|term| sentence_flat.contains(term));
     let polarity = if double_negative {
         Polarity::DoubleNegative
+    } else if uncertain_polarity {
+        Polarity::Uncertain
     } else if negated {
         Polarity::Negative
     } else {
@@ -935,7 +940,11 @@ fn parse_japanese_frame(sentence: &str, tokens: &[Morpheme]) -> Option<SemanticF
     ]
     .iter()
     .any(|term| sentence_flat.contains(term));
-    let modality = if conditional {
+    let modality = if sentence_flat.contains("かどうか不明")
+        || sentence_flat.contains("不確定")
+    {
+        Modality::Unknown
+    } else if conditional {
         Modality::Conditional
     } else if sentence_flat.contains("かもしれない") || sentence_flat.contains("可能性") {
         Modality::Possible
@@ -1013,7 +1022,7 @@ fn parse_english_frame(sentence: &str, tokens: &[Morpheme]) -> Option<SemanticFr
     if negated_between || lower.iter().any(|word| word == "cannot" || word == "can't") {
         polarity = Polarity::Negative;
     }
-    let object = words[lexical_index + 1..]
+    let mut object = words[lexical_index + 1..]
         .iter()
         .filter(|word| !["not", "never", "n't"].contains(&word.to_ascii_lowercase().as_str()))
         .cloned()
@@ -1021,6 +1030,16 @@ fn parse_english_frame(sentence: &str, tokens: &[Morpheme]) -> Option<SemanticFr
         .join(" ")
         .trim()
         .to_owned();
+    let copular_classification = ["is", "are", "was", "were"].contains(&auxiliary.as_str())
+        && ["a type of ", "a kind of ", "type of ", "kind of "]
+            .iter()
+            .find(|prefix| object.to_ascii_lowercase().starts_with(**prefix));
+    let predicate = if let Some(prefix) = copular_classification {
+        object = object[prefix.len()..].trim().to_owned();
+        "is_a".to_owned()
+    } else {
+        lower[lexical_index].clone()
+    };
     let mut arguments = Vec::new();
     if !subject.is_empty() {
         arguments.push(RoleArgument {
@@ -1036,7 +1055,6 @@ fn parse_english_frame(sentence: &str, tokens: &[Morpheme]) -> Option<SemanticFr
             case_marker: "object".into(),
         });
     }
-    let predicate = lower[lexical_index].clone();
     let modality = if ["may", "might", "could"].contains(&auxiliary.as_str()) {
         Modality::Possible
     } else if ["must", "should"].contains(&auxiliary.as_str()) {
@@ -1141,6 +1159,26 @@ fn detect_attachment_ambiguity(frames: &[SemanticFrame], output: &mut Vec<Ambigu
                 alternatives: vec!["条件節全体への作用".into(), "述語直近への作用".into()],
                 score_gap: 0.5,
                 explanation: "条件表現の作用域は接続構造を追加確認する必要がある。".into(),
+            });
+        }
+        if frame.sentence.contains("ながら") || frame.sentence.contains("つつ") {
+            output.push(Ambiguity {
+                kind: AmbiguityKind::PredicateAttachment,
+                expression: frame.sentence.clone(),
+                alternatives: vec!["主節述語への付加".into(), "従属節述語への付加".into()],
+                score_gap: 0.4,
+                explanation: "同時進行・付帯状況を表す接続が複数述語へ係る可能性を保持する。".into(),
+            });
+        }
+        if ["または", "もしくは", "あるいは", " or "]
+            .iter().any(|marker| frame.sentence.contains(marker))
+        {
+            output.push(Ambiguity {
+                kind: AmbiguityKind::Coordination,
+                expression: frame.sentence.clone(),
+                alternatives: vec!["選言（いずれか）".into(), "並列・併記".into()],
+                score_gap: 0.35,
+                explanation: "接続表現の意味が選言か単なる列挙か、文脈だけでは確定しない。".into(),
             });
         }
     }
