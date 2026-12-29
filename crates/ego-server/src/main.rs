@@ -20,6 +20,7 @@ use tower_http::services::ServeDir;
 
 use crate::api::AppState;
 use crate::learning::LearningMemoryStore;
+use crate::native_cognition::LearningState;
 use crate::reasoning::ReasoningPolicy;
 use crate::sessions::SessionStore;
 
@@ -33,6 +34,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let ledger_path = data_dir.join("experiences.jsonl");
     let cognitive = PecpCore::open_file(ledger_path, 100_000)?;
     let learning_memory = LearningMemoryStore::open_file(data_dir.join("learning-memory.json"))?;
+    let native_learning = LearningState::open_file(data_dir.join("native-learning.json"))?;
     let sessions = SessionStore::load(data_dir.join("conversations"))?;
     let reasoning_policy = ReasoningPolicy::from_env()?;
 
@@ -47,6 +49,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         reasoning_policy,
         cognitive: Mutex::new(cognitive),
         learning_memory: Mutex::new(learning_memory),
+        native_learning: Mutex::new(native_learning),
         sessions,
     });
 
