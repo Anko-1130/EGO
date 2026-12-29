@@ -431,8 +431,7 @@ impl LearningMemoryStore {
 
         let had_previous = self.path.exists();
         if had_previous {
-            fs::rename(&self.path, &backup)
-                .map_err(|_| "cannot stage previous learning memory")?;
+            fs::rename(&self.path, &backup).map_err(|_| "cannot stage previous learning memory")?;
         }
         if fs::rename(&temporary, &self.path).is_err() {
             if had_previous {
