@@ -156,7 +156,10 @@ pub fn generate(
         ReasoningPolicy::Deep => true,
         ReasoningPolicy::Auto => score >= 3 || drive_triggered,
     };
-    let has_context = !history_text.is_empty() || !recalled_memories.is_empty();
+    let has_context = !history_text.is_empty()
+        || !recalled_memories.is_empty()
+        || !knowledge_context.trim().is_empty()
+        || !plan_context.trim().is_empty();
     let mut reply = result.response;
     if deliberate
         && result.plan.is_none()
@@ -309,23 +312,26 @@ fn append_context_section(
     max_chars: usize,
 ) {
     let mut section = String::new();
+    let mut character_count = 0usize;
     for line in context.lines().take(max_lines) {
         let line = line.trim();
         if line.is_empty() {
             continue;
         }
         for character in line.chars() {
-            if section.chars().count() >= max_chars {
+            if character_count >= max_chars {
                 break;
             }
             if !character.is_control() || character == '\\t' {
                 section.push(character);
+                character_count += 1;
             }
         }
-        if section.chars().count() >= max_chars {
+        if character_count >= max_chars {
             break;
         }
         section.push('\n');
+        character_count += 1;
     }
     if !section.trim().is_empty() {
         reply.push_str("\n\n");
