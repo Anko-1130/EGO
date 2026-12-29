@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::path::Path;
 
-use pathos::{AffectEngine, AffectSnapshot, EmotionChannels, EngineError, IngestResult};
+use pathos::{AffectEngine, AffectSnapshot, EmotionChannels, EngineError, IngestResult, OutcomeFeedback};
 
 use crate::ledger::{
     AffectVector, ExperienceInput, ExperienceLedger, ExperienceRecord, LedgerError,
@@ -58,12 +58,19 @@ impl PecpCore {
                 record.memory_affect().to_channels(),
                 record.memory_stats().confidence,
             )?;
-            match affect.ingest_with_context(record.event(), record.effective_context())? {
+            let event = record.event();
+            let effective_context = record.effective_context();
+            match affect.ingest_with_context(event.clone(), effective_context)? {
                 IngestResult::Applied(_) => {}
                 IngestResult::Duplicate { event_id } => {
                     return Err(CoreError::ReplayDuplicate(event_id));
                 }
             }
+            affect.observe_outcome(OutcomeFeedback {
+                predicted_valence: effective_context.expected_outcome_valence,
+                actual_valence: record.actual_outcome_valence(),
+                confidence: event.reliability * event.outcome_confidence,
+            })?;
             history_window.push_back(record.clone());
             while history_window.len() > reflection.window_size {
                 history_window.pop_front();
@@ -107,16 +114,20 @@ impl PecpCore {
         let effective_context = recall.influence_context(input.context);
         staged_affect.prime_from_memory(recall.remembered_affect(), recall.summary.confidence)?;
 
-        let before_reflection =
-            match staged_affect.ingest_with_context(input.event.clone(), effective_context)? {
-                IngestResult::Applied(snapshot) => snapshot,
-                IngestResult::Duplicate { event_id } => {
-                    return Ok(ExperienceProcessResult::Duplicate { event_id });
-                }
-            };
+        match staged_affect.ingest_with_context(input.event.clone(), effective_context)? {
+            IngestResult::Applied(_) => {}
+            IngestResult::Duplicate { event_id } => {
+                return Ok(ExperienceProcessResult::Duplicate { event_id });
+            }
+        }
+        staged_affect.observe_outcome(OutcomeFeedback {
+            predicted_valence: effective_context.expected_outcome_valence,
+            actual_valence: input.actual_outcome_valence,
+            confidence: input.event.reliability * input.event.outcome_confidence,
+        })?;
 
         let memory_stats = recall.summary;
-        let affect = AffectVector::from_channels(before_reflection.state.effective_channels());
+        let affect = AffectVector::from_channels(staged_affect.snapshot().state.effective_channels());
         let memory_affect = AffectVector::from_channels(recall.remembered_affect());
         let record = ExperienceRecord::from_input(
             &input,

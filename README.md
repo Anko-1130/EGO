@@ -10,6 +10,8 @@ EGO（Emergent Generative Organism）は、情と理を不可分の中核とし�
 
 - 6つの情動チャネル：Curiosity / Boredom / Alarm / Frustration / Satisfaction / Anticipation
 - 各チャネルの下位評価要素と、最新イベントの説明可能なAppraisal breakdown
+- 予測誤差・報酬予測誤差に基づく注意、警戒、学習感度の調整
+- 認知負荷・不確実性・探索必要性・安定化必要性を持つ恒常性制御
 - 正・負・不確実・準備動機を分けたAnticipation
 - 予測・学習・目標価値を分離したAppraisalContext
 - phasic / episode / mood baselineの時間発展
@@ -41,6 +43,7 @@ EGO（Emergent Generative Organism）は、情と理を不可分の中核とし�
 │   │       ├── engine.rs
 │   │       ├── event.rs
 │   │       ├── model.rs
+│   │       ├── neuro.rs
 │   │       ├── personality.rs
 │   │       └── lib.rs
 │   └── pecp/
@@ -67,13 +70,15 @@ EGO（Emergent Generative Organism）は、情と理を不可分の中核とし�
 1. **Event validation** — 入力イベント、数値、識別子、時刻を検証します。
 2. **Context validation** — 予測の価値・確信度・時間的近さ・学習可能性を検証します。
 3. **Appraisal** — 好奇心、退屈、危機感、不満、満足、期待をそれぞれ複数の要素に分解して評価します。
-4. **Affect dynamics** — 短期反応・持続エピソード・気分基線を別々に時間発展させます。
-5. **Personality modulation** — 開放性、持続性、慎重さ、熟考性、欲求不満耐性、情動反応性で評価傾向を調整します。
-6. **Drive generation / arbitration** — 探索、継続、準備、切替、検証、防衛、再計画、記憶整理の要求を生成し、主動機とGuardを調停します。
-7. **PECP memory recall** — 関連する過去経験を検索し、予測や情報不足の評価へ限定的に反映します。記憶由来の情動ベクトルは持続エピソードへ弱く戻し、そのベクトルを記録して起動時に再現します。
-8. **Self-reflection** — 経験窓から予測誤差・リスク校正・学習成果・行動傾向を評価し、十分な根拠がある場合だけ人格と気分基線を緩やかに更新します。
-9. **ExecutionGateway** — TrustedPermissionAuthorityによる対象分類、同意・確認の検証、実行環境のSandbox確認を通過した操作だけをExecutorへ渡します。
-10. **Execution feedback** — Executorの観測結果を経験記憶へ戻し、次の情動評価に接続します。
+4. **Predictive / neuromodulatory regulation** — 予測誤差と観測結果との差を使い、注意精度・警戒ゲイン・報酬学習感度を調整します。
+5. **Homeostatic regulation** — 認知負荷・不確実性圧力・探索必要性・安定化必要性を保持し、休止時には基準値へ緩やかに戻します。
+6. **Affect dynamics** — 短期反応・持続エピソード・気分基線・神経調整状態を別々の時間尺度で発展させます。
+7. **Personality modulation** — 開放性、持続性、慎重さ、熟考性、欲求不満耐性、情動反応性で評価傾向を調整します。
+8. **Drive generation / arbitration** — 探索、継続、準備、切替、検証、防衛、再計画、記憶整理の要求を生成し、主動機とGuardを調停します。
+9. **PECP memory recall** — 関連する過去経験を検索し、予測や情報不足の評価へ限定的に反映します。記憶由来の情動ベクトルは持続エピソードへ弱く戻し、そのベクトルを記録して起動時に再現します。
+10. **Self-reflection** — 経験窓から予測誤差・リスク校正・学習成果・行動傾向を評価し、十分な根拠がある場合だけ人格と気分基線を緩やかに更新します。
+11. **ExecutionGateway** — TrustedPermissionAuthorityによる対象分類、同意・確認の検証、実行環境のSandbox確認を通過した操作だけをExecutorへ渡します。
+12. **Execution feedback** — Executorの観測結果を経験記憶へ戻し、次の情動評価に接続します。
 
 ## 人格と感情の分離
 
