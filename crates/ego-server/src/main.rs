@@ -10,12 +10,13 @@ use std::error::Error;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 use axum::Router;
 use pathos::AffectObserver;
-use pecp::PecpCore;
+use pecp::{MemoryAccessController, PecpCore};
 use tokio::net::TcpListener;
 use tower_http::services::ServeDir;
 
@@ -52,6 +53,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         cognitive: Mutex::new(cognitive),
         affect_observer: Mutex::new(AffectObserver::default()),
         learning_memory: Mutex::new(learning_memory),
+        memory_access: Mutex::new(MemoryAccessController::default()),
+        runtime_started_at: Instant::now(),
         sessions,
     });
 
@@ -60,6 +63,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/api/v1/health", get(api::health))
         .route("/api/v1/chat", post(api::chat))
         .route("/api/v1/feedback", post(api::feedback))
+        .route(
+            "/api/v1/memory/consent/challenge",
+            post(api::memory_consent_challenge),
+        )
+        .route(
+            "/api/v1/memory/consent",
+            post(api::update_memory_consent),
+        )
         .fallback_service(ServeDir::new(web_dir).append_index_html_on_directories(true))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
         .with_state(state.clone());
