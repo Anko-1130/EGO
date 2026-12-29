@@ -531,15 +531,12 @@ fn valid_entry(entry: &MemoryEntry) -> bool {
         && !entry.content.chars().any(char::is_control)
         && !contains_sensitive_material(&entry.content)
         && entry.tags.len() <= 8
-        && entry
-            .tags
-            .iter()
-            .all(|tag| {
-                !tag.is_empty()
-                    && tag.len() <= 64
-                    && !tag.chars().any(char::is_control)
-                    && !contains_sensitive_material(tag)
-            })
+        && entry.tags.iter().all(|tag| {
+            !tag.is_empty()
+                && tag.len() <= 64
+                && !tag.chars().any(char::is_control)
+                && !contains_sensitive_material(tag)
+        })
         && entry.created_at_ms <= entry.updated_at_ms
         && entry.confidence.is_finite()
         && (0.0..=1.0).contains(&entry.confidence)
