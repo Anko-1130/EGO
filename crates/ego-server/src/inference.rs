@@ -412,6 +412,8 @@ mod tests {
         assert_eq!(runtime.model(), "AOI Native Transformer");
         assert_eq!(runtime.analyst_model(), "aoi-native-primary");
         assert_eq!(runtime.learning_model(), "aoi-native-learning");
-        assert!(Arc::ptr_eq(&runtime.model, &runtime.model));
+        let worker_clone = runtime.clone();
+        assert!(Arc::ptr_eq(&runtime.model, &worker_clone.model));
+        assert!(Arc::ptr_eq(&runtime.tokenizer, &worker_clone.tokenizer));
     }
 }
