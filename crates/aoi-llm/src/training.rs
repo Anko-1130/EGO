@@ -141,8 +141,9 @@ impl AdamW {
                 } else {
                     weight_decay
                 };
-                values[item] -=
-                    learning_rate * (first / (second.sqrt() + epsilon) + decay * values[item]);
+                let adaptive_update = first / (second.sqrt() + epsilon);
+                values[item] = values[item] * (1.0 - learning_rate * decay)
+                    - learning_rate * adaptive_update;
             }
             tensor.set_data(&values).map_err(ModelError::from)?;
         }
