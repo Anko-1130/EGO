@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::collections::VecDeque;
 
 use crate::tensor::Tensor;
 use crate::tokenizer::{BOS_ID, EOS_ID};
@@ -342,20 +343,77 @@ impl NativeTransformer {
         }
 
         let mut output = prompt_ids.to_vec();
-        let mut rng = DeterministicRng(generation.seed.max(1));
         let max_new = generation.max_new_tokens.min(self.config.max_seq_len);
+        if max_new == 0 {
+            return Ok(output);
+        }
+
+        // Snapshot weights once and use an inference-only path. This avoids
+        // allocating autograd nodes and recomputing the whole prefix per token.
+        let weights = InferenceWeights::from_model(self);
+        let max_context = self.config.max_seq_len;
+        let start = output.len().saturating_sub(max_context);
+        let mut context = output[start..].to_vec();
+        let mut caches = empty_kv_caches(self.layers.len());
+        let mut next_logits = Vec::new();
+
+        // Prefill the cache one token at a time. The final row predicts token 1.
+        for (position, token_id) in context.iter().copied().enumerate() {
+            next_logits = incremental_forward(
+                &self.config,
+                &weights,
+                &mut caches,
+                token_id,
+                position,
+                max_context,
+            )?;
+        }
+
+        let mut position = context.len();
+        let mut rng = DeterministicRng(generation.seed.max(1));
         for _ in 0..max_new {
-            let start = output.len().saturating_sub(self.config.max_seq_len);
-            let context = &output[start..];
-            let logits = self.forward_logits(context)?;
-            let vocab = self.config.vocab_size;
-            let last = &logits[(context.len() - 1) * vocab..context.len() * vocab];
             let recent_start = output.len().saturating_sub(generation.repetition_window);
-            let next = sample_next(last, &output[recent_start..], generation, &mut rng);
+            let next = sample_next(
+                &next_logits,
+                &output[recent_start..],
+                generation,
+                &mut rng,
+            );
             if generation.stop_at_eos && next == EOS_ID {
                 break;
             }
+
             output.push(next);
+            if context.len() < max_context {
+                context.push(next);
+                next_logits = incremental_forward(
+                    &self.config,
+                    &weights,
+                    &mut caches,
+                    next,
+                    position,
+                    max_context,
+                )?;
+                position = position.saturating_add(1);
+            } else {
+                // Preserve the original sliding-window semantics: when the
+                // context rolls, rebuild all layer states from the retained
+                // window rather than keeping hidden states that saw evicted tokens.
+                context.push(next);
+                context.remove(0);
+                caches = empty_kv_caches(self.layers.len());
+                for (new_position, token_id) in context.iter().copied().enumerate() {
+                    next_logits = incremental_forward(
+                        &self.config,
+                        &weights,
+                        &mut caches,
+                        token_id,
+                        new_position,
+                        max_context,
+                    )?;
+                }
+                position = context.len();
+            }
         }
         Ok(output)
     }
@@ -453,6 +511,241 @@ impl NativeTransformer {
         let normalized = hidden.rms_norm(&self.final_norm, self.config.rms_norm_epsilon)?;
         Ok(normalized.matmul(&self.token_embedding.transpose()?)?)
     }
+}
+
+#[derive(Default)]
+struct LayerKvCache {
+    keys: VecDeque<Vec<f32>>,
+    values: VecDeque<Vec<f32>>,
+}
+
+struct InferenceLayerWeights {
+    attention_norm: Vec<f32>,
+    query: Vec<f32>,
+    key: Vec<f32>,
+    value: Vec<f32>,
+    attention_output: Vec<f32>,
+    mlp_norm: Vec<f32>,
+    gate: Vec<f32>,
+    up: Vec<f32>,
+    down: Vec<f32>,
+}
+
+struct InferenceWeights {
+    token_embedding: Vec<f32>,
+    layers: Vec<InferenceLayerWeights>,
+    final_norm: Vec<f32>,
+}
+
+impl InferenceWeights {
+    fn from_model(model: &NativeTransformer) -> Self {
+        Self {
+            token_embedding: model.token_embedding.data(),
+            layers: model
+                .layers
+                .iter()
+                .map(|layer| InferenceLayerWeights {
+                    attention_norm: layer.attention_norm.data(),
+                    query: layer.query.data(),
+                    key: layer.key.data(),
+                    value: layer.value.data(),
+                    attention_output: layer.attention_output.data(),
+                    mlp_norm: layer.mlp_norm.data(),
+                    gate: layer.gate.data(),
+                    up: layer.up.data(),
+                    down: layer.down.data(),
+                })
+                .collect(),
+            final_norm: model.final_norm.data(),
+        }
+    }
+}
+
+fn empty_kv_caches(layer_count: usize) -> Vec<LayerKvCache> {
+    (0..layer_count)
+        .map(|_| LayerKvCache::default())
+        .collect()
+}
+
+fn linear(input: &[f32], weights: &[f32], input_width: usize, output_width: usize) -> Vec<f32> {
+    let mut output = vec![0.0; output_width];
+    for (input_index, input_value) in input.iter().copied().enumerate() {
+        let row_start = input_index * output_width;
+        for output_index in 0..output_width {
+            output[output_index] += input_value * weights[row_start + output_index];
+        }
+    }
+    debug_assert_eq!(input.len(), input_width);
+    debug_assert_eq!(weights.len(), input_width * output_width);
+    output
+}
+
+fn rms_norm_vector(input: &[f32], weight: &[f32], epsilon: f32) -> Vec<f32> {
+    let mean_square = input.iter().map(|value| value * value).sum::<f32>() / input.len() as f32;
+    let inverse_rms = 1.0 / (mean_square + epsilon).sqrt();
+    input
+        .iter()
+        .zip(weight.iter())
+        .map(|(value, scale)| value * inverse_rms * scale)
+        .collect()
+}
+
+fn apply_rope(values: &mut [f32], position: usize, num_heads: usize) {
+    let head_dim = values.len() / num_heads;
+    let half = head_dim / 2;
+    for head in 0..num_heads {
+        let base = head * head_dim;
+        for pair in 0..half {
+            let frequency = 1.0 / 10000.0f32.powf((2 * pair) as f32 / head_dim as f32);
+            let angle = position as f32 * frequency;
+            let (sin, cos) = angle.sin_cos();
+            let even_index = base + pair * 2;
+            let odd_index = even_index + 1;
+            let even = values[even_index];
+            let odd = values[odd_index];
+            values[even_index] = even * cos - odd * sin;
+            values[odd_index] = even * sin + odd * cos;
+        }
+    }
+}
+
+fn incremental_forward(
+    config: &ModelConfig,
+    weights: &InferenceWeights,
+    caches: &mut [LayerKvCache],
+    token_id: u32,
+    position: usize,
+    max_context: usize,
+) -> Result<Vec<f32>, ModelError> {
+    let vocab_size = config.vocab_size;
+    let hidden_size = config.hidden_size;
+    if token_id as usize >= vocab_size
+        || caches.len() != weights.layers.len()
+        || max_context == 0
+        || weights.token_embedding.len() != vocab_size * hidden_size
+    {
+        return Err(ModelError::InvalidInput(
+            "incremental inference input or cache layout is invalid".into(),
+        ));
+    }
+
+    let embedding_start = token_id as usize * hidden_size;
+    let mut hidden =
+        weights.token_embedding[embedding_start..embedding_start + hidden_size].to_vec();
+    let head_dim = hidden_size / config.num_heads;
+
+    for (layer_weights, cache) in weights.layers.iter().zip(caches.iter_mut()) {
+        let normalized = rms_norm_vector(
+            &hidden,
+            &layer_weights.attention_norm,
+            config.rms_norm_epsilon,
+        );
+        let mut query = linear(&normalized, &layer_weights.query, hidden_size, hidden_size);
+        let mut key = linear(&normalized, &layer_weights.key, hidden_size, hidden_size);
+        let value = linear(&normalized, &layer_weights.value, hidden_size, hidden_size);
+        apply_rope(&mut query, position, config.num_heads);
+        apply_rope(&mut key, position, config.num_heads);
+
+        cache.keys.push_back(key);
+        cache.values.push_back(value);
+        if cache.keys.len() > max_context {
+            cache.keys.pop_front();
+            cache.values.pop_front();
+        }
+        if cache.keys.is_empty() || cache.keys.len() != cache.values.len() {
+            return Err(ModelError::Tensor(
+                "incremental attention cache became inconsistent".into(),
+            ));
+        }
+
+        let mut attended = vec![0.0; hidden_size];
+        let scale = 1.0 / (head_dim as f32).sqrt();
+        for head in 0..config.num_heads {
+            let start = head * head_dim;
+            let end = start + head_dim;
+            let mut scores = Vec::with_capacity(cache.keys.len());
+            for cached_key in &cache.keys {
+                let mut score = 0.0;
+                for dimension in start..end {
+                    score += query[dimension] * cached_key[dimension];
+                }
+                scores.push(score * scale);
+            }
+            let maximum = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let mut probabilities: Vec<f32> =
+                scores.iter().map(|score| (score - maximum).exp()).collect();
+            let denominator = probabilities.iter().sum::<f32>();
+            if !denominator.is_finite() || denominator <= 0.0 {
+                return Err(ModelError::Tensor(
+                    "incremental attention normalization failed".into(),
+                ));
+            }
+            for probability in &mut probabilities {
+                *probability /= denominator;
+            }
+            for (probability, cached_value) in probabilities.iter().zip(cache.values.iter()) {
+                for dimension in start..end {
+                    attended[dimension] += probability * cached_value[dimension];
+                }
+            }
+        }
+
+        let attention_output = linear(
+            &attended,
+            &layer_weights.attention_output,
+            hidden_size,
+            hidden_size,
+        );
+        for (value, residual) in hidden.iter_mut().zip(attention_output.iter()) {
+            *value += residual;
+        }
+
+        let normalized =
+            rms_norm_vector(&hidden, &layer_weights.mlp_norm, config.rms_norm_epsilon);
+        let mut gated = linear(
+            &normalized,
+            &layer_weights.gate,
+            hidden_size,
+            config.intermediate_size,
+        );
+        for value in &mut gated {
+            *value *= 1.0 / (1.0 + (-*value).exp());
+        }
+        let up = linear(
+            &normalized,
+            &layer_weights.up,
+            hidden_size,
+            config.intermediate_size,
+        );
+        for (gate, up_value) in gated.iter_mut().zip(up.iter()) {
+            *gate *= up_value;
+        }
+        let feed_forward = linear(
+            &gated,
+            &layer_weights.down,
+            config.intermediate_size,
+            hidden_size,
+        );
+        for (value, residual) in hidden.iter_mut().zip(feed_forward.iter()) {
+            *value += residual;
+        }
+    }
+
+    let normalized = rms_norm_vector(&hidden, &weights.final_norm, config.rms_norm_epsilon);
+    let mut logits = vec![0.0; vocab_size];
+    for (token, logit) in logits.iter_mut().enumerate() {
+        let row_start = token * hidden_size;
+        for dimension in 0..hidden_size {
+            *logit += normalized[dimension]
+                * weights.token_embedding[row_start + dimension];
+        }
+    }
+    if logits.iter().any(|value| !value.is_finite()) {
+        return Err(ModelError::Tensor(
+            "incremental inference produced non-finite logits".into(),
+        ));
+    }
+    Ok(logits)
 }
 
 fn ones(rows: usize, cols: usize) -> Result<Tensor, ModelError> {
@@ -643,6 +936,52 @@ mod tests {
         for index in 0..first_row {
             assert!((a[index] - b[index]).abs() < 1.0e-6);
         }
+    }
+
+    #[test]
+    fn incremental_kv_cache_matches_full_forward_logits() {
+        let model = tiny_model();
+        let weights = InferenceWeights::from_model(&model);
+        let mut caches = empty_kv_caches(model.layers.len());
+        let tokens = [1u32, 7, 23, 42, 99];
+        for (position, token) in tokens.iter().copied().enumerate() {
+            let cached_logits = incremental_forward(
+                &model.config,
+                &weights,
+                &mut caches,
+                token,
+                position,
+                model.config.max_seq_len,
+            )
+            .unwrap();
+            let full_logits = model.forward_logits(&tokens[..=position]).unwrap();
+            let expected = &full_logits[position * model.config.vocab_size
+                ..(position + 1) * model.config.vocab_size];
+            assert_eq!(cached_logits.len(), expected.len());
+            for (actual, expected) in cached_logits.iter().zip(expected.iter()) {
+                assert!(
+                    (actual - expected).abs() < 1.0e-5,
+                    "cached={actual}, full={expected}, position={position}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn generation_handles_context_window_rollover() {
+        let model = tiny_model();
+        let generated = model
+            .generate(
+                &[1; 32],
+                &GenerationConfig {
+                    max_new_tokens: 3,
+                    temperature: 0.0,
+                    ..GenerationConfig::default()
+                },
+            )
+            .unwrap();
+        assert!(generated.len() >= 32 && generated.len() <= 35);
+        assert!(generated.iter().all(|token| *token < 258));
     }
 
     #[test]
