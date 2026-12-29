@@ -284,7 +284,12 @@ pub fn build_system_prompt(
         .recommendations
         .iter()
         .take(4)
-        .map(|item| format!("{:?} priority={:.2} confidence={:.2}: {}", item.drive, item.priority, item.confidence, item.rationale))
+        .map(|item| {
+            format!(
+                "{:?} priority={:.2} confidence={:.2}: {}",
+                item.drive, item.priority, item.confidence, item.rationale
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n");
 
