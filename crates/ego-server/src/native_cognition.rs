@@ -57,6 +57,16 @@ pub struct ReferenceResolution {
     pub source: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DependencyRole { Subject, Predicate, Object, Negation, Condition, Coreference }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DependencyArc {
+    pub head: String,
+    pub dependent: String,
+    pub role: DependencyRole,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedUtterance {
     pub intent: Intent,
@@ -64,6 +74,7 @@ pub struct ParsedUtterance {
     pub tokens: Vec<Token>,
     pub clauses: Vec<Clause>,
     pub references: Vec<ReferenceResolution>,
+    pub dependencies: Vec<DependencyArc>,
     pub constraints: Vec<String>,
     pub goals: Vec<String>,
 }
@@ -468,10 +479,30 @@ pub fn parse_with_context(input: &str, history: &[String]) -> ParsedUtterance {
 
     let constraint_terms = ["必ず", "絶対に", "禁止", "しない", "のみ", "だけ", "外部api0", "ローカル",
         "must", "never", "only", "do not", "don't", "without", "no external api"];
+    let mut dependencies = Vec::new();
+    for clause in &clauses {
+        let head = clause.predicate.clone().or_else(|| clause.subject.clone()).unwrap_or_else(|| "clause".into());
+        if let Some(subject) = &clause.subject {
+            dependencies.push(DependencyArc { head: head.clone(), dependent: subject.clone(), role: DependencyRole::Subject });
+        }
+        if let Some(object) = &clause.object {
+            dependencies.push(DependencyArc { head: head.clone(), dependent: object.clone(), role: DependencyRole::Object });
+        }
+        if clause.negated {
+            dependencies.push(DependencyArc { head: head.clone(), dependent: "NEG".into(), role: DependencyRole::Negation });
+        }
+        if clause.conditional {
+            dependencies.push(DependencyArc { head: head.clone(), dependent: "CONDITION".into(), role: DependencyRole::Condition });
+        }
+    }
+    for reference in &references {
+        dependencies.push(DependencyArc { head: reference.antecedent.clone(),
+            dependent: reference.expression.clone(), role: DependencyRole::Coreference });
+    }
     let constraints = constraint_terms.iter().filter(|s| lower.contains(**s))
         .map(|s| (*s).to_owned()).collect();
     let goals = if intent == Intent::Request { vec![trimmed.to_owned()] } else { Vec::new() };
-    ParsedUtterance { intent, language, tokens, clauses, references, constraints, goals }
+    ParsedUtterance { intent, language, tokens, clauses, references, dependencies, constraints, goals }
 }
 
 fn is_reference(value: &str) -> bool {
@@ -1046,6 +1077,15 @@ mod tests {
         let parsed = parse("AOIは認知機構です。それは学習します。");
         assert_eq!(parsed.references.len(), 1);
         assert_eq!(parsed.references[0].antecedent, "AOI");
+    }
+
+    #[test]
+    fn syntax_graph_links_subject_object_negation_and_coreference() {
+        let parsed = parse("AOIは外部APIを使わない。それはローカルです。");
+        assert!(parsed.dependencies.iter().any(|arc| arc.role == DependencyRole::Subject));
+        assert!(parsed.dependencies.iter().any(|arc| arc.role == DependencyRole::Object));
+        assert!(parsed.dependencies.iter().any(|arc| arc.role == DependencyRole::Negation));
+        assert!(parsed.dependencies.iter().any(|arc| arc.role == DependencyRole::Coreference));
     }
 
     #[test]
