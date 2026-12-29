@@ -480,6 +480,39 @@ mod tests {
     }
 
     #[test]
+    fn associative_memory_only_primes_episode_with_a_bounded_bias() {
+        let mut engine = AffectEngine::default();
+        let before = engine.snapshot().state.episode.curiosity;
+        engine
+            .prime_from_memory(
+                crate::EmotionChannels {
+                    curiosity: 1.0,
+                    alarm: 0.5,
+                    ..crate::EmotionChannels::ZERO
+                },
+                1.0,
+            )
+            .unwrap();
+        let after = engine.snapshot().state.episode;
+        assert!(after.curiosity > before);
+        assert!((after.curiosity - 0.12).abs() < 0.0001);
+        assert!((after.alarm - 0.06).abs() < 0.0001);
+        assert_eq!(engine.snapshot().state.phasic.curiosity, 0.0);
+        assert_eq!(engine.snapshot().state.mood_baseline.curiosity, 0.0);
+    }
+
+    #[test]
+    fn invalid_memory_feedback_is_rejected_without_mutation() {
+        let mut engine = AffectEngine::default();
+        let before = engine.snapshot();
+        assert!(matches!(
+            engine.prime_from_memory(crate::EmotionChannels::ZERO, f32::NAN),
+            Err(EngineError::InvalidMemoryFeedback("confidence"))
+        ));
+        assert_eq!(engine.snapshot(), before);
+    }
+
+    #[test]
     fn invalid_context_does_not_mutate_affect_state() {
         let mut engine = AffectEngine::default();
         let before = engine.snapshot();
