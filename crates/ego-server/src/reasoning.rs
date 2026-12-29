@@ -69,6 +69,10 @@ pub fn generate(
     let relation_count = result.concepts.relations.len();
     let supported_concepts = result.concepts.concepts.values()
         .filter(|concept| !concept.evidence.is_empty() && !concept.attributes.is_empty()).count();
+    let numeric_tokens = result.parsed.tokens.iter()
+        .filter(|token| token.kind == native_cognition::TokenKind::Number).count();
+    let ordered_tokens = result.parsed.tokens.windows(2)
+        .all(|pair| pair[0].index < pair[1].index);
     let fact_count = result.knowledge.facts.len();
     let inferred_count = result.inferred_facts.len();
     let score = result.parsed.tokens.len().saturating_add(result.parsed.clauses.len() * 2)
@@ -91,12 +95,24 @@ pub fn generate(
     if deliberate && result.parsed.intent != native_cognition::Intent::Greeting {
         reply.push_str(&format!(" 内部解析: 語彙多様度{}、概念{}件（根拠付き{}件）、関係{}件、命題{}件、導出{}件。",
             lexical_diversity, concept_count, supported_concepts, relation_count, fact_count, inferred_count));
-        if let Some(relation) = result.concepts.relations.iter().next() {
-            reply.push_str(&format!(" 抽出関係: {} → {}。", relation.from, relation.to));
+        if let Some(concept) = result.concepts.concepts.values().next() {
+            reply.push_str(&format!(" 代表概念: {}（{}）。", concept.label, concept.id));
         }
+        if let Some(relation) = result.concepts.relations.iter().next() {
+            reply.push_str(&format!(" 抽出関係: {:?} {} → {}。", relation.kind, relation.from, relation.to));
+        }
+        if let Some(fact) = result.knowledge.facts.first() {
+            reply.push_str(&format!(" 根拠文: 「{}」{}。", truncate(&fact.evidence, 60),
+                if fact.negated { "（否定命題）" } else { "" }));
+        }
+        reply.push_str(&format!(" 数値トークン{}件、トークン順序{}。", numeric_tokens,
+            if ordered_tokens { "正常" } else { "異常" }));
         if let Some(plan) = &result.plan {
             if !plan.unresolved_constraints.is_empty() {
                 reply.push_str(&format!(" 未解決制約{}件を保持しています。", plan.unresolved_constraints.len()));
+            }
+            if !plan.assumptions.is_empty() {
+                reply.push_str(&format!(" 仮定{}件。", plan.assumptions.len()));
             }
         }
     }
