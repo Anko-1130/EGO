@@ -20,7 +20,21 @@ export AOI_LEARNING_MODEL="small-learning-model-id"
 cargo run -p aoi-server
 ```
 
-ブラウザーで `http://127.0.0.1:3030` を開きます。AOI_BASE_URLはOpenAI Chat Completions互換のAPIベースURLです。HTTPSを必須とし、HTTPはlocalhostへの接続に限って許可します。APIキーとモデル名の両方が未設定ならサーバーは起動できますが、チャットAPIは503を返し、架空の返答は生成しません。
+ブラウザーで `http://127.0.0.1:3030` を開きます。AOI_BASE_URLはOpenAI Chat Completions互換のAPIベースURLです。APIキーとモデル名の両方が未設定ならサーバーは起動できますが、チャットAPIは503を返し、架空の返答は生成しません。
+
+## Renderへのデプロイ
+
+リポジトリ直下の `render.yaml` を使ってBlueprintとしてデプロイできます。Render Web Serviceでは `PORT` を自動検出し、`0.0.0.0` で待ち受けます。ローカル開発時は従来どおり `127.0.0.1:3030` です。
+
+Render DashboardのEnvironmentで次のSecretを設定してください。
+
+- `AOI_API_KEY`: 推論プロバイダーのAPIキー
+- `AOI_MODEL`: 使用するChat Completions互換モデルID
+- `AOI_ACCESS_TOKEN`: 32文字以上のランダムな専用アクセスキー（APIキーとは別の値）
+
+`AOI_ACCESS_TOKEN` はチャット・評価APIを保護します。ブラウザーでは初回送信時に入力し、そのタブのsessionStorageにだけ保持します。URLやGitへ秘密情報を含めないでください。Health endpointは接続確認用として公開されます。
+
+**データ保持に注意:** Render Freeのファイルシステムは永続ストレージではありません。再デプロイやインスタンス再起動で `data/` 内の会話・PECP経験台帳・長期意味記憶が失われる可能性があります。まず無料環境で対話動作を確認し、AOIの学習履歴を保持する段階で有料Web ServiceにPersistent Diskを `/var/data` で接続し、`AOI_DATA_DIR=/var/data` を設定してください。Freeインスタンスは一定時間アクセスがないとスリープし、次のアクセスで起動待ちが発生します。
 
 ## API
 
