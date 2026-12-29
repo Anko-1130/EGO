@@ -11,7 +11,8 @@ use uuid::Uuid;
 
 use crate::cognition::{build_system_prompt, record_explicit_feedback, record_user_observation};
 use crate::learning::{self, LearningMemoryStore};
-use crate::native_cognition::LearningState;
+use crate::native_cognition::{self, LearningState};
+use crate::knowledge::{KnowledgeInput, KnowledgeStore};
 use crate::reasoning::{self, ReasoningPolicy, ReasoningTelemetry};
 use crate::sessions::{SessionError, SessionStore, StoredMessage};
 
@@ -20,6 +21,7 @@ pub struct AppState {
     pub cognitive: Mutex<PecpCore>,
     pub learning_memory: Mutex<LearningMemoryStore>,
     pub native_learning: Mutex<LearningState>,
+    pub knowledge: Mutex<KnowledgeStore>,
     pub sessions: SessionStore,
 }
 
@@ -96,6 +98,7 @@ pub(crate) struct HealthResponse {
     inference_mode: &'static str,
     ledger_records: usize,
     persistent_memories: usize,
+    knowledge_records: usize,
 }
 
 #[derive(Serialize)]
@@ -114,6 +117,7 @@ pub(crate) type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
     let ledger_records = state.cognitive.lock().map(|core| core.record_count()).unwrap_or(0);
     let persistent_memories = state.learning_memory.lock().map(|memory| memory.len()).unwrap_or(0);
+    let knowledge_records = state.knowledge.lock().map(|knowledge| knowledge.len()).unwrap_or(0);
     Json(HealthResponse {
         status: "ok",
         engine: "AOI",
@@ -121,6 +125,7 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<HealthRes
         inference_mode: "native_local",
         ledger_records,
         persistent_memories,
+        knowledge_records,
     })
 }
 
@@ -166,6 +171,29 @@ pub(crate) async fn chat(
         learning::extract_dialogue_learning(message, &extraction_index);
     let learning = extraction_result;
 
+    // Convert only explicitly extracted propositions into attributed knowledge candidates.
+    // They remain epistemically unverified until independent evidence corroborates them.
+    let parsed_knowledge = native_cognition::extract_knowledge(&native_cognition::parse(message));
+    let knowledge_inputs: Vec<KnowledgeInput> = parsed_knowledge.facts.iter().map(|fact| KnowledgeInput {
+        subject: fact.subject.clone(),
+        relation: fact.relation.clone(),
+        object: fact.object.clone(),
+        negated: fact.negated,
+        evidence: fact.evidence.clone(),
+    }).collect();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).unwrap_or_default()
+        .as_millis().min(u64::MAX as u128) as u64;
+    let knowledge_context = {
+        let mut knowledge = state.knowledge.lock().map_err(|_| {
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "知識ストアのロックに失敗しました。")
+        })?;
+        knowledge.integrate(&knowledge_inputs, &user_message_id, now_ms).map_err(|_| {
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "知識候補を統合できませんでした。")
+        })?;
+        knowledge.context_for(message, 8)
+    };
+
     let memory_context = {
         let mut memory = state.learning_memory.lock().map_err(|_| {
             api_error(
@@ -205,8 +233,12 @@ pub(crate) async fn chat(
         })?
     };
     if !memory_context.is_empty() {
-        system_prompt.push_str("\n\n");
+        system_prompt.push_str("\n\nPERSISTENT USER MEMORY (attributed, not universal facts)\n");
         system_prompt.push_str(&memory_context);
+    }
+    if !knowledge_context.is_empty() {
+        system_prompt.push_str("\n\nAOI KNOWLEDGE CANDIDATES (evidence-attributed; disputed items are not settled facts)\n");
+        system_prompt.push_str(&knowledge_context);
     }
 
     let learning_state = state.native_learning.lock().map_err(|_| {
@@ -425,6 +457,7 @@ mod tests {
             cognitive: Mutex::new(PecpCore::in_memory(10).unwrap()),
             learning_memory: Mutex::new(LearningMemoryStore::open_file(&memory_path).unwrap()),
             native_learning: Mutex::new(LearningState::default()),
+            knowledge: Mutex::new(KnowledgeStore::open(root.join("knowledge.json")).unwrap()),
             sessions: SessionStore::load(root.join("conversations")).unwrap(),
         });
         let response = health(State(state)).await;
