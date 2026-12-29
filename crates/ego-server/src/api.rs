@@ -87,6 +87,7 @@ impl From<AffectiveComplexes> for AffectTelemetry {
 pub struct ChatResponse {
     conversation_id: String,
     message_id: String,
+    plan_id: Option<String>,
     reply: String,
     affect: AffectTelemetry,
     reasoning: ReasoningTelemetry,
@@ -211,8 +212,9 @@ pub(crate) async fn chat(
         knowledge.context_for(message, 8)
     };
     let parsed_request = native_cognition::parse(message);
-    let plan_context = if parsed_request.intent == native_cognition::Intent::Request {
+    let (plan_context, plan_id) = if parsed_request.intent == native_cognition::Intent::Request {
         let plan = planner::decompose(message, &parsed_request.constraints, &[], now_ms);
+        let id = plan.id.clone();
         let rendered = format!("PLAN STATE (proposed; no steps are marked completed):\n{}",
             plan.steps.iter().map(|step| format!("{}. [{:?}] {} | dependencies={:?} | preconditions={:?}",
                 step.id + 1, step.status, step.description, step.depends_on, step.preconditions))
@@ -222,8 +224,8 @@ pub(crate) async fn chat(
         })?.upsert(plan).map_err(|_| {
             api_error(StatusCode::INTERNAL_SERVER_ERROR, "計画を永続化できませんでした。")
         })?;
-        rendered
-    } else { String::new() };
+        (rendered, Some(id))
+    } else { (String::new(), None) };
 
     let memory_context = {
         let mut memory = state.learning_memory.lock().map_err(|_| {
@@ -334,6 +336,7 @@ pub(crate) async fn chat(
     Ok(Json(ChatResponse {
         conversation_id,
         message_id: assistant_message_id,
+        plan_id,
         reply,
         affect: affect.into(),
         reasoning: reasoning_telemetry,
