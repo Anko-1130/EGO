@@ -494,7 +494,18 @@ pub fn extract_knowledge(parsed: &ParsedUtterance) -> KnowledgeBase {
     let mut kb = KnowledgeBase::default();
     for clause in &parsed.clauses {
         if clause.conditional {
-            if let Some((premise, conclusion)) = clause.text.split_once("なら") {
+            let conditional = if let Some((premise, conclusion)) = clause.text.split_once("なら") {
+                Some((premise, conclusion))
+            } else {
+                let lower = clause.text.to_lowercase();
+                if lower.starts_with("if ") {
+                    lower.find(" then ").map(|position| {
+                        let split = position;
+                        (&clause.text[3..split], &clause.text[split + 6..])
+                    })
+                } else { None }
+            };
+            if let Some((premise, conclusion)) = conditional {
                 let (premise_subject, premise_relation, premise_object) = parse_atom(premise);
                 let (conclusion_subject, conclusion_relation, conclusion_object) = parse_atom(conclusion);
                 if !premise_subject.is_empty() && !conclusion_subject.is_empty() {
@@ -529,6 +540,12 @@ pub fn extract_knowledge(parsed: &ParsedUtterance) -> KnowledgeBase {
 
 fn parse_atom(atom: &str) -> (String, String, String) {
     let atom = atom.trim().trim_start_matches("もし").trim();
+    if atom.chars().any(|c| c.is_ascii_alphabetic()) {
+        if let (Some(subject), Some(relation), Some(object)) =
+            extract_english_triplet(atom) {
+            return (subject, relation, object);
+        }
+    }
     if let Some((subject, predicate)) = atom.split_once("は") {
         return (subject.trim().to_owned(), "is".to_owned(),
             if predicate.trim().is_empty() { "true".to_owned() } else { predicate.trim().to_owned() });
@@ -597,7 +614,7 @@ pub fn build_plan(goal: &str, constraints: &[String]) -> Plan {
 }
 
 pub fn analyze(input: &str, history: &[String], learning: &LearningState) -> CognitiveResult {
-    let parsed = parse(input);
+    let parsed = parse_with_context(input, history);
     let concepts = form_concepts(&parsed);
     let knowledge = extract_knowledge(&parsed);
     let inferred_facts = forward_chain(&knowledge, 64);
