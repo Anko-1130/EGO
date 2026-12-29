@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::{ModelError, NativeTransformer};
-use crate::tokenizer::{BpeTokenizer, BOS_ID, EOS_ID};
+use crate::tokenizer::{BpeTokenizer, BOS_ID};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrainingConfig {
