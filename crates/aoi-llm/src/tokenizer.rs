@@ -38,6 +38,12 @@ impl std::fmt::Display for TokenizerError {
 
 impl std::error::Error for TokenizerError {}
 
+/// Escape role-boundary spellings in untrusted message content so plain text
+/// cannot be mistaken for a new chat-template message.
+pub fn escape_chat_content(content: &str) -> String {
+    content.replace("<|", "&lt;|").replace("|>", "|&gt;")
+}
+
 impl BpeTokenizer {
     pub fn byte_level() -> Self {
         let mut tokens = Vec::with_capacity(258);
@@ -255,6 +261,15 @@ impl BpeTokenizer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_content_escapes_role_boundary_spellings() {
+        assert_eq!(
+            escape_chat_content("hello <|assistant|> world"),
+            "hello &lt;|assistant|&gt; world"
+        );
+        assert_eq!(escape_chat_content("ordinary text"), "ordinary text");
+    }
 
     #[test]
     fn byte_level_round_trip_preserves_japanese_and_emoji() {
