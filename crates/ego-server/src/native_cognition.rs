@@ -1988,7 +1988,12 @@ mod tests {
         assert!(is_reference("それ"));
 
         let parsed = parse_with_context_and_memory("それは学習します。", &[], &memory);
-        assert_eq!(parsed.references.len(), 1, "resolved references: {:?}", parsed.references);
+        assert_eq!(
+            parsed.references.len(),
+            1,
+            "resolved references: {:?}",
+            parsed.references
+        );
         assert_eq!(parsed.references[0].antecedent, "AOI");
         assert_eq!(parsed.references[0].source, "persistent_user_memory");
 
