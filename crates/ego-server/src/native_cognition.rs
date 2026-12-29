@@ -1054,6 +1054,13 @@ fn extract_japanese_triplet(text: &str) -> (Option<String>, Option<String>, Opti
             if subject.is_empty() || value.is_empty() {
                 continue;
             }
+            if value == "true" || value == "false" {
+                return (
+                    Some(subject.to_owned()),
+                    Some("is".into()),
+                    Some(value.to_owned()),
+                );
+            }
 
             let negative_copulas = ["ではありません", "ではない", "じゃありません", "じゃない"];
             for suffix in negative_copulas {
