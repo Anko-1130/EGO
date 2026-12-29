@@ -108,3 +108,11 @@ svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 }
 @media(max-width:360px){.connection{font-size:8px}.thread{width:calc(100% - 22px)}.message-row[data-role=user] .message-content{max-width:86%}.privacy-note{font-size:7px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important}}
+
+.feedback-actions{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin-top:12px}
+.feedback-prompt{font-size:10px;color:#85858a;margin-right:3px}
+.feedback-button{border:1px solid #38383c;border-radius:8px;background:#19191b;color:#bdbdc1;padding:6px 9px;font-size:10px;cursor:pointer;transition:background .15s ease,border-color .15s ease}
+.feedback-button:hover:not(:disabled){background:#29292d;border-color:#65656a;color:#f0f0f2}
+.feedback-button[aria-pressed="true"]{border-color:#77777c;background:#303034;color:#fff}
+.feedback-button:disabled{cursor:default;opacity:.55}
+@media(max-width:640px){.feedback-actions{gap:5px}.feedback-prompt{width:100%;margin-bottom:2px}.feedback-button{font-size:9px;padding:6px 8px}}
