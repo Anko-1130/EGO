@@ -17,6 +17,7 @@ mod engine;
 mod event;
 mod model;
 mod neuro;
+mod observation;
 mod personality;
 
 pub use appraisal::{
@@ -45,4 +46,8 @@ pub use model::{
     AffectDimensions, AffectState, EmotionChannels, EmotionInteractionProfile, ReasonCode,
 };
 pub use neuro::{HomeostaticState, NeuroState, NeuromodulatorState, OutcomeFeedback};
+pub use observation::{
+    AffectObservation, AffectObserver, DominantAffect, ObservationError,
+    SubjectiveExperienceStatus,
+};
 pub use personality::{PersonalityError, PersonalityProfile, PersonalityTraits};
