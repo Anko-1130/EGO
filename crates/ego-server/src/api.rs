@@ -211,9 +211,18 @@ pub(crate) async fn chat(
         })?;
         knowledge.context_for(message, 8)
     };
-    let parsed_request = native_cognition::parse(message);
+    let learning_state = state.native_learning.lock().map_err(|_| {
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "推論学習状態のロックに失敗しました。")
+    })?.clone();
+    let parsed_request = native_cognition::parse_with_context(message, &conversation.messages.iter()
+        .rev().take(6).map(|m| format!("{}: {}", m.role, m.content.chars().take(300).collect::<String>()))
+        .collect::<Vec<_>>());
+    let planning_context: Vec<String> = conversation.messages.iter().rev().take(6)
+        .map(|m| format!("{}: {}", m.role, m.content.chars().take(300).collect::<String>()))
+        .collect();
     let (plan_context, plan_id) = if parsed_request.intent == native_cognition::Intent::Request {
-        let plan = planner::decompose(message, &parsed_request.constraints, &[], now_ms);
+        let plan = planner::decompose_adaptive(message, &parsed_request.constraints, &planning_context,
+            now_ms, learning_state.reliability("plan_execution"));
         let id = plan.id.clone();
         let rendered = format!("PLAN STATE (proposed; no steps are marked completed):\n{}",
             plan.steps.iter().map(|step| format!("{}. [{:?}] {} | dependencies={:?} | preconditions={:?}",
@@ -278,9 +287,6 @@ pub(crate) async fn chat(
         system_prompt.push_str(&plan_context);
     }
 
-    let learning_state = state.native_learning.lock().map_err(|_| {
-        api_error(StatusCode::INTERNAL_SERVER_ERROR, "推論学習状態のロックに失敗しました。")
-    })?.clone();
     let (reply, mut reasoning_telemetry) = reasoning::generate(
         state.reasoning_policy,
         &system_prompt,
