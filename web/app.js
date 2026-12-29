@@ -38,14 +38,18 @@
     notice: document.getElementById("composer-notice"),
     connection: document.getElementById("connection-state"),
     connectionLabel: document.getElementById("connection-label"),
-    pathosCaption: document.getElementById("pathos-caption")
+    pathosCaption: document.getElementById("pathos-caption"),
+    memoryConsentToggle: document.getElementById("memory-consent-toggle"),
+    memoryConsentLabel: document.getElementById("memory-consent-label")
   };
 
   const state = {
     threads: loadThreads(),
     currentId: null,
     busy: false,
-    online: false
+    online: false,
+    memoryAccessEnabled: false,
+    memoryConsentBusy: false
   };
 
   function makeId() {
@@ -445,6 +449,71 @@
     }
   }
 
+  function renderMemoryConsent(enabled) {
+    state.memoryAccessEnabled = enabled === true;
+    if (!elements.memoryConsentToggle || !elements.memoryConsentLabel) return;
+    elements.memoryConsentToggle.dataset.enabled = String(state.memoryAccessEnabled);
+    elements.memoryConsentToggle.setAttribute("aria-pressed", String(state.memoryAccessEnabled));
+    elements.memoryConsentLabel.textContent = state.memoryAccessEnabled
+      ? "長期記憶: オン"
+      : "長期記憶: オフ";
+    elements.memoryConsentToggle.title = state.memoryAccessEnabled
+      ? "長期記憶の保存と参照を許可しています。この許可は最大8時間で失効し、いつでも停止できます。"
+      : "長期記憶は停止中です。既存の記憶も許可を再有効化するまで参照しません。";
+  }
+
+  async function toggleMemoryConsent() {
+    if (state.memoryConsentBusy || !elements.memoryConsentToggle) return;
+    const enable = !state.memoryAccessEnabled;
+    if (enable && !window.confirm(
+      "長期記憶を有効にしますか？\n\n有効にすると、AOIは明示された内容をこの端末のローカル記憶へ保存し、後の会話で参照します。許可は最大8時間で失効し、いつでも停止できます。"
+    )) return;
+
+    state.memoryConsentBusy = true;
+    elements.memoryConsentToggle.disabled = true;
+    try {
+      let challengeId = null;
+      if (enable) {
+        const challengeResponse = await fetch(API_BASE + "/memory/consent/challenge", {
+          method: "POST",
+          headers: { "Accept": "application/json" },
+          cache: "no-store"
+        });
+        const challenge = await challengeResponse.json().catch(() => null);
+        if (!challengeResponse.ok || !challenge || typeof challenge.challenge_id !== "string") {
+          throw new Error(challenge && typeof challenge.error === "string"
+            ? challenge.error
+            : "記憶アクセスの確認を開始できませんでした。");
+        }
+        challengeId = challenge.challenge_id;
+      }
+
+      const response = await fetch(API_BASE + "/memory/consent", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Accept": "application/json"
+        },
+        body: JSON.stringify({ enabled: enable, challenge_id: challengeId })
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok || !payload || payload.enabled !== enable) {
+        throw new Error(payload && typeof payload.error === "string"
+          ? payload.error
+          : "長期記憶の許可状態を更新できませんでした。");
+      }
+      renderMemoryConsent(payload.enabled);
+      showNotice(enable
+        ? "長期記憶を有効にしました。許可はこのサーバー起動中の最大8時間有効です。"
+        : "長期記憶を停止しました。以後は既存の個人記憶を参照せず、新しい内容も保存しません。");
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : "長期記憶の許可状態を更新できませんでした。");
+    } finally {
+      state.memoryConsentBusy = false;
+      elements.memoryConsentToggle.disabled = false;
+    }
+  }
+
   async function checkHealth() {
     try {
       const response = await fetch(API_BASE + "/health", {
@@ -455,6 +524,7 @@
       if (!response.ok) throw new Error("health endpoint unavailable");
       const data = await response.json();
       if (!data || data.status !== "ok") throw new Error("core not ready");
+      renderMemoryConsent(data.memory_access_enabled === true);
       if (data.inference_ready === false) {
         updateConnection("offline", "AOI独自LLM未準備");
         return false;
@@ -539,6 +609,9 @@
     elements.send.disabled = state.busy || !elements.input.value.trim();
   }
 
+  if (elements.memoryConsentToggle) {
+    elements.memoryConsentToggle.addEventListener("click", () => void toggleMemoryConsent());
+  }
   elements.newChat.addEventListener("click", createThread);
   if (elements.newChatTop) elements.newChatTop.addEventListener("click", createThread);
   elements.openSidebar.addEventListener("click", openSidebar);
