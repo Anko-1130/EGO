@@ -18,6 +18,7 @@ pub struct LocalLanguageModel {
 pub enum InferenceError {
     Unavailable,
     Generation,
+    InvalidResponse,
     Worker,
 }
 
