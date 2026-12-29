@@ -79,8 +79,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("iterations={iterations}");
     println!("generated_tokens={generated_tokens}");
     println!("tokens_per_second={tokens_per_second:.3}");
-    println!("latency_ms_p50={:.3}", percentile(&latencies, 50, 100) as f64 / 1_000_000.0);
-    println!("latency_ms_p95={:.3}", percentile(&latencies, 95, 100) as f64 / 1_000_000.0);
+    println!(
+        "latency_ms_p50={:.3}",
+        percentile(&latencies, 50, 100) as f64 / 1_000_000.0
+    );
+    println!(
+        "latency_ms_p95={:.3}",
+        percentile(&latencies, 95, 100) as f64 / 1_000_000.0
+    );
     println!("power_watts=not_measured");
     println!("energy_joules=not_measured");
     Ok(())
