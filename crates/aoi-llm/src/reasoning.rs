@@ -32,26 +32,88 @@ pub struct TaskAssessment {
 pub fn assess_task(input: &str, preferred_mode: ReasoningMode) -> TaskAssessment {
     let lower = input.to_lowercase();
     let programming = [
-        "code", "rust", "python", "typescript", "javascript", "debug", "compile",
-        "実装", "コード", "プログラム", "エラー", "バグ", "設計",
-    ].iter().any(|term| lower.contains(term));
+        "code",
+        "rust",
+        "python",
+        "typescript",
+        "javascript",
+        "debug",
+        "compile",
+        "実装",
+        "コード",
+        "プログラム",
+        "エラー",
+        "バグ",
+        "設計",
+    ]
+    .iter()
+    .any(|term| lower.contains(term));
     let mathematical = [
-        "calculate", "equation", "proof", "theorem", "derivative", "integral",
-        "計算", "方程式", "証明", "数学", "微分", "積分",
-    ].iter().any(|term| lower.contains(term));
+        "calculate",
+        "equation",
+        "proof",
+        "theorem",
+        "derivative",
+        "integral",
+        "計算",
+        "方程式",
+        "証明",
+        "数学",
+        "微分",
+        "積分",
+    ]
+    .iter()
+    .any(|term| lower.contains(term));
     let planning = [
-        "plan", "roadmap", "strategy", "schedule", "architecture",
-        "計画", "ロードマップ", "戦略", "手順", "アーキテクチャ",
-    ].iter().any(|term| lower.contains(term));
+        "plan",
+        "roadmap",
+        "strategy",
+        "schedule",
+        "architecture",
+        "計画",
+        "ロードマップ",
+        "戦略",
+        "手順",
+        "アーキテクチャ",
+    ]
+    .iter()
+    .any(|term| lower.contains(term));
     let conceptual = [
-        "meaning", "why", "principle", "concept", "explain", "compare",
-        "意味", "なぜ", "原理", "概念", "説明", "比較",
-    ].iter().any(|term| lower.contains(term));
+        "meaning",
+        "why",
+        "principle",
+        "concept",
+        "explain",
+        "compare",
+        "意味",
+        "なぜ",
+        "原理",
+        "概念",
+        "説明",
+        "比較",
+    ]
+    .iter()
+    .any(|term| lower.contains(term));
     let multi_part = [
-        " and ", " also ", " additionally ", "first", "second",
-        "さらに", "また", "加えて", "それぞれ", "全て", "すべて",
-    ].iter().any(|term| lower.contains(term))
-        || input.chars().filter(|character| *character == '?' || *character == '？').count() >= 2
+        " and ",
+        " also ",
+        " additionally ",
+        "first",
+        "second",
+        "さらに",
+        "また",
+        "加えて",
+        "それぞれ",
+        "全て",
+        "すべて",
+    ]
+    .iter()
+    .any(|term| lower.contains(term))
+        || input
+            .chars()
+            .filter(|character| *character == '?' || *character == '？')
+            .count()
+            >= 2
         || input.lines().filter(|line| !line.trim().is_empty()).count() >= 4;
 
     let class = if programming {
@@ -91,11 +153,13 @@ pub fn assess_task(input: &str, preferred_mode: ReasoningMode) -> TaskAssessment
         "Separate confirmed facts from assumptions and inferences.".to_owned(),
     ];
     if programming {
-        checks.push("Check types, ownership, errors, boundary conditions and compatibility.".into());
+        checks
+            .push("Check types, ownership, errors, boundary conditions and compatibility.".into());
         checks.push("Check security, resource bounds, concurrency and data integrity.".into());
     }
     if mathematical {
-        checks.push("Verify units, transformations, intermediate values and limiting cases.".into());
+        checks
+            .push("Verify units, transformations, intermediate values and limiting cases.".into());
     }
     if planning {
         checks.push("Check dependency order, resource assumptions and rollback paths.".into());
@@ -103,7 +167,10 @@ pub fn assess_task(input: &str, preferred_mode: ReasoningMode) -> TaskAssessment
     if conceptual {
         checks.push("Define key terms and distinguish analogy from mechanism.".into());
     }
-    checks.push("Do not claim tests, execution, sources or observations that were not actually available.".into());
+    checks.push(
+        "Do not claim tests, execution, sources or observations that were not actually available."
+            .into(),
+    );
 
     TaskAssessment {
         class,
@@ -127,11 +194,7 @@ pub fn planning_prompt(user_request: &str, assessment: &TaskAssessment) -> Strin
     )
 }
 
-pub fn analysis_prompt(
-    user_request: &str,
-    plan: &str,
-    assessment: &TaskAssessment,
-) -> String {
+pub fn analysis_prompt(user_request: &str, plan: &str, assessment: &TaskAssessment) -> String {
     format!(
         "You are AOI's primary reasoning process. Solve the requested task completely. \
          Follow every requirement and constraint. Use explicit intermediate results where useful, \
@@ -160,12 +223,7 @@ pub fn review_prompt(user_request: &str, plan: &str, candidate: &str) -> String 
     )
 }
 
-pub fn synthesis_prompt(
-    user_request: &str,
-    plan: &str,
-    candidate: &str,
-    review: &str,
-) -> String {
+pub fn synthesis_prompt(user_request: &str, plan: &str, candidate: &str, review: &str) -> String {
     format!(
         "You are AOI's final synthesis process. Produce the complete answer to the user's request. \
          Preserve all valid requirements. Apply only evidence-based corrections from the review. \
@@ -192,7 +250,10 @@ mod tests {
         assert_eq!(assessment.class, TaskClass::Programming);
         assert!(assessment.use_plan);
         assert!(assessment.use_independent_review);
-        assert!(assessment.checks.iter().any(|item| item.contains("security")));
+        assert!(assessment
+            .checks
+            .iter()
+            .any(|item| item.contains("security")));
     }
 
     #[test]
@@ -209,6 +270,9 @@ mod tests {
     fn checklist_is_nonempty_and_covers_truthfulness() {
         let assessment = assess_task("何が問題ですか？", ReasoningMode::Deliberate);
         assert!(!assessment.checks.is_empty());
-        assert!(assessment.checks.iter().any(|item| item.contains("Do not claim")));
+        assert!(assessment
+            .checks
+            .iter()
+            .any(|item| item.contains("Do not claim")));
     }
 }
