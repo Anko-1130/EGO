@@ -24,7 +24,8 @@ pub use reasoning::{
 pub use tensor::Tensor;
 pub use tokenizer::{escape_chat_content, BpeTokenizer, TokenizerError, BOS_ID, EOS_ID};
 pub use training::{
-    chat_corpus_text, evaluate_chat_corpus, evaluate_corpus, train_chat_corpus, train_corpus,
+    chat_corpus_text, evaluate_chat_corpus, evaluate_corpus, evaluate_quantized_corpus,
+    train_chat_corpus, train_corpus,
     EvaluationReport, TrainingConfig, TrainingError, TrainingReport,
 };
 
