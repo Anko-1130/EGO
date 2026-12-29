@@ -206,6 +206,7 @@ impl QuboModel {
             }
         }
 
+        best_energy = self.energy(&best_bits)?;
         let selected_indices = best_bits
             .iter()
             .enumerate()
