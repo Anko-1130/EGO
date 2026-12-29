@@ -884,7 +884,7 @@ mod tests {
 
     #[test]
     fn invalid_values_never_enter_the_ledger() {
-        let mut ledger = ExperienceLedger::in_memory(10).unwrap();
+        let ledger = ExperienceLedger::in_memory(10).unwrap();
         let mut bad = input("bad", 1);
         bad.actual_outcome_valence = f32::NAN;
         assert!(ExperienceRecord::from_input(
