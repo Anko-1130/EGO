@@ -455,7 +455,6 @@ fn phrase_text(tokens: &[Morpheme]) -> String {
 fn parse_japanese_frame(sentence: &str, tokens: &[Morpheme]) -> Option<SemanticFrame> {
     let mut arguments = Vec::new();
     let mut chunk: Vec<Morpheme> = Vec::new();
-    let mut predicate_tokens: Vec<Morpheme> = Vec::new();
     let mut last_case = String::new();
     for token in tokens {
         let marker = token.surface.as_str();
@@ -477,7 +476,7 @@ fn parse_japanese_frame(sentence: &str, tokens: &[Morpheme]) -> Option<SemanticF
             }
             chunk.clear();
         } else if matches!(token.pos, PartOfSpeech::Symbol) {
-            if !chunk.is_empty() { predicate_tokens.extend(chunk.drain(..)); }
+            continue;
         } else {
             chunk.push(token.clone());
         }
@@ -555,11 +554,11 @@ fn parse_english_frame(sentence: &str, tokens: &[Morpheme]) -> Option<SemanticFr
     };
     let subject = words[..auxiliary_index].join(" ").trim().to_owned();
     let mut polarity = Polarity::Positive;
-    if lower[auxiliary_index + 1..=lexical_index]
-        .iter()
-        .any(|word| ["not", "never", "n't"].contains(&word.as_str()))
-        || lower.iter().any(|word| word == "cannot" || word == "can't")
-    {
+    let negated_between = lexical_index > auxiliary_index
+        && lower[auxiliary_index + 1..=lexical_index]
+            .iter()
+            .any(|word| ["not", "never", "n't"].contains(&word.as_str()));
+    if negated_between || lower.iter().any(|word| word == "cannot" || word == "can't") {
         polarity = Polarity::Negative;
     }
     let object = words[lexical_index + 1..]
