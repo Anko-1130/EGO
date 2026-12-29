@@ -432,13 +432,16 @@
     const message = thread.messages.find((item) => item.serverMessageId === messageId);
     if (!message || message.feedback !== null) return;
 
+    const authorization = accessHeaders();
+    if (authorization === null) return;
+
     try {
       const response = await fetch(API_BASE + "/feedback", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "Accept": "application/json",
-          ...accessHeaders()
+          ...authorization
         },
         body: JSON.stringify({
           conversation_id: thread.conversationId,
