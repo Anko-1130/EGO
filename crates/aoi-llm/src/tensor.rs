@@ -1,9 +1,8 @@
-use std::cell::RefCell;
 use std::collections::HashSet;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
-pub struct Tensor(Rc<RefCell<Node>>);
+pub struct Tensor(Arc<Mutex<Node>>);
 
 struct Node {
     data: Vec<f32>,
@@ -41,7 +40,7 @@ impl Tensor {
             return Err("tensor contains non-finite values".into());
         }
         let len = data.len();
-        Ok(Self(Rc::new(RefCell::new(Node {
+        Ok(Self(Arc::new(Mutex::new(Node {
             data,
             grad: vec![0.0; len],
             rows,
@@ -65,7 +64,7 @@ impl Tensor {
             return Err("operation produced non-finite values".into());
         }
         let len = data.len();
-        Ok(Self(Rc::new(RefCell::new(Node {
+        Ok(Self(Arc::new(Mutex::new(Node {
             data,
             grad: vec![0.0; len],
             rows,
@@ -76,23 +75,23 @@ impl Tensor {
     }
 
     pub fn rows(&self) -> usize {
-        self.0.borrow().rows
+        self.0.lock().expect("tensor lock poisoned").rows
     }
 
     pub fn cols(&self) -> usize {
-        self.0.borrow().cols
+        self.0.lock().expect("tensor lock poisoned").cols
     }
 
     pub fn data(&self) -> Vec<f32> {
-        self.0.borrow().data.clone()
+        self.0.lock().expect("tensor lock poisoned").data.clone()
     }
 
     pub fn grad(&self) -> Vec<f32> {
-        self.0.borrow().grad.clone()
+        self.0.lock().expect("tensor lock poisoned").grad.clone()
     }
 
     pub fn set_data(&self, values: &[f32]) -> Result<(), String> {
-        let mut node = self.0.borrow_mut();
+        let mut node = self.0.lock().expect("tensor lock poisoned");
         if !matches!(node.op, Op::Leaf) || node.data.len() != values.len() {
             return Err("only compatible leaf tensors can be updated".into());
         }
@@ -104,7 +103,7 @@ impl Tensor {
     }
 
     pub fn zero_grad(&self) {
-        self.0.borrow_mut().grad.fill(0.0);
+        self.0.lock().expect("tensor lock poisoned").grad.fill(0.0);
     }
 
     pub fn add(&self, other: &Tensor) -> Result<Tensor, String> {
@@ -355,10 +354,10 @@ impl Tensor {
         let mut visited = HashSet::new();
         Self::topological_visit(self, &mut visited, &mut order);
         for tensor in &order {
-            tensor.0.borrow_mut().grad.fill(0.0);
+            tensor.0.lock().expect("tensor lock poisoned").grad.fill(0.0);
         }
         {
-            let mut root = self.0.borrow_mut();
+            let mut root = self.0.lock().expect("tensor lock poisoned");
             if root.grad.len() != 1 {
                 return Err("backward root must be scalar".into());
             }
@@ -371,11 +370,11 @@ impl Tensor {
     }
 
     fn topological_visit(tensor: &Tensor, visited: &mut HashSet<usize>, order: &mut Vec<Tensor>) {
-        let identity = Rc::as_ptr(&tensor.0) as usize;
+        let identity = Arc::as_ptr(&tensor.0) as usize;
         if !visited.insert(identity) {
             return;
         }
-        let parents = tensor.0.borrow().parents.clone();
+        let parents = tensor.0.lock().expect("tensor lock poisoned").parents.clone();
         for parent in &parents {
             Self::topological_visit(parent, visited, order);
         }
@@ -384,7 +383,7 @@ impl Tensor {
 
     fn backward_one(&self) -> Result<(), String> {
         let (data, grad, rows, cols, parents, op) = {
-            let node = self.0.borrow();
+            let node = self.0.lock().expect("tensor lock poisoned");
             (
                 node.data.clone(),
                 node.grad.clone(),
@@ -574,7 +573,7 @@ impl Tensor {
 }
 
 fn accumulate(parent: &Tensor, gradient: &[f32]) {
-    let mut node = parent.0.borrow_mut();
+    let mut node = parent.0.lock().expect("tensor lock poisoned");
     debug_assert_eq!(node.grad.len(), gradient.len());
     for (target, value) in node.grad.iter_mut().zip(gradient.iter()) {
         *target += value;
