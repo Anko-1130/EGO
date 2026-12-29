@@ -243,7 +243,7 @@ pub(crate) async fn chat(
     )
     .await
     .map_err(inference_error)?;
-    // Count the semantic learning request as part of the actual provider work.
+    // Count the semantic extraction request as another local AOI inference pass.
     reasoning_telemetry.inference_passes = reasoning_telemetry.inference_passes.saturating_add(1);
     reasoning_telemetry.learning_extraction_calls = 1;
     reasoning_telemetry.learning_extraction_succeeded = learning_extraction_succeeded;
