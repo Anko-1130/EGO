@@ -509,23 +509,27 @@ pub fn review_result(result: &CognitiveResult) -> StructuralReview {
         "confidence_out_of_range",
     );
 
-    let plan_valid = result.plan.as_ref().is_none_or(|plan| {
-        if !plan.valid || plan.steps.is_empty() {
-            return false;
-        }
-        let mut seen = BTreeSet::new();
-        for step in &plan.steps {
-            if !seen.insert(step.id)
-                || step
-                    .depends_on
-                    .iter()
-                    .any(|dependency| !seen.contains(dependency) || dependency == &step.id)
-            {
+    let plan_valid = result
+        .plan
+        .as_ref()
+        .map(|plan| {
+            if !plan.valid || plan.steps.is_empty() {
                 return false;
             }
-        }
-        true
-    });
+            let mut seen = BTreeSet::new();
+            for step in &plan.steps {
+                if !seen.insert(step.id)
+                    || step
+                        .depends_on
+                        .iter()
+                        .any(|dependency| !seen.contains(dependency) || dependency == &step.id)
+                {
+                    return false;
+                }
+            }
+            true
+        })
+        .unwrap_or(true);
     record(plan_valid, "plan_dependency_graph_invalid");
 
     StructuralReview { checks, failures }
