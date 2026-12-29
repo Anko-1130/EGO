@@ -269,7 +269,7 @@ impl Tensor {
         let mut out = vec![0.0; source.len()];
         for row in 0..rows {
             let row_start = row * cols;
-            let maximum = source[row_start..=row]
+            let maximum = source[row_start..row_start + row + 1]
                 .iter()
                 .copied()
                 .fold(f32::NEG_INFINITY, f32::max);
