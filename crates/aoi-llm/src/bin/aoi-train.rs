@@ -112,7 +112,8 @@ fn train_command(args: &[String], chat_mode: bool) -> Result<(), String> {
         train_chat_corpus(&model, &tokenizer, &corpus, &training)
     } else {
         train_corpus(&model, &tokenizer, &corpus, &training)
-    }.map_err(|error| format!("training failed: {error}"))?;
+    }
+    .map_err(|error| format!("training failed: {error}"))?;
     save_checkpoint(checkpoint_path, &model, &tokenizer)
         .map_err(|error| format!("cannot save checkpoint: {error}"))?;
 
@@ -140,7 +141,8 @@ fn evaluate_command(args: &[String], chat_mode: bool) -> Result<(), String> {
         evaluate_chat_corpus(&model, &tokenizer, &corpus, sequence_length)
     } else {
         evaluate_corpus(&model, &tokenizer, &corpus, sequence_length)
-    }.map_err(|error| format!("evaluation failed: {error}"))?;
+    }
+    .map_err(|error| format!("evaluation failed: {error}"))?;
     println!(
         "{}",
         serde_json::to_string_pretty(&report)
