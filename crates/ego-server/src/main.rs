@@ -1,7 +1,7 @@
 mod api;
 mod cognition;
-mod learning;
 mod knowledge;
+mod learning;
 mod native_cognition;
 mod planner;
 mod reasoning;
@@ -21,10 +21,10 @@ use tokio::net::TcpListener;
 use tower_http::services::ServeDir;
 
 use crate::api::AppState;
-use crate::learning::LearningMemoryStore;
 use crate::knowledge::KnowledgeStore;
-use crate::planner::PlanStore;
+use crate::learning::LearningMemoryStore;
 use crate::native_cognition::LearningState;
+use crate::planner::PlanStore;
 use crate::reasoning::ReasoningPolicy;
 use crate::sessions::SessionStore;
 

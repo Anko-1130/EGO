@@ -4,7 +4,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-
 const SCHEMA_VERSION: u16 = 2;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_ENTRIES: usize = 256;
@@ -523,28 +522,71 @@ pub fn extract_dialogue_learning(
     let lower = message.to_lowercase();
     let mut result = DialogueLearning::fallback();
     let topics = [
-        ("aoi", "aoi"), ("ego", "ego"), ("開発", "software"), ("実装", "software"),
-        ("コード", "software"), ("プログラム", "software"), ("記憶", "memory"),
-        ("学習", "learning"), ("推論", "reasoning"), ("感情", "affect"),
-        ("スマホ", "mobile"), ("android", "mobile"), ("webgpu", "graphics"),
-        ("webgl", "graphics"), ("ゲーム", "game"),
+        ("aoi", "aoi"),
+        ("ego", "ego"),
+        ("開発", "software"),
+        ("実装", "software"),
+        ("コード", "software"),
+        ("プログラム", "software"),
+        ("記憶", "memory"),
+        ("学習", "learning"),
+        ("推論", "reasoning"),
+        ("感情", "affect"),
+        ("スマホ", "mobile"),
+        ("android", "mobile"),
+        ("webgpu", "graphics"),
+        ("webgl", "graphics"),
+        ("ゲーム", "game"),
     ];
-    result.domain_tags = topics.iter()
+    result.domain_tags = topics
+        .iter()
         .filter(|(needle, _)| lower.contains(needle))
         .map(|(_, tag)| (*tag).to_owned())
         .collect();
     result.domain_tags.sort();
     result.domain_tags.dedup();
-    if result.domain_tags.is_empty() { result.domain_tags.push("dialogue".into()); }
+    if result.domain_tags.is_empty() {
+        result.domain_tags.push("dialogue".into());
+    }
 
     let mut signals = DialogueSignals::default();
-    signals.novelty = if lower.contains("初めて") || lower.contains("新しく") { 0.7 } else { 0.25 };
-    signals.goal_relevance = if lower.contains("目標") || lower.contains("方針") || lower.contains("実装") { 0.85 } else { 0.55 };
-    signals.information_gain = if message.contains('?') || message.contains('？') { 0.45 } else { 0.2 };
-    signals.uncertainty = if message.contains('?') || message.contains('？') { 0.65 } else { 0.35 };
-    signals.urgency = if lower.contains("今すぐ") || lower.contains("至急") { 0.8 } else { 0.0 };
-    signals.obstruction = if lower.contains("できない") || lower.contains("失敗") || lower.contains("問題") { 0.55 } else { 0.0 };
-    signals.progress = if lower.contains("完成") || lower.contains("実装した") { 0.55 } else { 0.0 };
+    signals.novelty = if lower.contains("初めて") || lower.contains("新しく") {
+        0.7
+    } else {
+        0.25
+    };
+    signals.goal_relevance =
+        if lower.contains("目標") || lower.contains("方針") || lower.contains("実装") {
+            0.85
+        } else {
+            0.55
+        };
+    signals.information_gain = if message.contains('?') || message.contains('？') {
+        0.45
+    } else {
+        0.2
+    };
+    signals.uncertainty = if message.contains('?') || message.contains('？') {
+        0.65
+    } else {
+        0.35
+    };
+    signals.urgency = if lower.contains("今すぐ") || lower.contains("至急") {
+        0.8
+    } else {
+        0.0
+    };
+    signals.obstruction =
+        if lower.contains("できない") || lower.contains("失敗") || lower.contains("問題") {
+            0.55
+        } else {
+            0.0
+        };
+    signals.progress = if lower.contains("完成") || lower.contains("実装した") {
+        0.55
+    } else {
+        0.0
+    };
     signals.social_evidence_confidence = 0.0;
     signals.observed_distress = 0.0;
     signals.vulnerability = 0.0;
@@ -554,8 +596,18 @@ pub fn extract_dialogue_learning(
     result.signals = signals;
 
     // Persist only explicitly durable statements. Never infer personal facts from a question.
-    let durable = ["覚えて", "記憶して", "今後は", "これからは", "絶対に", "必ず従", "方針として", "定義する"];
-    if message.chars().count() <= 240 && durable.iter().any(|marker| message.contains(marker))
+    let durable = [
+        "覚えて",
+        "記憶して",
+        "今後は",
+        "これからは",
+        "絶対に",
+        "必ず従",
+        "方針として",
+        "定義する",
+    ];
+    if message.chars().count() <= 240
+        && durable.iter().any(|marker| message.contains(marker))
         && !contains_sensitive_material(message)
     {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -565,7 +617,10 @@ pub fn extract_dialogue_learning(
             MemoryKind::Correction
         } else if message.contains("目標") || message.contains("将来") {
             MemoryKind::Goal
-        } else if message.contains("プロジェクト") || message.contains("開発") || message.contains("AOI") {
+        } else if message.contains("プロジェクト")
+            || message.contains("開発")
+            || message.contains("AOI")
+        {
             MemoryKind::Project
         } else if message.contains("好み") || message.contains("好き") {
             MemoryKind::Preference

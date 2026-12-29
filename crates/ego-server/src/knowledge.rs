@@ -1,10 +1,10 @@
 //! Evidence-aware, local knowledge consolidation for AOI.
 //! User statements are stored as attributed candidates, never silently promoted to verified truth.
 
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use serde::{Deserialize, Serialize};
 
 const SCHEMA: u16 = 1;
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
@@ -23,7 +23,10 @@ pub enum EpistemicStatus {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum EvidenceKind { UserStatement, DerivedInference }
+pub enum EvidenceKind {
+    UserStatement,
+    DerivedInference,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Evidence {
@@ -65,14 +68,22 @@ impl KnowledgeStore {
         let path = path.as_ref().to_path_buf();
         let records = match fs::metadata(&path) {
             Ok(meta) => {
-                if meta.len() > MAX_FILE_BYTES { return Err("knowledge store exceeds size limit".into()); }
+                if meta.len() > MAX_FILE_BYTES {
+                    return Err("knowledge store exceeds size limit".into());
+                }
                 let bytes = fs::read(&path).map_err(|_| "cannot read knowledge store")?;
-                let file: KnowledgeFile = serde_json::from_slice(&bytes).map_err(|_| "knowledge store is invalid")?;
-                if file.schema != SCHEMA || file.records.len() > MAX_RECORDS
-                    || file.records.iter().any(|r| !valid_record(r)) {
+                let file: KnowledgeFile =
+                    serde_json::from_slice(&bytes).map_err(|_| "knowledge store is invalid")?;
+                if file.schema != SCHEMA
+                    || file.records.len() > MAX_RECORDS
+                    || file.records.iter().any(|r| !valid_record(r))
+                {
                     return Err("knowledge store schema or records are invalid".into());
                 }
-                file.records.into_iter().map(|r| (r.key.clone(), r)).collect()
+                file.records
+                    .into_iter()
+                    .map(|r| (r.key.clone(), r))
+                    .collect()
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
             Err(_) => return Err("cannot inspect knowledge store".into()),
@@ -80,7 +91,9 @@ impl KnowledgeStore {
         Ok(Self { path, records })
     }
 
-    pub fn len(&self) -> usize { self.records.len() }
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
 
     /// Integrates attributed propositions. Repeated messages reinforce a candidate;
     /// contradictory evidence marks the record disputed, never silently verified.
@@ -90,11 +103,15 @@ impl KnowledgeStore {
         source_id: &str,
         observed_at_ms: u64,
     ) -> Result<usize, String> {
-        if source_id.is_empty() || source_id.len() > 96 { return Err("invalid knowledge source id".into()); }
+        if source_id.is_empty() || source_id.len() > 96 {
+            return Err("invalid knowledge source id".into());
+        }
         let previous = self.records.clone();
         let mut changed = 0usize;
         for input in propositions.iter().take(64) {
-            if !valid_input(input) { continue; }
+            if !valid_input(input) {
+                continue;
+            }
             let key = fact_key(&input.subject, &input.relation, &input.object);
             let opposite = fact_key(&input.subject, &input.relation, &input.object);
             if let Some(existing) = self.records.get_mut(&key) {
@@ -105,23 +122,39 @@ impl KnowledgeStore {
                     existing.updated_at_ms = observed_at_ms;
                     if existing.evidence.len() < MAX_EVIDENCE {
                         existing.evidence.push(Evidence {
-                            kind: if input.derived { EvidenceKind::DerivedInference } else { EvidenceKind::UserStatement },
-                            source_id: source_id.to_owned(), quote: input.evidence.chars().take(MAX_TEXT).collect(),
-                            observed_at_ms, reliability: if input.derived { 0.20 } else { 0.35 },
+                            kind: if input.derived {
+                                EvidenceKind::DerivedInference
+                            } else {
+                                EvidenceKind::UserStatement
+                            },
+                            source_id: source_id.to_owned(),
+                            quote: input.evidence.chars().take(MAX_TEXT).collect(),
+                            observed_at_ms,
+                            reliability: if input.derived { 0.20 } else { 0.35 },
                         });
                     }
                 } else if !existing.evidence.iter().any(|e| e.source_id == source_id) {
                     if !input.derived {
-                        existing.reinforcement_count = existing.reinforcement_count.saturating_add(1);
+                        existing.reinforcement_count =
+                            existing.reinforcement_count.saturating_add(1);
                     }
                     if existing.evidence.len() < MAX_EVIDENCE {
                         existing.evidence.push(Evidence {
-                            kind: if input.derived { EvidenceKind::DerivedInference } else { EvidenceKind::UserStatement },
-                            source_id: source_id.to_owned(), quote: input.evidence.chars().take(MAX_TEXT).collect(),
-                            observed_at_ms, reliability: if input.derived { 0.20 } else { 0.45 },
+                            kind: if input.derived {
+                                EvidenceKind::DerivedInference
+                            } else {
+                                EvidenceKind::UserStatement
+                            },
+                            source_id: source_id.to_owned(),
+                            quote: input.evidence.chars().take(MAX_TEXT).collect(),
+                            observed_at_ms,
+                            reliability: if input.derived { 0.20 } else { 0.45 },
                         });
                     }
-                    if !input.derived && existing.status == EpistemicStatus::Candidate && existing.reinforcement_count >= 2 {
+                    if !input.derived
+                        && existing.status == EpistemicStatus::Candidate
+                        && existing.reinforcement_count >= 2
+                    {
                         existing.status = EpistemicStatus::Reinforced;
                         existing.confidence = (existing.confidence + 0.08).min(0.75);
                     }
@@ -132,40 +165,66 @@ impl KnowledgeStore {
             }
             let record = KnowledgeRecord {
                 key: opposite.clone(),
-                subject: input.subject.clone(), relation: input.relation.clone(),
-                object: input.object.clone(), negated: input.negated,
-                confidence: 0.35, status: EpistemicStatus::Candidate,
+                subject: input.subject.clone(),
+                relation: input.relation.clone(),
+                object: input.object.clone(),
+                negated: input.negated,
+                confidence: 0.35,
+                status: EpistemicStatus::Candidate,
                 evidence: vec![Evidence {
-                    kind: if input.derived { EvidenceKind::DerivedInference } else { EvidenceKind::UserStatement },
+                    kind: if input.derived {
+                        EvidenceKind::DerivedInference
+                    } else {
+                        EvidenceKind::UserStatement
+                    },
                     source_id: source_id.to_owned(),
                     quote: input.evidence.chars().take(MAX_TEXT).collect(),
-                    observed_at_ms, reliability: if input.derived { 0.20 } else { 0.35 },
+                    observed_at_ms,
+                    reliability: if input.derived { 0.20 } else { 0.35 },
                 }],
-                reinforcement_count: if input.derived { 0 } else { 1 }, contradiction_count: 0, updated_at_ms: observed_at_ms,
+                reinforcement_count: if input.derived { 0 } else { 1 },
+                contradiction_count: 0,
+                updated_at_ms: observed_at_ms,
             };
             self.records.insert(opposite, record);
             changed += 1;
         }
         while self.records.len() > MAX_RECORDS {
-            if let Some(key) = self.records.iter().min_by_key(|(_, r)| r.updated_at_ms).map(|(k, _)| k.clone()) {
+            if let Some(key) = self
+                .records
+                .iter()
+                .min_by_key(|(_, r)| r.updated_at_ms)
+                .map(|(k, _)| k.clone())
+            {
                 self.records.remove(&key);
-            } else { break; }
+            } else {
+                break;
+            }
         }
         if changed > 0 {
-            if let Err(error) = self.persist() { self.records = previous; return Err(error); }
+            if let Err(error) = self.persist() {
+                self.records = previous;
+                return Err(error);
+            }
         }
         Ok(changed)
     }
 
     pub fn context_for(&self, query: &str, limit: usize) -> String {
-        let mut terms: Vec<String> = query.split_whitespace().map(normalize).filter(|s| s.len() > 1).collect();
+        let mut terms: Vec<String> = query
+            .split_whitespace()
+            .map(normalize)
+            .filter(|s| s.len() > 1)
+            .collect();
         // Japanese text commonly has no whitespace; use bounded character n-grams
         // so local retrieval can match shared concepts without an external tokenizer.
         let compact = normalize(query);
         let chars: Vec<char> = compact.chars().collect();
         if terms.len() <= 1 && chars.len() >= 2 {
             for width in [3usize, 2usize] {
-                if chars.len() < width { continue; }
+                if chars.len() < width {
+                    continue;
+                }
                 for window in chars.windows(width).take(64) {
                     terms.push(window.iter().collect());
                 }
@@ -173,24 +232,53 @@ impl KnowledgeStore {
         }
         terms.sort();
         terms.dedup();
-        let mut ranked: Vec<(&KnowledgeRecord, usize)> = self.records.values().filter_map(|r| {
-            if r.status == EpistemicStatus::Rejected { return None; }
-            let haystack = format!("{} {} {}", r.subject, r.relation, r.object).to_lowercase();
-            let score = terms.iter().filter(|term| haystack.contains(term.as_str())).count();
-            (score > 0).then_some((r, score))
-        }).collect();
-        ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.updated_at_ms.cmp(&a.0.updated_at_ms)));
-        ranked.into_iter().take(limit.min(12)).map(|(r, _)| {
-            format!("{} {} {}{} [status={:?}, confidence={:.2}, evidence={}]",
-                r.subject, r.relation, r.object, if r.negated { " (否定)" } else { "" },
-                r.status, r.confidence, r.evidence.len())
-        }).collect::<Vec<_>>().join("\n")
+        let mut ranked: Vec<(&KnowledgeRecord, usize)> = self
+            .records
+            .values()
+            .filter_map(|r| {
+                if r.status == EpistemicStatus::Rejected {
+                    return None;
+                }
+                let haystack = format!("{} {} {}", r.subject, r.relation, r.object).to_lowercase();
+                let score = terms
+                    .iter()
+                    .filter(|term| haystack.contains(term.as_str()))
+                    .count();
+                (score > 0).then_some((r, score))
+            })
+            .collect();
+        ranked.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| b.0.updated_at_ms.cmp(&a.0.updated_at_ms))
+        });
+        ranked
+            .into_iter()
+            .take(limit.min(12))
+            .map(|(r, _)| {
+                format!(
+                    "{} {} {}{} [status={:?}, confidence={:.2}, evidence={}]",
+                    r.subject,
+                    r.relation,
+                    r.object,
+                    if r.negated { " (否定)" } else { "" },
+                    r.status,
+                    r.confidence,
+                    r.evidence.len()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     fn persist(&self) -> Result<(), String> {
-        let file = KnowledgeFile { schema: SCHEMA, records: self.records.values().cloned().collect() };
+        let file = KnowledgeFile {
+            schema: SCHEMA,
+            records: self.records.values().cloned().collect(),
+        };
         let bytes = serde_json::to_vec(&file).map_err(|_| "cannot serialize knowledge store")?;
-        if bytes.len() as u64 > MAX_FILE_BYTES { return Err("knowledge store exceeds size limit".into()); }
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return Err("knowledge store exceeds size limit".into());
+        }
         let temp = self.path.with_extension("tmp");
         fs::write(&temp, bytes).map_err(|_| "cannot write knowledge store")?;
         fs::rename(&temp, &self.path).map_err(|_| "cannot commit knowledge store")
@@ -208,27 +296,50 @@ pub struct KnowledgeInput {
 }
 
 fn valid_input(input: &KnowledgeInput) -> bool {
-    [&input.subject, &input.relation, &input.object, &input.evidence].iter()
-        .all(|s| !s.trim().is_empty() && s.len() <= MAX_TEXT && !s.chars().any(char::is_control))
+    [
+        &input.subject,
+        &input.relation,
+        &input.object,
+        &input.evidence,
+    ]
+    .iter()
+    .all(|s| !s.trim().is_empty() && s.len() <= MAX_TEXT && !s.chars().any(char::is_control))
 }
 
 fn valid_record(record: &KnowledgeRecord) -> bool {
-    !record.key.is_empty() && record.key.len() <= MAX_TEXT * 3
-        && [&record.subject, &record.relation, &record.object].iter()
+    !record.key.is_empty()
+        && record.key.len() <= MAX_TEXT * 3
+        && [&record.subject, &record.relation, &record.object]
+            .iter()
             .all(|s| !s.trim().is_empty() && s.len() <= MAX_TEXT)
-        && record.confidence.is_finite() && (0.0..=1.0).contains(&record.confidence)
+        && record.confidence.is_finite()
+        && (0.0..=1.0).contains(&record.confidence)
         && record.evidence.len() <= MAX_EVIDENCE
-        && record.evidence.iter().all(|e| !e.source_id.is_empty() && e.source_id.len() <= 96
-            && e.quote.len() <= MAX_TEXT && e.reliability.is_finite()
-            && (0.0..=1.0).contains(&e.reliability))
+        && record.evidence.iter().all(|e| {
+            !e.source_id.is_empty()
+                && e.source_id.len() <= 96
+                && e.quote.len() <= MAX_TEXT
+                && e.reliability.is_finite()
+                && (0.0..=1.0).contains(&e.reliability)
+        })
 }
 
 fn fact_key(subject: &str, relation: &str, object: &str) -> String {
-    format!("{}|{}|{}", normalize(subject), normalize(relation), normalize(object))
+    format!(
+        "{}|{}|{}",
+        normalize(subject),
+        normalize(relation),
+        normalize(object)
+    )
 }
 
 fn normalize(value: &str) -> String {
-    value.trim().to_lowercase().chars().filter(|c| !c.is_whitespace()).collect()
+    value
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect()
 }
 
 #[cfg(test)]
@@ -240,12 +351,25 @@ mod tests {
         let path = std::env::temp_dir().join(format!("aoi-knowledge-{}.json", std::process::id()));
         let _ = fs::remove_file(&path);
         let mut store = KnowledgeStore::open(&path).unwrap();
-        let fact = KnowledgeInput { subject: "earth".into(), relation: "shape".into(),
-            object: "round".into(), negated: false, evidence: "Earth is round".into(), derived: false };
+        let fact = KnowledgeInput {
+            subject: "earth".into(),
+            relation: "shape".into(),
+            object: "round".into(),
+            negated: false,
+            evidence: "Earth is round".into(),
+            derived: false,
+        };
         assert_eq!(store.integrate(&[fact.clone()], "source-a", 1).unwrap(), 1);
-        let opposite = KnowledgeInput { negated: true, evidence: "contrary claim".into(), ..fact };
+        let opposite = KnowledgeInput {
+            negated: true,
+            evidence: "contrary claim".into(),
+            ..fact
+        };
         store.integrate(&[opposite], "source-b", 2).unwrap();
-        assert_eq!(store.records.values().next().unwrap().status, EpistemicStatus::Disputed);
+        assert_eq!(
+            store.records.values().next().unwrap().status,
+            EpistemicStatus::Disputed
+        );
         let reopened = KnowledgeStore::open(&path).unwrap();
         assert_eq!(reopened.len(), 1);
         fs::remove_file(path).unwrap();

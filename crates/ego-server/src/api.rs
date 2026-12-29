@@ -10,9 +10,9 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::cognition::{build_system_prompt, record_explicit_feedback, record_user_observation};
+use crate::knowledge::{KnowledgeInput, KnowledgeStore};
 use crate::learning::{self, LearningMemoryStore};
 use crate::native_cognition::{self, LearningState};
-use crate::knowledge::{KnowledgeInput, KnowledgeStore};
 use crate::planner::{self, PlanStore};
 use crate::reasoning::{self, ReasoningPolicy, ReasoningTelemetry};
 use crate::sessions::{SessionError, SessionStore, StoredMessage};
@@ -133,9 +133,21 @@ pub(crate) struct ApiError {
 pub(crate) type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
 pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
-    let ledger_records = state.cognitive.lock().map(|core| core.record_count()).unwrap_or(0);
-    let persistent_memories = state.learning_memory.lock().map(|memory| memory.len()).unwrap_or(0);
-    let knowledge_records = state.knowledge.lock().map(|knowledge| knowledge.len()).unwrap_or(0);
+    let ledger_records = state
+        .cognitive
+        .lock()
+        .map(|core| core.record_count())
+        .unwrap_or(0);
+    let persistent_memories = state
+        .learning_memory
+        .lock()
+        .map(|memory| memory.len())
+        .unwrap_or(0);
+    let knowledge_records = state
+        .knowledge
+        .lock()
+        .map(|knowledge| knowledge.len())
+        .unwrap_or(0);
     Json(HealthResponse {
         status: "ok",
         engine: "AOI",
@@ -185,8 +197,7 @@ pub(crate) async fn chat(
 
     // One semantic pass supplies both PATHOS appraisal and durable memory
     // candidates. If it fails, the ordinary chat path remains available.
-    let extraction_result =
-        learning::extract_dialogue_learning(message, &extraction_index);
+    let extraction_result = learning::extract_dialogue_learning(message, &extraction_index);
     let learning = extraction_result;
 
     // Convert only explicitly extracted propositions into attributed knowledge candidates.
@@ -195,53 +206,129 @@ pub(crate) async fn chat(
     let mut knowledge_facts = parsed_knowledge.facts.clone();
     let mut derived_facts = native_cognition::forward_chain(&parsed_knowledge, 64);
     let mut conjunctive_facts = native_cognition::forward_chain_conjunctive(
-        &knowledge_facts, &parsed_knowledge.conjunctive_rules, 64);
+        &knowledge_facts,
+        &parsed_knowledge.conjunctive_rules,
+        64,
+    );
     derived_facts.append(&mut conjunctive_facts);
     knowledge_facts.extend(derived_facts);
-    let knowledge_inputs: Vec<KnowledgeInput> = knowledge_facts.iter().map(|fact| KnowledgeInput {
-        subject: fact.subject.clone(),
-        relation: fact.relation.clone(),
-        object: fact.object.clone(),
-        negated: fact.negated,
-        evidence: fact.evidence.clone(),
-        derived: fact.evidence.starts_with("推論規則:") || fact.evidence.starts_with("複数前提"),
-    }).collect();
+    let knowledge_inputs: Vec<KnowledgeInput> = knowledge_facts
+        .iter()
+        .map(|fact| KnowledgeInput {
+            subject: fact.subject.clone(),
+            relation: fact.relation.clone(),
+            object: fact.object.clone(),
+            negated: fact.negated,
+            evidence: fact.evidence.clone(),
+            derived: fact.evidence.starts_with("推論規則:")
+                || fact.evidence.starts_with("複数前提"),
+        })
+        .collect();
     let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH).unwrap_or_default()
-        .as_millis().min(u64::MAX as u128) as u64;
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u64::MAX as u128) as u64;
     let knowledge_context = {
         let mut knowledge = state.knowledge.lock().map_err(|_| {
-            api_error(StatusCode::INTERNAL_SERVER_ERROR, "知識ストアのロックに失敗しました。")
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "知識ストアのロックに失敗しました。",
+            )
         })?;
-        knowledge.integrate(&knowledge_inputs, &user_message_id, now_ms).map_err(|_| {
-            api_error(StatusCode::INTERNAL_SERVER_ERROR, "知識候補を統合できませんでした。")
-        })?;
+        knowledge
+            .integrate(&knowledge_inputs, &user_message_id, now_ms)
+            .map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "知識候補を統合できませんでした。",
+                )
+            })?;
         knowledge.context_for(message, 8)
     };
-    let learning_state = state.native_learning.lock().map_err(|_| {
-        api_error(StatusCode::INTERNAL_SERVER_ERROR, "推論学習状態のロックに失敗しました。")
-    })?.clone();
-    let parsed_request = native_cognition::parse_with_context(message, &conversation.messages.iter()
-        .rev().take(6).map(|m| format!("{}: {}", m.role, m.content.chars().take(300).collect::<String>()))
-        .collect::<Vec<_>>());
-    let planning_context: Vec<String> = conversation.messages.iter().rev().take(6)
-        .map(|m| format!("{}: {}", m.role, m.content.chars().take(300).collect::<String>()))
+    let learning_state = state
+        .native_learning
+        .lock()
+        .map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "推論学習状態のロックに失敗しました。",
+            )
+        })?
+        .clone();
+    let parsed_request = native_cognition::parse_with_context(
+        message,
+        &conversation
+            .messages
+            .iter()
+            .rev()
+            .take(6)
+            .map(|m| {
+                format!(
+                    "{}: {}",
+                    m.role,
+                    m.content.chars().take(300).collect::<String>()
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
+    let planning_context: Vec<String> = conversation
+        .messages
+        .iter()
+        .rev()
+        .take(6)
+        .map(|m| {
+            format!(
+                "{}: {}",
+                m.role,
+                m.content.chars().take(300).collect::<String>()
+            )
+        })
         .collect();
     let (plan_context, plan_id) = if parsed_request.intent == native_cognition::Intent::Request {
-        let plan = planner::decompose_adaptive(message, &parsed_request.constraints, &planning_context,
-            now_ms, learning_state.reliability("plan_execution"));
+        let plan = planner::decompose_adaptive(
+            message,
+            &parsed_request.constraints,
+            &planning_context,
+            now_ms,
+            learning_state.reliability("plan_execution"),
+        );
         let id = plan.id.clone();
-        let rendered = format!("PLAN STATE (proposed; no steps are marked completed):\n{}",
-            plan.steps.iter().map(|step| format!("{}. [{:?}] {} | dependencies={:?} | preconditions={:?}",
-                step.id + 1, step.status, step.description, step.depends_on, step.preconditions))
-                .collect::<Vec<_>>().join("\n"));
-        state.plans.lock().map_err(|_| {
-            api_error(StatusCode::INTERNAL_SERVER_ERROR, "計画ストアのロックに失敗しました。")
-        })?.upsert(plan).map_err(|_| {
-            api_error(StatusCode::INTERNAL_SERVER_ERROR, "計画を永続化できませんでした。")
-        })?;
+        let rendered = format!(
+            "PLAN STATE (proposed; no steps are marked completed):\n{}",
+            plan.steps
+                .iter()
+                .map(|step| format!(
+                    "{}. [{:?}] {} | dependencies={:?} | preconditions={:?}",
+                    step.id + 1,
+                    step.status,
+                    step.description,
+                    step.depends_on,
+                    step.preconditions
+                ))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        state
+            .plans
+            .lock()
+            .map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "計画ストアのロックに失敗しました。",
+                )
+            })?
+            .upsert(plan)
+            .map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "計画を永続化できませんでした。",
+                )
+            })?;
         (rendered, Some(id))
-    } else { (String::new(), None) };
+    } else {
+        (String::new(), None)
+    };
 
     let memory_context = {
         let mut memory = state.learning_memory.lock().map_err(|_| {
@@ -399,7 +486,9 @@ pub(crate) async fn feedback(
             .filter(|message| message.role == "user")
             .map(|message| message.id.clone())
     });
-    let parse_confidence = conversation.messages[index].reasoning.as_ref()
+    let parse_confidence = conversation.messages[index]
+        .reasoning
+        .as_ref()
         .and_then(|value| value.get("parse_confidence"))
         .and_then(serde_json::Value::as_f64)
         .unwrap_or(0.5) as f32;
@@ -427,7 +516,10 @@ pub(crate) async fn feedback(
 
     {
         let mut learning = state.native_learning.lock().map_err(|_| {
-            api_error(StatusCode::INTERNAL_SERVER_ERROR, "推論学習状態のロックに失敗しました。")
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "推論学習状態のロックに失敗しました。",
+            )
         })?;
         learning.observe_strategy("response_composition", request.rating > 0);
         if request.rating < 0 {
@@ -440,7 +532,10 @@ pub(crate) async fn feedback(
             learning.observe_strategy("semantic_parse", true);
         }
         learning.persist().map_err(|_| {
-            api_error(StatusCode::INTERNAL_SERVER_ERROR, "推論学習状態を保存できませんでした。")
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "推論学習状態を保存できませんでした。",
+            )
         })?;
     }
 
@@ -485,7 +580,6 @@ pub(crate) async fn feedback(
     }))
 }
 
-
 pub(crate) async fn plan_outcome(
     State(state): State<Arc<AppState>>,
     Json(request): Json<PlanOutcomeRequest>,
@@ -494,22 +588,48 @@ pub(crate) async fn plan_outcome(
         return Err(api_error(StatusCode::BAD_REQUEST, "計画IDが不正です。"));
     }
     let mut plans = state.plans.lock().map_err(|_| {
-        api_error(StatusCode::INTERNAL_SERVER_ERROR, "計画ストアのロックに失敗しました。")
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "計画ストアのロックに失敗しました。",
+        )
     })?;
-    plans.record_outcome(&request.plan_id, request.step_id, request.succeeded, &request.result)
-        .map_err(|_| api_error(StatusCode::CONFLICT, "計画ステップの依存条件または結果が不正です。"))?;
+    plans
+        .record_outcome(
+            &request.plan_id,
+            request.step_id,
+            request.succeeded,
+            &request.result,
+        )
+        .map_err(|_| {
+            api_error(
+                StatusCode::CONFLICT,
+                "計画ステップの依存条件または結果が不正です。",
+            )
+        })?;
     drop(plans);
     let mut learning = state.native_learning.lock().map_err(|_| {
-        api_error(StatusCode::INTERNAL_SERVER_ERROR, "推論学習状態のロックに失敗しました。")
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "推論学習状態のロックに失敗しました。",
+        )
     })?;
     learning.observe_strategy("plan_execution", request.succeeded);
-    if !request.succeeded { learning.record_failure("plan_execution", "reported_failure"); }
+    if !request.succeeded {
+        learning.record_failure("plan_execution", "reported_failure");
+    }
     learning.persist().map_err(|_| {
-        api_error(StatusCode::INTERNAL_SERVER_ERROR, "計画学習状態を保存できませんでした。")
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "計画学習状態を保存できませんでした。",
+        )
     })?;
     Ok(Json(PlanOutcomeResponse {
         recorded: true,
-        status: if request.succeeded { "user_reported_success" } else { "user_reported_failure" },
+        status: if request.succeeded {
+            "user_reported_success"
+        } else {
+            "user_reported_failure"
+        },
     }))
 }
 

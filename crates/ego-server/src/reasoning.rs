@@ -5,7 +5,11 @@ use crate::native_cognition::{self, LearningState};
 use crate::sessions::StoredMessage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReasoningPolicy { Auto, Deep, Direct }
+pub enum ReasoningPolicy {
+    Auto,
+    Deep,
+    Direct,
+}
 
 impl ReasoningPolicy {
     pub fn from_env() -> Result<Self, String> {
@@ -18,7 +22,11 @@ impl ReasoningPolicy {
         }
     }
     pub fn name(self) -> &'static str {
-        match self { Self::Auto => "auto", Self::Deep => "deep", Self::Direct => "direct" }
+        match self {
+            Self::Auto => "auto",
+            Self::Deep => "deep",
+            Self::Direct => "direct",
+        }
     }
 }
 
@@ -65,19 +73,38 @@ pub fn generate(
     control: ReasoningControl,
     learning: &LearningState,
 ) -> (String, ReasoningTelemetry) {
-    let history_text: Vec<String> = history.iter().rev().take(8)
-        .map(|m| format!("{}: {}", m.role, truncate(&m.content, 400))).collect();
+    let history_text: Vec<String> = history
+        .iter()
+        .rev()
+        .take(8)
+        .map(|m| format!("{}: {}", m.role, truncate(&m.content, 400)))
+        .collect();
     let result = native_cognition::analyze(user_message, &history_text, learning);
-    let lexical_diversity = result.parsed.tokens.iter()
+    let lexical_diversity = result
+        .parsed
+        .tokens
+        .iter()
         .map(|token| token.normalized.as_str())
-        .collect::<std::collections::BTreeSet<_>>().len();
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
     let concept_count = result.concepts.concepts.len();
     let relation_count = result.concepts.relations.len();
-    let supported_concepts = result.concepts.concepts.values()
-        .filter(|concept| !concept.evidence.is_empty() && !concept.attributes.is_empty()).count();
-    let numeric_tokens = result.parsed.tokens.iter()
-        .filter(|token| token.kind == native_cognition::TokenKind::Number).count();
-    let ordered_tokens = result.parsed.tokens.windows(2)
+    let supported_concepts = result
+        .concepts
+        .concepts
+        .values()
+        .filter(|concept| !concept.evidence.is_empty() && !concept.attributes.is_empty())
+        .count();
+    let numeric_tokens = result
+        .parsed
+        .tokens
+        .iter()
+        .filter(|token| token.kind == native_cognition::TokenKind::Number)
+        .count();
+    let ordered_tokens = result
+        .parsed
+        .tokens
+        .windows(2)
         .all(|pair| pair[0].index < pair[1].index);
     let fact_count = result.knowledge.facts.len();
     let inferred_count = result.inferred_facts.len();
@@ -85,12 +112,20 @@ pub fn generate(
     let reference_count = result.parsed.references.len();
     let candidate_strategy_count = learning.candidate_rules.len();
     let parse_strategy_reliability = learning.reliability("semantic_parse");
-    let score = result.parsed.tokens.len().saturating_add(result.parsed.clauses.len() * 2)
+    let score = result
+        .parsed
+        .tokens
+        .len()
+        .saturating_add(result.parsed.clauses.len() * 2)
         .saturating_add(result.parsed.constraints.len() * 2)
-        .saturating_add(concept_count.min(2)).min(10) as u8;
-    let drive_triggered = control.verification >= 0.55 || control.protection >= 0.62
-        || control.replanning >= 0.58 || control.epistemic_pressure >= 0.48
-        || control.self_monitoring_need >= 0.62 || control.prediction_error >= 0.48
+        .saturating_add(concept_count.min(2))
+        .min(10) as u8;
+    let drive_triggered = control.verification >= 0.55
+        || control.protection >= 0.62
+        || control.replanning >= 0.58
+        || control.epistemic_pressure >= 0.48
+        || control.self_monitoring_need >= 0.62
+        || control.prediction_error >= 0.48
         || control.self_model_error >= 0.48;
     let deliberate = match policy {
         ReasoningPolicy::Direct => false,
@@ -99,14 +134,27 @@ pub fn generate(
     };
     let has_context = !system_context.trim().is_empty() || !history.is_empty();
     let mut reply = result.response;
-    if deliberate && result.plan.is_none() && result.parsed.intent != native_cognition::Intent::Greeting {
+    if deliberate
+        && result.plan.is_none()
+        && result.parsed.intent != native_cognition::Intent::Greeting
+    {
         reply.push_str(" 追加の検討では、前提・反例・実行可能性を分けて確認する必要があります。");
     }
     if deliberate && result.parsed.intent != native_cognition::Intent::Greeting {
-        reply.push_str(&format!(" 内部解析: 語彙多様度{}、概念{}件（根拠付き{}件）、関係{}件、命題{}件、導出{}件。",
-            lexical_diversity, concept_count, supported_concepts, relation_count, fact_count, inferred_count));
+        reply.push_str(&format!(
+            " 内部解析: 語彙多様度{}、概念{}件（根拠付き{}件）、関係{}件、命題{}件、導出{}件。",
+            lexical_diversity,
+            concept_count,
+            supported_concepts,
+            relation_count,
+            fact_count,
+            inferred_count
+        ));
         if contradiction_count > 0 {
-            reply.push_str(&format!(" 矛盾検出: {}組。確定せず保留します。", contradiction_count));
+            reply.push_str(&format!(
+                " 矛盾検出: {}組。確定せず保留します。",
+                contradiction_count
+            ));
         }
         if reference_count > 0 {
             reply.push_str(&format!(" 照応候補: {}件。", reference_count));
@@ -115,17 +163,33 @@ pub fn generate(
             reply.push_str(&format!(" 代表概念: {}（{}）。", concept.label, concept.id));
         }
         if let Some(relation) = result.concepts.relations.iter().next() {
-            reply.push_str(&format!(" 抽出関係: {:?} {} → {}。", relation.kind, relation.from, relation.to));
+            reply.push_str(&format!(
+                " 抽出関係: {:?} {} → {}。",
+                relation.kind, relation.from, relation.to
+            ));
         }
         if let Some(fact) = result.knowledge.facts.first() {
-            reply.push_str(&format!(" 根拠文: 「{}」{}。", truncate(&fact.evidence, 60),
-                if fact.negated { "（否定命題）" } else { "" }));
+            reply.push_str(&format!(
+                " 根拠文: 「{}」{}。",
+                truncate(&fact.evidence, 60),
+                if fact.negated {
+                    "（否定命題）"
+                } else {
+                    ""
+                }
+            ));
         }
-        reply.push_str(&format!(" 数値トークン{}件、トークン順序{}。", numeric_tokens,
-            if ordered_tokens { "正常" } else { "異常" }));
+        reply.push_str(&format!(
+            " 数値トークン{}件、トークン順序{}。",
+            numeric_tokens,
+            if ordered_tokens { "正常" } else { "異常" }
+        ));
         if let Some(plan) = &result.plan {
             if !plan.unresolved_constraints.is_empty() {
-                reply.push_str(&format!(" 未解決制約{}件を保持しています。", plan.unresolved_constraints.len()));
+                reply.push_str(&format!(
+                    " 未解決制約{}件を保持しています。",
+                    plan.unresolved_constraints.len()
+                ));
             }
             if !plan.assumptions.is_empty() {
                 reply.push_str(&format!(" 仮定{}件。", plan.assumptions.len()));
@@ -136,7 +200,11 @@ pub fn generate(
         reply.push_str(" 入力文だけでは文脈が不足しているため、確定的な解釈は避けています。");
     }
     let telemetry = ReasoningTelemetry {
-        mode: if deliberate { "native_symbolic_deliberation" } else { "native_symbolic_direct" },
+        mode: if deliberate {
+            "native_symbolic_deliberation"
+        } else {
+            "native_symbolic_direct"
+        },
         complexity_score: score,
         provider_calls: 0,
         learning_extraction_calls: 0,
@@ -172,12 +240,18 @@ pub fn generate(
 }
 
 fn bounded(value: f32) -> f32 {
-    if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 }
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 fn truncate(value: &str, max_chars: usize) -> String {
     let mut out: String = value.chars().take(max_chars).collect();
-    if value.chars().count() > max_chars { out.push('…'); }
+    if value.chars().count() > max_chars {
+        out.push('…');
+    }
     out
 }
 
@@ -185,19 +259,38 @@ fn truncate(value: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
 
-    fn control() -> ReasoningControl { ReasoningControl::default() }
+    fn control() -> ReasoningControl {
+        ReasoningControl::default()
+    }
 
     #[test]
     fn native_path_never_calls_a_provider() {
-        let (_, telemetry) = generate(ReasoningPolicy::Auto, "", &[], "こんにちは", control(), &LearningState::default());
+        let (_, telemetry) = generate(
+            ReasoningPolicy::Auto,
+            "",
+            &[],
+            "こんにちは",
+            control(),
+            &LearningState::default(),
+        );
         assert_eq!(telemetry.provider_calls, 0);
         assert!(telemetry.mode.starts_with("native_"));
     }
 
     #[test]
     fn policy_and_pathos_can_select_deeper_analysis() {
-        let c = ReasoningControl { verification: 0.9, ..ReasoningControl::default() };
-        let (_, telemetry) = generate(ReasoningPolicy::Auto, "", &[], "計画を検証してください", c, &LearningState::default());
+        let c = ReasoningControl {
+            verification: 0.9,
+            ..ReasoningControl::default()
+        };
+        let (_, telemetry) = generate(
+            ReasoningPolicy::Auto,
+            "",
+            &[],
+            "計画を検証してください",
+            c,
+            &LearningState::default(),
+        );
         assert!(telemetry.drive_triggered_deliberation);
         assert_eq!(telemetry.review_budget, 0);
         assert!(!telemetry.review_performed);

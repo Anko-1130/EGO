@@ -2,9 +2,9 @@
 //! This module intentionally uses no hosted inference, external model, or AI API.
 //! It provides inspectable symbolic structures that later learning can refine.
 
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use serde::{Deserialize, Serialize};
 
 const MAX_INPUT_CHARS: usize = 12_000;
 const MAX_TOKENS: usize = 2_048;
@@ -48,7 +48,12 @@ pub struct Clause {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Language { Japanese, English, Mixed, Unknown }
+pub enum Language {
+    Japanese,
+    English,
+    Mixed,
+    Unknown,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReferenceResolution {
@@ -58,7 +63,14 @@ pub struct ReferenceResolution {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DependencyRole { Subject, Predicate, Object, Negation, Condition, Coreference }
+pub enum DependencyRole {
+    Subject,
+    Predicate,
+    Object,
+    Negation,
+    Condition,
+    Coreference,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DependencyArc {
@@ -159,7 +171,11 @@ pub struct Plan {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum CandidateStatus { Proposed, Validated, Rejected }
+pub enum CandidateStatus {
+    Proposed,
+    Validated,
+    Rejected,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RuleHypothesis {
@@ -195,9 +211,14 @@ struct LearningFile {
 
 impl Default for LearningState {
     fn default() -> Self {
-        Self { rule_success: BTreeMap::new(), strategy_success: BTreeMap::new(),
-            failure_patterns: BTreeMap::new(), candidate_rules: BTreeMap::new(),
-            revision_count: 0, path: PathBuf::new() }
+        Self {
+            rule_success: BTreeMap::new(),
+            strategy_success: BTreeMap::new(),
+            failure_patterns: BTreeMap::new(),
+            candidate_rules: BTreeMap::new(),
+            revision_count: 0,
+            path: PathBuf::new(),
+        }
     }
 }
 
@@ -206,50 +227,85 @@ impl LearningState {
         let path = path.as_ref().to_path_buf();
         let stored = match std::fs::metadata(&path) {
             Ok(meta) => {
-                if meta.len() > 128 * 1024 { return Err("native learning state exceeds size limit".into()); }
-                let bytes = std::fs::read(&path).map_err(|_| "cannot read native learning state")?;
-                let file: LearningFile = serde_json::from_slice(&bytes).map_err(|_| "native learning state is invalid")?;
-                if !(1..=2).contains(&file.schema_version) || file.rule_success.len() > 256
-                    || file.strategy_success.len() > 128 || file.failure_patterns.len() > 128
+                if meta.len() > 128 * 1024 {
+                    return Err("native learning state exceeds size limit".into());
+                }
+                let bytes =
+                    std::fs::read(&path).map_err(|_| "cannot read native learning state")?;
+                let file: LearningFile = serde_json::from_slice(&bytes)
+                    .map_err(|_| "native learning state is invalid")?;
+                if !(1..=2).contains(&file.schema_version)
+                    || file.rule_success.len() > 256
+                    || file.strategy_success.len() > 128
+                    || file.failure_patterns.len() > 128
                     || file.candidate_rules.len() > 128
-                    || file.rule_success.iter().chain(file.strategy_success.iter()).any(|(key, _)|
-                        !valid_learning_key(key))
+                    || file
+                        .rule_success
+                        .iter()
+                        .chain(file.strategy_success.iter())
+                        .any(|(key, _)| !valid_learning_key(key))
                     || file.failure_patterns.keys().any(|key| {
                         let mut parts = key.split(':');
                         match (parts.next(), parts.next(), parts.next()) {
-                            (Some(strategy), Some(kind), None) => !valid_learning_key(strategy) || !valid_learning_key(kind),
+                            (Some(strategy), Some(kind), None) => {
+                                !valid_learning_key(strategy) || !valid_learning_key(kind)
+                            }
                             _ => true,
                         }
                     })
-                    || file.candidate_rules.iter().any(|(id, candidate)|
-                        id != &candidate.id || id.len() > 64 || candidate.rationale.len() > 256
-                        || candidate.id.is_empty()) {
+                    || file.candidate_rules.iter().any(|(id, candidate)| {
+                        id != &candidate.id
+                            || id.len() > 64
+                            || candidate.rationale.len() > 256
+                            || candidate.id.is_empty()
+                    })
+                {
                     return Err("native learning state schema or values are invalid".into());
                 }
                 file
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => LearningFile {
-                schema_version: 2, rule_success: BTreeMap::new(), strategy_success: BTreeMap::new(),
-                failure_patterns: BTreeMap::new(), candidate_rules: BTreeMap::new(), revision_count: 0,
+                schema_version: 2,
+                rule_success: BTreeMap::new(),
+                strategy_success: BTreeMap::new(),
+                failure_patterns: BTreeMap::new(),
+                candidate_rules: BTreeMap::new(),
+                revision_count: 0,
             },
             Err(_) => return Err("cannot inspect native learning state".into()),
         };
-        Ok(Self { rule_success: stored.rule_success, strategy_success: stored.strategy_success,
-            failure_patterns: stored.failure_patterns, candidate_rules: stored.candidate_rules,
-            revision_count: stored.revision_count, path })
+        Ok(Self {
+            rule_success: stored.rule_success,
+            strategy_success: stored.strategy_success,
+            failure_patterns: stored.failure_patterns,
+            candidate_rules: stored.candidate_rules,
+            revision_count: stored.revision_count,
+            path,
+        })
     }
 
     pub fn persist(&self) -> Result<(), String> {
-        if self.path.as_os_str().is_empty() || self.rule_success.len() > 256
-            || self.strategy_success.len() > 128 || self.failure_patterns.len() > 128
-            || self.candidate_rules.len() > 128 {
+        if self.path.as_os_str().is_empty()
+            || self.rule_success.len() > 256
+            || self.strategy_success.len() > 128
+            || self.failure_patterns.len() > 128
+            || self.candidate_rules.len() > 128
+        {
             return Err("native learning state path or capacity is invalid".into());
         }
-        let file = LearningFile { schema_version: 2, rule_success: self.rule_success.clone(),
-            strategy_success: self.strategy_success.clone(), failure_patterns: self.failure_patterns.clone(),
-            candidate_rules: self.candidate_rules.clone(), revision_count: self.revision_count };
-        let bytes = serde_json::to_vec(&file).map_err(|_| "cannot serialize native learning state")?;
-        if bytes.len() > 128 * 1024 { return Err("native learning state exceeds size limit".into()); }
+        let file = LearningFile {
+            schema_version: 2,
+            rule_success: self.rule_success.clone(),
+            strategy_success: self.strategy_success.clone(),
+            failure_patterns: self.failure_patterns.clone(),
+            candidate_rules: self.candidate_rules.clone(),
+            revision_count: self.revision_count,
+        };
+        let bytes =
+            serde_json::to_vec(&file).map_err(|_| "cannot serialize native learning state")?;
+        if bytes.len() > 128 * 1024 {
+            return Err("native learning state exceeds size limit".into());
+        }
         let temp = self.path.with_extension("tmp");
         std::fs::write(&temp, bytes).map_err(|_| "cannot write native learning state")?;
         std::fs::rename(&temp, &self.path).map_err(|_| "cannot commit native learning state")
@@ -266,20 +322,32 @@ impl LearningState {
     }
 
     pub fn record_failure(&mut self, strategy: &str, failure_kind: &str) {
-        if !valid_learning_key(strategy) || !valid_learning_key(failure_kind) { return; }
+        if !valid_learning_key(strategy) || !valid_learning_key(failure_kind) {
+            return;
+        }
         let key = format!("{strategy}:{failure_kind}");
-        if !self.failure_patterns.contains_key(&key) && self.failure_patterns.len() >= 128 { return; }
+        if !self.failure_patterns.contains_key(&key) && self.failure_patterns.len() >= 128 {
+            return;
+        }
         let count = self.failure_patterns.entry(key.clone()).or_insert(0);
         *count = count.saturating_add(1);
         let id = format!("revise_{:016x}", stable_learning_hash(&key));
         if !self.candidate_rules.contains_key(&id) && self.candidate_rules.len() < 128 {
-            self.candidate_rules.insert(id.clone(), RuleHypothesis {
-                id, rationale: format!("Repeated failure pattern: {key}"),
-                supporting_observations: 0, failed_observations: 1, status: CandidateStatus::Proposed,
-            });
+            self.candidate_rules.insert(
+                id.clone(),
+                RuleHypothesis {
+                    id,
+                    rationale: format!("Repeated failure pattern: {key}"),
+                    supporting_observations: 0,
+                    failed_observations: 1,
+                    status: CandidateStatus::Proposed,
+                },
+            );
         } else if let Some(candidate) = self.candidate_rules.get_mut(&id) {
             candidate.failed_observations = candidate.failed_observations.saturating_add(1);
-            if candidate.failed_observations >= 3 { candidate.status = CandidateStatus::Rejected; }
+            if candidate.failed_observations >= 3 {
+                candidate.status = CandidateStatus::Rejected;
+            }
         }
         self.revision_count = self.revision_count.saturating_add(1);
     }
@@ -287,8 +355,12 @@ impl LearningState {
     pub fn validate_candidate(&mut self, id: &str, test_passed: bool) {
         if let Some(candidate) = self.candidate_rules.get_mut(id) {
             if test_passed {
-                candidate.supporting_observations = candidate.supporting_observations.saturating_add(1);
-                if candidate.supporting_observations >= 3 && candidate.supporting_observations > candidate.failed_observations.saturating_mul(2) {
+                candidate.supporting_observations =
+                    candidate.supporting_observations.saturating_add(1);
+                if candidate.supporting_observations >= 3
+                    && candidate.supporting_observations
+                        > candidate.failed_observations.saturating_mul(2)
+                {
                     candidate.status = CandidateStatus::Validated;
                 }
             } else {
@@ -300,27 +372,40 @@ impl LearningState {
     }
 
     pub fn reliability(&self, rule: &str) -> f32 {
-        self.strategy_success.get(rule).or_else(|| self.rule_success.get(rule)).map(|(good, bad)| {
-            (*good as f32 + 1.0) / (*good as f32 + *bad as f32 + 2.0)
-        }).unwrap_or(0.5)
+        self.strategy_success
+            .get(rule)
+            .or_else(|| self.rule_success.get(rule))
+            .map(|(good, bad)| (*good as f32 + 1.0) / (*good as f32 + *bad as f32 + 2.0))
+            .unwrap_or(0.5)
     }
 }
 
 fn valid_learning_key(key: &str) -> bool {
-    !key.is_empty() && key.len() <= 64
-        && key.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+    !key.is_empty()
+        && key.len() <= 64
+        && key
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
 }
 
 fn update_counter(map: &mut BTreeMap<String, (u32, u32)>, key: &str, accepted: bool, max: usize) {
-    if !valid_learning_key(key) || (!map.contains_key(key) && map.len() >= max) { return; }
+    if !valid_learning_key(key) || (!map.contains_key(key) && map.len() >= max) {
+        return;
+    }
     let entry = map.entry(key.to_owned()).or_insert((0, 0));
-    if accepted { entry.0 = entry.0.saturating_add(1); }
-    else { entry.1 = entry.1.saturating_add(1); }
+    if accepted {
+        entry.0 = entry.0.saturating_add(1);
+    } else {
+        entry.1 = entry.1.saturating_add(1);
+    }
 }
 
 fn stable_learning_hash(value: &str) -> u64 {
     let mut hash = 0xcbf29ce484222325u64;
-    for byte in value.as_bytes() { hash ^= *byte as u64; hash = hash.wrapping_mul(0x100000001b3); }
+    for byte in value.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
     hash
 }
 
@@ -338,37 +423,166 @@ pub struct CognitiveResult {
 
 pub fn tokenize(input: &str) -> Vec<Token> {
     const LEXICON: &[&str] = &[
-        "自然言語", "意味関係", "概念形成", "論理推論", "問題解決", "自律的", "知識形成",
-        "自己学習", "推論能力", "文章生成", "文脈理解", "構文解析", "依存関係", "実行結果",
-        "照応解析", "否定表現", "条件表現", "矛盾検出", "階層関係", "因果関係",
-        "プログラミング", "アーキテクチャ", "アルゴリズム", "コンピューター",
-        "してください", "しなければ", "ではなく", "できない", "している", "しました",
-        "実装する", "検証する", "設計する", "改善する", "学習する", "生成する",
-        "認知機構", "知識グラフ", "計画エンジン", "長期記憶", "外部依存",
-        "こんにちは", "こんばんは", "おはよう", "ありがとうございます",
-        "独自", "推論", "理解", "意味", "概念", "形成", "計画", "問題", "解決",
-        "知識", "学習", "能力", "改善", "文章", "生成", "実装", "検証", "設計",
-        "原因", "結果", "条件", "場合", "前提", "制約", "根拠", "信頼性", "記憶",
-        "言語", "解析", "関係", "階層", "属性", "依存", "統合", "否定", "照応",
-        "自律", "複雑", "高度", "処理", "構造", "情報", "意味的", "自然", "英語",
-        "日本語", "私", "あなた", "彼女", "彼", "これ", "それ", "あれ", "この", "その",
-        "は", "が", "を", "に", "へ", "で", "と", "の", "も", "から", "まで", "より",
-        "なら", "れば", "たら", "ても", "ない", "ません", "です", "ます", "だ", "する",
-        "した", "して", "ある", "いる", "なる", "できる", "でき", "ない",
+        "自然言語",
+        "意味関係",
+        "概念形成",
+        "論理推論",
+        "問題解決",
+        "自律的",
+        "知識形成",
+        "自己学習",
+        "推論能力",
+        "文章生成",
+        "文脈理解",
+        "構文解析",
+        "依存関係",
+        "実行結果",
+        "照応解析",
+        "否定表現",
+        "条件表現",
+        "矛盾検出",
+        "階層関係",
+        "因果関係",
+        "プログラミング",
+        "アーキテクチャ",
+        "アルゴリズム",
+        "コンピューター",
+        "してください",
+        "しなければ",
+        "ではなく",
+        "できない",
+        "している",
+        "しました",
+        "実装する",
+        "検証する",
+        "設計する",
+        "改善する",
+        "学習する",
+        "生成する",
+        "認知機構",
+        "知識グラフ",
+        "計画エンジン",
+        "長期記憶",
+        "外部依存",
+        "こんにちは",
+        "こんばんは",
+        "おはよう",
+        "ありがとうございます",
+        "独自",
+        "推論",
+        "理解",
+        "意味",
+        "概念",
+        "形成",
+        "計画",
+        "問題",
+        "解決",
+        "知識",
+        "学習",
+        "能力",
+        "改善",
+        "文章",
+        "生成",
+        "実装",
+        "検証",
+        "設計",
+        "原因",
+        "結果",
+        "条件",
+        "場合",
+        "前提",
+        "制約",
+        "根拠",
+        "信頼性",
+        "記憶",
+        "言語",
+        "解析",
+        "関係",
+        "階層",
+        "属性",
+        "依存",
+        "統合",
+        "否定",
+        "照応",
+        "自律",
+        "複雑",
+        "高度",
+        "処理",
+        "構造",
+        "情報",
+        "意味的",
+        "自然",
+        "英語",
+        "日本語",
+        "私",
+        "あなた",
+        "彼女",
+        "彼",
+        "これ",
+        "それ",
+        "あれ",
+        "この",
+        "その",
+        "は",
+        "が",
+        "を",
+        "に",
+        "へ",
+        "で",
+        "と",
+        "の",
+        "も",
+        "から",
+        "まで",
+        "より",
+        "なら",
+        "れば",
+        "たら",
+        "ても",
+        "ない",
+        "ません",
+        "です",
+        "ます",
+        "だ",
+        "する",
+        "した",
+        "して",
+        "ある",
+        "いる",
+        "なる",
+        "できる",
+        "でき",
+        "ない",
     ];
     let chars: Vec<char> = input.chars().take(MAX_INPUT_CHARS).collect();
     let mut out = Vec::new();
     let mut i = 0usize;
     while i < chars.len() && out.len() < MAX_TOKENS {
         let ch = chars[i];
-        if ch.is_whitespace() { i += 1; continue; }
+        if ch.is_whitespace() {
+            i += 1;
+            continue;
+        }
         if ch.is_ascii_alphanumeric() || ch == '_' {
             let start = i;
-            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_' || chars[i] == '-') { i += 1; }
+            while i < chars.len()
+                && (chars[i].is_ascii_alphanumeric() || chars[i] == '_' || chars[i] == '-')
+            {
+                i += 1;
+            }
             let surface: String = chars[start..i].iter().collect();
             let normalized = surface.to_ascii_lowercase();
-            let kind = if surface.chars().all(|c| c.is_ascii_digit()) { TokenKind::Number } else { TokenKind::Word };
-            out.push(Token { surface, normalized, index: out.len(), kind });
+            let kind = if surface.chars().all(|c| c.is_ascii_digit()) {
+                TokenKind::Number
+            } else {
+                TokenKind::Word
+            };
+            out.push(Token {
+                surface,
+                normalized,
+                index: out.len(),
+                kind,
+            });
             continue;
         }
         if ('\u{3040}'..='\u{30ff}').contains(&ch) || ('\u{3400}'..='\u{9fff}').contains(&ch) {
@@ -376,8 +590,12 @@ pub fn tokenize(input: &str) -> Vec<Token> {
             for word in LEXICON {
                 let word_chars: Vec<char> = word.chars().collect();
                 if i + word_chars.len() <= chars.len()
-                    && chars[i..i + word_chars.len()] == word_chars[..] {
-                    if matched.map(|m| word.chars().count() > m.chars().count()).unwrap_or(true) {
+                    && chars[i..i + word_chars.len()] == word_chars[..]
+                {
+                    if matched
+                        .map(|m| word.chars().count() > m.chars().count())
+                        .unwrap_or(true)
+                    {
                         matched = Some(word);
                     }
                 }
@@ -389,11 +607,21 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                 i += 1;
                 ch.to_string()
             };
-            out.push(Token { normalized: surface.to_lowercase(), surface, index: out.len(), kind: TokenKind::Word });
+            out.push(Token {
+                normalized: surface.to_lowercase(),
+                surface,
+                index: out.len(),
+                kind: TokenKind::Word,
+            });
             continue;
         }
         i += 1;
-        out.push(Token { surface: ch.to_string(), normalized: ch.to_string(), index: out.len(), kind: TokenKind::Punctuation });
+        out.push(Token {
+            surface: ch.to_string(),
+            normalized: ch.to_string(),
+            index: out.len(),
+            kind: TokenKind::Punctuation,
+        });
     }
     out
 }
@@ -405,9 +633,18 @@ pub fn parse(input: &str) -> ParsedUtterance {
 pub fn parse_with_context(input: &str, history: &[String]) -> ParsedUtterance {
     let trimmed = input.trim();
     let tokens = tokenize(trimmed);
-    let ascii_words = tokens.iter().filter(|t| t.surface.chars().any(|c| c.is_ascii_alphabetic())).count();
-    let japanese_tokens = tokens.iter().filter(|t| t.surface.chars().any(|c|
-        ('\u{3040}'..='\u{30ff}').contains(&c) || ('\u{3400}'..='\u{9fff}').contains(&c))).count();
+    let ascii_words = tokens
+        .iter()
+        .filter(|t| t.surface.chars().any(|c| c.is_ascii_alphabetic()))
+        .count();
+    let japanese_tokens = tokens
+        .iter()
+        .filter(|t| {
+            t.surface.chars().any(|c| {
+                ('\u{3040}'..='\u{30ff}').contains(&c) || ('\u{3400}'..='\u{9fff}').contains(&c)
+            })
+        })
+        .count();
     let language = match (ascii_words > 0, japanese_tokens > 0) {
         (true, true) => Language::Mixed,
         (true, false) => Language::English,
@@ -415,38 +652,102 @@ pub fn parse_with_context(input: &str, history: &[String]) -> ParsedUtterance {
         _ => Language::Unknown,
     };
     let lower = trimmed.to_lowercase();
-    let english_words: Vec<&str> = lower.split_whitespace()
-        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric())).collect();
-    let intent = if ["こんにちは", "こんばんは", "おはよう", "やあ"].iter().any(|s| lower.contains(s))
-        || ["hello", "hi", "hey"].iter().any(|s| english_words.contains(s))
-        || lower.trim() == "good morning" {
+    let english_words: Vec<&str> = lower
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+        .collect();
+    let intent = if ["こんにちは", "こんばんは", "おはよう", "やあ"]
+        .iter()
+        .any(|s| lower.contains(s))
+        || ["hello", "hi", "hey"]
+            .iter()
+            .any(|s| english_words.contains(s))
+        || lower.trim() == "good morning"
+    {
         Intent::Greeting
-    } else if ["訂正", "違います", "ではなく", "誤り", "correction:", "that is wrong", "not true"]
-        .iter().any(|s| lower.contains(s)) {
+    } else if [
+        "訂正",
+        "違います",
+        "ではなく",
+        "誤り",
+        "correction:",
+        "that is wrong",
+        "not true",
+    ]
+    .iter()
+    .any(|s| lower.contains(s))
+    {
         Intent::Correction
-    } else if trimmed.contains('?') || trimmed.contains('？')
-        || ["なぜ", "どうして", "何ですか", "とは", "教えて", "説明して",
-            "why", "what", "how", "when", "where", "who", "explain", "describe"]
-            .iter().any(|s| lower.split_whitespace().any(|word| word.trim_matches(|c: char| !c.is_alphanumeric()).eq(*s))
-                || trimmed.contains(s)) {
+    } else if trimmed.contains('?')
+        || trimmed.contains('？')
+        || [
+            "なぜ",
+            "どうして",
+            "何ですか",
+            "とは",
+            "教えて",
+            "説明して",
+            "why",
+            "what",
+            "how",
+            "when",
+            "where",
+            "who",
+            "explain",
+            "describe",
+        ]
+        .iter()
+        .any(|s| {
+            lower
+                .split_whitespace()
+                .any(|word| word.trim_matches(|c: char| !c.is_alphanumeric()).eq(*s))
+                || trimmed.contains(s)
+        })
+    {
         Intent::Question
-    } else if ["してください", "して", "作って", "実装", "進めて", "計画",
-        "please", "implement", "build", "create", "plan", "analyze", "solve"]
-        .iter().any(|s| lower.contains(s)) {
+    } else if [
+        "してください",
+        "して",
+        "作って",
+        "実装",
+        "進めて",
+        "計画",
+        "please",
+        "implement",
+        "build",
+        "create",
+        "plan",
+        "analyze",
+        "solve",
+    ]
+    .iter()
+    .any(|s| lower.contains(s))
+    {
         Intent::Request
-    } else if trimmed.is_empty() { Intent::Unknown }
-    else { Intent::Assertion };
+    } else if trimmed.is_empty() {
+        Intent::Unknown
+    } else {
+        Intent::Assertion
+    };
 
     let mut antecedent: Option<(String, String)> = None;
     // Prefer user-authored entities; assistant wording is a fallback.
     for preferred_role in ["user", "assistant", ""] {
         for prior in history.iter().take(8) {
             let (role, body) = prior.split_once(": ").unwrap_or(("", prior));
-            if !preferred_role.is_empty() && role != preferred_role { continue; }
-            if !preferred_role.is_empty() && role.is_empty() { continue; }
-            let prior_language = if contains_japanese(body) { Language::Japanese }
-                else if body.chars().any(|c| c.is_ascii_alphabetic()) { Language::English }
-                else { Language::Unknown };
+            if !preferred_role.is_empty() && role != preferred_role {
+                continue;
+            }
+            if !preferred_role.is_empty() && role.is_empty() {
+                continue;
+            }
+            let prior_language = if contains_japanese(body) {
+                Language::Japanese
+            } else if body.chars().any(|c| c.is_ascii_alphabetic()) {
+                Language::English
+            } else {
+                Language::Unknown
+            };
             let (subject, _, object) = extract_triplet(body, prior_language);
             if let Some(value) = subject.filter(|s| !s.is_empty()) {
                 antecedent = Some((value, "conversation_context".into()));
@@ -457,20 +758,26 @@ pub fn parse_with_context(input: &str, history: &[String]) -> ParsedUtterance {
                 break;
             }
         }
-        if antecedent.is_some() { break; }
+        if antecedent.is_some() {
+            break;
+        }
     }
 
     let mut clauses = Vec::new();
     let mut references = Vec::new();
     for raw in split_clauses(trimmed) {
         let text = raw.trim();
-        if text.is_empty() { continue; }
+        if text.is_empty() {
+            continue;
+        }
         let mut roles = extract_triplet(text, language);
         if let Some(subject) = roles.0.as_mut() {
             if is_reference(subject) {
                 if let Some((target, source)) = &antecedent {
                     references.push(ReferenceResolution {
-                        expression: subject.clone(), antecedent: target.clone(), source: source.clone(),
+                        expression: subject.clone(),
+                        antecedent: target.clone(),
+                        source: source.clone(),
                     });
                     *subject = target.clone();
                 }
@@ -482,7 +789,9 @@ pub fn parse_with_context(input: &str, history: &[String]) -> ParsedUtterance {
             if is_reference(object) {
                 if let Some((target, source)) = &antecedent {
                     references.push(ReferenceResolution {
-                        expression: object.clone(), antecedent: target.clone(), source: source.clone(),
+                        expression: object.clone(),
+                        antecedent: target.clone(),
+                        source: source.clone(),
                     });
                     *object = target.clone();
                 }
@@ -490,53 +799,143 @@ pub fn parse_with_context(input: &str, history: &[String]) -> ParsedUtterance {
         }
         let clause_lower = text.to_lowercase();
         clauses.push(Clause {
-            text: text.to_owned(), subject: roles.0, predicate: roles.1, object: roles.2,
-            negated: ["ない", "ません", "禁止", "ではなく", "以外", " not ", "never", "no ", "cannot", "can't", "isn't", "aren't", "doesn't", "don't"]
-                .iter().any(|s| clause_lower.contains(s)) || clause_lower.starts_with("not "),
-            conditional: ["なら", "場合", "とき", "もし", "if ", "unless ", "provided that"]
-                .iter().any(|s| clause_lower.contains(s)),
+            text: text.to_owned(),
+            subject: roles.0,
+            predicate: roles.1,
+            object: roles.2,
+            negated: [
+                "ない",
+                "ません",
+                "禁止",
+                "ではなく",
+                "以外",
+                " not ",
+                "never",
+                "no ",
+                "cannot",
+                "can't",
+                "isn't",
+                "aren't",
+                "doesn't",
+                "don't",
+            ]
+            .iter()
+            .any(|s| clause_lower.contains(s))
+                || clause_lower.starts_with("not "),
+            conditional: [
+                "なら",
+                "場合",
+                "とき",
+                "もし",
+                "if ",
+                "unless ",
+                "provided that",
+            ]
+            .iter()
+            .any(|s| clause_lower.contains(s)),
         });
     }
 
-    let constraint_terms = ["必ず", "絶対に", "禁止", "しない", "のみ", "だけ", "外部api0", "ローカル",
-        "must", "never", "only", "do not", "don't", "without", "no external api"];
+    let constraint_terms = [
+        "必ず",
+        "絶対に",
+        "禁止",
+        "しない",
+        "のみ",
+        "だけ",
+        "外部api0",
+        "ローカル",
+        "must",
+        "never",
+        "only",
+        "do not",
+        "don't",
+        "without",
+        "no external api",
+    ];
     let mut dependencies = Vec::new();
     for clause in &clauses {
-        let head = clause.predicate.clone().or_else(|| clause.subject.clone()).unwrap_or_else(|| "clause".into());
+        let head = clause
+            .predicate
+            .clone()
+            .or_else(|| clause.subject.clone())
+            .unwrap_or_else(|| "clause".into());
         if let Some(subject) = &clause.subject {
-            dependencies.push(DependencyArc { head: head.clone(), dependent: subject.clone(), role: DependencyRole::Subject });
+            dependencies.push(DependencyArc {
+                head: head.clone(),
+                dependent: subject.clone(),
+                role: DependencyRole::Subject,
+            });
         }
         if let Some(object) = &clause.object {
-            dependencies.push(DependencyArc { head: head.clone(), dependent: object.clone(), role: DependencyRole::Object });
+            dependencies.push(DependencyArc {
+                head: head.clone(),
+                dependent: object.clone(),
+                role: DependencyRole::Object,
+            });
         }
         if clause.negated {
-            dependencies.push(DependencyArc { head: head.clone(), dependent: "NEG".into(), role: DependencyRole::Negation });
+            dependencies.push(DependencyArc {
+                head: head.clone(),
+                dependent: "NEG".into(),
+                role: DependencyRole::Negation,
+            });
         }
         if clause.conditional {
-            dependencies.push(DependencyArc { head: head.clone(), dependent: "CONDITION".into(), role: DependencyRole::Condition });
+            dependencies.push(DependencyArc {
+                head: head.clone(),
+                dependent: "CONDITION".into(),
+                role: DependencyRole::Condition,
+            });
         }
     }
     for reference in &references {
-        dependencies.push(DependencyArc { head: reference.antecedent.clone(),
-            dependent: reference.expression.clone(), role: DependencyRole::Coreference });
+        dependencies.push(DependencyArc {
+            head: reference.antecedent.clone(),
+            dependent: reference.expression.clone(),
+            role: DependencyRole::Coreference,
+        });
     }
-    let constraints = constraint_terms.iter().filter(|s| lower.contains(**s))
-        .map(|s| (*s).to_owned()).collect();
-    let goals = if intent == Intent::Request { vec![trimmed.to_owned()] } else { Vec::new() };
-    ParsedUtterance { intent, language, tokens, clauses, references, dependencies, constraints, goals }
+    let constraints = constraint_terms
+        .iter()
+        .filter(|s| lower.contains(**s))
+        .map(|s| (*s).to_owned())
+        .collect();
+    let goals = if intent == Intent::Request {
+        vec![trimmed.to_owned()]
+    } else {
+        Vec::new()
+    };
+    ParsedUtterance {
+        intent,
+        language,
+        tokens,
+        clauses,
+        references,
+        dependencies,
+        constraints,
+        goals,
+    }
 }
 
 fn is_reference(value: &str) -> bool {
-    ["それ", "これ", "あれ", "その", "この", "彼", "彼女", "they", "them", "it", "this", "that", "he", "she"]
-        .iter().any(|pronoun| value.trim().eq_ignore_ascii_case(pronoun))
+    [
+        "それ", "これ", "あれ", "その", "この", "彼", "彼女", "they", "them", "it", "this", "that",
+        "he", "she",
+    ]
+    .iter()
+    .any(|pronoun| value.trim().eq_ignore_ascii_case(pronoun))
 }
 
 fn contains_japanese(text: &str) -> bool {
-    text.chars().any(|c| ('぀'..='ヿ').contains(&c)
-        || ('㐀'..='鿿').contains(&c))
+    text.chars()
+        .any(|c| ('぀'..='ヿ').contains(&c) || ('㐀'..='鿿').contains(&c))
 }
 
-fn extract_triplet(text: &str, _language: Language) -> (Option<String>, Option<String>, Option<String>) {
+fn extract_triplet(
+    text: &str,
+    _language: Language,
+) -> (Option<String>, Option<String>, Option<String>) {
     if !contains_japanese(text) && text.chars().any(|c| c.is_ascii_alphabetic()) {
         return extract_english_triplet(text);
     }
@@ -545,18 +944,32 @@ fn extract_triplet(text: &str, _language: Language) -> (Option<String>, Option<S
 
 fn extract_english_triplet(text: &str) -> (Option<String>, Option<String>, Option<String>) {
     let words: Vec<&str> = text.split_whitespace().collect();
-    if words.len() < 2 { return (None, None, None); }
-    let lower: Vec<String> = words.iter().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'')
-        .to_ascii_lowercase()).collect();
+    if words.len() < 2 {
+        return (None, None, None);
+    }
+    let lower: Vec<String> = words
+        .iter()
+        .map(|w| {
+            w.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'')
+                .to_ascii_lowercase()
+        })
+        .collect();
     if lower.first().map(|w| w == "if").unwrap_or(false) {
         if let Some(then_pos) = lower.iter().position(|w| w == "then") {
-            return (Some(words[1..then_pos].join(" ")), Some("implies".into()),
-                Some(words[then_pos + 1..].join(" ")));
+            return (
+                Some(words[1..then_pos].join(" ")),
+                Some("implies".into()),
+                Some(words[then_pos + 1..].join(" ")),
+            );
         }
     }
     let joined = lower.join(" ");
-    for (phrase, relation) in [(" is a type of ", "is_a"), (" is a kind of ", "is_a"),
-        (" is part of ", "part_of"), (" depends on ", "depends_on")] {
+    for (phrase, relation) in [
+        (" is a type of ", "is_a"),
+        (" is a kind of ", "is_a"),
+        (" is part of ", "part_of"),
+        (" depends on ", "depends_on"),
+    ] {
         if let Some(position) = joined.find(phrase) {
             let subject = clean_english_phrase(&joined[..position]);
             let object = clean_english_phrase(&joined[position + phrase.len()..]);
@@ -566,9 +979,15 @@ fn extract_english_triplet(text: &str) -> (Option<String>, Option<String>, Optio
         }
     }
     for (i, word) in lower.iter().enumerate().skip(1) {
-        if ["is", "are", "was", "were", "causes", "caused", "depends", "contains", "has", "becomes", "requires", "uses"]
-            .contains(&word.as_str()) {
-            if i + 1 >= words.len() { break; }
+        if [
+            "is", "are", "was", "were", "causes", "caused", "depends", "contains", "has",
+            "becomes", "requires", "uses",
+        ]
+        .contains(&word.as_str())
+        {
+            if i + 1 >= words.len() {
+                break;
+            }
             let subject = words[..i].join(" ");
             let relation = match word.as_str() {
                 "causes" | "caused" => "causes",
@@ -580,98 +999,187 @@ fn extract_english_triplet(text: &str) -> (Option<String>, Option<String>, Optio
                 "becomes" => "becomes",
                 _ => "is",
             };
-            return (Some(clean_english_phrase(&subject)), Some(relation.into()), Some(clean_english_phrase(&words[i + 1..].join(" "))));
+            return (
+                Some(clean_english_phrase(&subject)),
+                Some(relation.into()),
+                Some(clean_english_phrase(&words[i + 1..].join(" "))),
+            );
         }
     }
     if let Some(pos) = lower.iter().position(|w| w == "not") {
         if pos > 0 && pos + 1 < words.len() {
-            return (Some(clean_english_phrase(&words[..pos].join(" "))), Some("is".into()), Some(clean_english_phrase(&words[pos + 1..].join(" "))));
+            return (
+                Some(clean_english_phrase(&words[..pos].join(" "))),
+                Some("is".into()),
+                Some(clean_english_phrase(&words[pos + 1..].join(" "))),
+            );
         }
     }
     (None, None, None)
 }
 
 fn split_clauses(input: &str) -> Vec<&str> {
-    input.split(|c| matches!(c, '。' | '！' | '!' | '?' | '？' | '\n' | '、' | ',' | ';' | '；'))
-        .filter(|s| !s.trim().is_empty()).collect()
+    input
+        .split(|c| {
+            matches!(
+                c,
+                '。' | '！' | '!' | '?' | '？' | '\n' | '、' | ',' | ';' | '；'
+            )
+        })
+        .filter(|s| !s.trim().is_empty())
+        .collect()
 }
 
 fn extract_japanese_triplet(text: &str) -> (Option<String>, Option<String>, Option<String>) {
     for marker in ["は", "が"] {
         if let Some((left, right)) = text.split_once(marker) {
             let subject = left.trim();
-            let value = right.trim().trim_end_matches(|c| matches!(c, '。' | '！' | '!' | '？' | '?')).trim();
-            if subject.is_empty() || value.is_empty() { continue; }
+            let value = right
+                .trim()
+                .trim_end_matches(|c| matches!(c, '。' | '！' | '!' | '？' | '?'))
+                .trim();
+            if subject.is_empty() || value.is_empty() {
+                continue;
+            }
 
             let negative_copulas = ["ではありません", "ではない", "じゃありません", "じゃない"];
             for suffix in negative_copulas {
                 if let Some(object) = value.strip_suffix(suffix) {
-                    return (Some(subject.to_owned()), Some("is_a".into()), Some(object.trim().to_owned()));
+                    return (
+                        Some(subject.to_owned()),
+                        Some("is_a".into()),
+                        Some(object.trim().to_owned()),
+                    );
                 }
             }
             if let Some((object, _)) = value.split_once("が原因") {
-                return (Some(subject.to_owned()), Some("caused_by".into()), Some(object.trim().to_owned()));
+                return (
+                    Some(subject.to_owned()),
+                    Some("caused_by".into()),
+                    Some(object.trim().to_owned()),
+                );
             }
             if let Some((object, _)) = value.split_once("の一部") {
-                return (Some(subject.to_owned()), Some("part_of".into()), Some(object.trim().to_owned()));
+                return (
+                    Some(subject.to_owned()),
+                    Some("part_of".into()),
+                    Some(object.trim().to_owned()),
+                );
             }
             for suffix in ["である", "です", "だ"] {
                 if let Some(object) = value.strip_suffix(suffix) {
                     let object = object.trim();
                     if !object.is_empty() {
-                        return (Some(subject.to_owned()), Some("is_a".into()), Some(object.to_owned()));
+                        return (
+                            Some(subject.to_owned()),
+                            Some("is_a".into()),
+                            Some(object.to_owned()),
+                        );
                     }
                 }
             }
             if let Some((object, _)) = value.split_once("に依存") {
-                return (Some(subject.to_owned()), Some("depends_on".into()), Some(object.trim().to_owned()));
+                return (
+                    Some(subject.to_owned()),
+                    Some("depends_on".into()),
+                    Some(object.trim().to_owned()),
+                );
             }
             if let Some((object, _)) = value.split_once("が原因") {
-                return (Some(subject.to_owned()), Some("caused_by".into()), Some(object.trim().to_owned()));
+                return (
+                    Some(subject.to_owned()),
+                    Some("caused_by".into()),
+                    Some(object.trim().to_owned()),
+                );
             }
             if let Some((object, action)) = value.split_once('を') {
-                let relation = if action.contains("生成") { "generates" }
-                    else if action.contains("含") { "contains" }
-                    else if action.contains("必要") { "requires" }
-                    else if action.contains("使") { "uses" }
-                    else if action.contains("引き起こ") || action.contains("生じ") { "causes" }
-                    else { action.trim() };
-                return (Some(subject.to_owned()), Some(relation.to_owned()), Some(object.trim().to_owned()));
+                let relation = if action.contains("生成") {
+                    "generates"
+                } else if action.contains("含") {
+                    "contains"
+                } else if action.contains("必要") {
+                    "requires"
+                } else if action.contains("使") {
+                    "uses"
+                } else if action.contains("引き起こ") || action.contains("生じ") {
+                    "causes"
+                } else {
+                    action.trim()
+                };
+                return (
+                    Some(subject.to_owned()),
+                    Some(relation.to_owned()),
+                    Some(object.trim().to_owned()),
+                );
             }
             for particle in ["から", "への", "に", "で"] {
                 if let Some((object, action)) = value.split_once(particle) {
                     if !object.trim().is_empty() && !action.trim().is_empty() {
-                        return (Some(subject.to_owned()), Some(action.trim().to_owned()), Some(object.trim().to_owned()));
+                        return (
+                            Some(subject.to_owned()),
+                            Some(action.trim().to_owned()),
+                            Some(object.trim().to_owned()),
+                        );
                     }
                 }
             }
-            let relation = if value.ends_with('い') { "has_property" } else { "related_to" };
-            return (Some(subject.to_owned()), Some(relation.into()), Some(value.to_owned()));
+            let relation = if value.ends_with('い') {
+                "has_property"
+            } else {
+                "related_to"
+            };
+            return (
+                Some(subject.to_owned()),
+                Some(relation.into()),
+                Some(value.to_owned()),
+            );
         }
     }
     (None, None, None)
 }
 
 fn clean_english_phrase(value: impl AsRef<str>) -> String {
-    value.as_ref().split_whitespace().map(|word|
-        word.trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '-'))
-        .filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
+    value
+        .as_ref()
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '-'))
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn concept_id(label: &str) -> String {
-    label.trim().to_lowercase().chars().filter(|c| !c.is_whitespace()).collect()
+    label
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect()
 }
 
 pub fn form_concepts(parsed: &ParsedUtterance) -> ConceptGraph {
     let mut graph = ConceptGraph::default();
     for clause in &parsed.clauses {
-        let labels: Vec<String> = [clause.subject.as_ref(), clause.predicate.as_ref(), clause.object.as_ref()]
-            .into_iter().flatten().filter(|s| !s.trim().is_empty()).cloned().collect();
+        let labels: Vec<String> = [
+            clause.subject.as_ref(),
+            clause.predicate.as_ref(),
+            clause.object.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.trim().is_empty())
+        .cloned()
+        .collect();
         for label in &labels {
             let id = concept_id(label);
-            if id.is_empty() || graph.concepts.len() >= MAX_CONCEPTS { continue; }
+            if id.is_empty() || graph.concepts.len() >= MAX_CONCEPTS {
+                continue;
+            }
             let concept = graph.concepts.entry(id.clone()).or_insert_with(|| Concept {
-                id, label: label.clone(), attributes: BTreeSet::new(), evidence: Vec::new(),
+                id,
+                label: label.clone(),
+                attributes: BTreeSet::new(),
+                evidence: Vec::new(),
             });
             if let Some(predicate) = &clause.predicate {
                 concept.attributes.insert(predicate.clone());
@@ -680,19 +1188,46 @@ pub fn form_concepts(parsed: &ParsedUtterance) -> ConceptGraph {
         }
         if let (Some(subject), Some(object)) = (&clause.subject, &clause.object) {
             let predicate = clause.predicate.as_deref().unwrap_or("");
-            let kind = if clause.negated { RelationKind::Contradicts }
-                else if predicate.contains("原因") || predicate == "causes" { RelationKind::Causes }
-                else if predicate == "caused_by" { RelationKind::CausedBy }
-                else if predicate.contains("依存") || predicate == "depends_on" { RelationKind::DependsOn }
-                else if predicate.contains("一部") || predicate.contains("構成") || predicate == "part_of" { RelationKind::PartOf }
-                else if predicate.contains("属性") || predicate.contains("性質") || predicate == "has_property" || predicate == "is" { RelationKind::HasProperty }
-                else if predicate.contains("種類") || predicate.contains("分類") || predicate == "is_a" { RelationKind::IsA }
-                else if predicate == "generates" { RelationKind::Generates }
-                else if predicate == "requires" { RelationKind::Requires }
-                else if predicate == "uses" { RelationKind::Uses }
-                else if predicate == "contains" || predicate == "has" { RelationKind::Contains }
-                else { RelationKind::RelatedTo };
-            graph.relations.insert(Relation { from: concept_id(subject), kind, to: concept_id(object) });
+            let kind = if clause.negated {
+                RelationKind::Contradicts
+            } else if predicate.contains("原因") || predicate == "causes" {
+                RelationKind::Causes
+            } else if predicate == "caused_by" {
+                RelationKind::CausedBy
+            } else if predicate.contains("依存") || predicate == "depends_on" {
+                RelationKind::DependsOn
+            } else if predicate.contains("一部")
+                || predicate.contains("構成")
+                || predicate == "part_of"
+            {
+                RelationKind::PartOf
+            } else if predicate.contains("属性")
+                || predicate.contains("性質")
+                || predicate == "has_property"
+                || predicate == "is"
+            {
+                RelationKind::HasProperty
+            } else if predicate.contains("種類")
+                || predicate.contains("分類")
+                || predicate == "is_a"
+            {
+                RelationKind::IsA
+            } else if predicate == "generates" {
+                RelationKind::Generates
+            } else if predicate == "requires" {
+                RelationKind::Requires
+            } else if predicate == "uses" {
+                RelationKind::Uses
+            } else if predicate == "contains" || predicate == "has" {
+                RelationKind::Contains
+            } else {
+                RelationKind::RelatedTo
+            };
+            graph.relations.insert(Relation {
+                from: concept_id(subject),
+                kind,
+                to: concept_id(object),
+            });
         }
     }
     graph
@@ -702,25 +1237,40 @@ pub fn extract_knowledge(parsed: &ParsedUtterance) -> KnowledgeBase {
     let mut kb = KnowledgeBase::default();
     for clause in &parsed.clauses {
         if clause.conditional {
-            let conditional = if let Some((premise, conclusion)) = clause.text.split_once("なら") {
+            let conditional = if let Some((premise, conclusion)) = clause.text.split_once("なら")
+            {
                 Some((premise, conclusion, false))
             } else {
                 let lower = clause.text.to_lowercase();
                 if lower.starts_with("if ") {
-                    lower.find(" then ").map(|position| (&clause.text[3..position],
-                        &clause.text[position + 6..], true))
-                } else { None }
+                    lower.find(" then ").map(|position| {
+                        (
+                            &clause.text[3..position],
+                            &clause.text[position + 6..],
+                            true,
+                        )
+                    })
+                } else {
+                    None
+                }
             };
             if let Some((premise, conclusion, english)) = conditional {
                 let premise_parts: Vec<&str> = if english {
                     premise.split(" and ").collect()
-                } else { vec![premise] };
+                } else {
+                    vec![premise]
+                };
                 let mut atoms = Vec::new();
                 for part in premise_parts.iter().take(8) {
                     let (subject, relation, object) = parse_atom(part);
                     if !subject.is_empty() {
-                        atoms.push(Proposition { subject, relation, object, negated: false,
-                            evidence: clause.text.clone() });
+                        atoms.push(Proposition {
+                            subject,
+                            relation,
+                            object,
+                            negated: false,
+                            evidence: clause.text.clone(),
+                        });
                     }
                 }
                 let (subject, relation, object) = parse_atom(conclusion);
@@ -728,15 +1278,23 @@ pub fn extract_knowledge(parsed: &ParsedUtterance) -> KnowledgeBase {
                     if atoms.len() == 1 {
                         let premise = atoms.remove(0);
                         kb.rules.push(Implication {
-                            premise_subject: premise.subject, premise_relation: premise.relation,
-                            premise_object: premise.object, conclusion_subject: subject,
-                            conclusion_relation: relation, conclusion_object: object,
+                            premise_subject: premise.subject,
+                            premise_relation: premise.relation,
+                            premise_object: premise.object,
+                            conclusion_subject: subject,
+                            conclusion_relation: relation,
+                            conclusion_object: object,
                         });
                     } else {
                         kb.conjunctive_rules.push(LogicRule {
                             premises: atoms,
-                            conclusion: Proposition { subject, relation, object, negated: false,
-                                evidence: clause.text.clone() },
+                            conclusion: Proposition {
+                                subject,
+                                relation,
+                                object,
+                                negated: false,
+                                evidence: clause.text.clone(),
+                            },
                         });
                     }
                 }
@@ -744,18 +1302,25 @@ pub fn extract_knowledge(parsed: &ParsedUtterance) -> KnowledgeBase {
             continue;
         }
         if let (Some(subject), Some(relation), Some(object)) =
-            (&clause.subject, &clause.predicate, &clause.object) {
+            (&clause.subject, &clause.predicate, &clause.object)
+        {
             if !subject.is_empty() && !relation.is_empty() && !object.is_empty() {
                 kb.facts.push(Proposition {
-                    subject: subject.clone(), relation: relation.clone(), object: object.clone(),
-                    negated: clause.negated, evidence: clause.text.clone(),
+                    subject: subject.clone(),
+                    relation: relation.clone(),
+                    object: object.clone(),
+                    negated: clause.negated,
+                    evidence: clause.text.clone(),
                 });
             }
         } else if let (Some(subject), Some(predicate)) = (&clause.subject, &clause.predicate) {
             if predicate.trim() == "true" && !subject.is_empty() {
                 kb.facts.push(Proposition {
-                    subject: subject.clone(), relation: "is".into(), object: "true".into(),
-                    negated: clause.negated, evidence: clause.text.clone(),
+                    subject: subject.clone(),
+                    relation: "is".into(),
+                    object: "true".into(),
+                    negated: clause.negated,
+                    evidence: clause.text.clone(),
                 });
             }
         }
@@ -768,8 +1333,7 @@ pub fn extract_knowledge(parsed: &ParsedUtterance) -> KnowledgeBase {
 fn parse_atom(atom: &str) -> (String, String, String) {
     let atom = atom.trim().trim_start_matches("もし").trim();
     if atom.chars().any(|c| c.is_ascii_alphabetic()) {
-        if let (Some(subject), Some(relation), Some(object)) =
-            extract_english_triplet(atom) {
+        if let (Some(subject), Some(relation), Some(object)) = extract_english_triplet(atom) {
             return (subject, relation, object);
         }
     }
@@ -786,12 +1350,15 @@ pub fn forward_chain(kb: &KnowledgeBase, max_steps: usize) -> Vec<Proposition> {
     let limit = max_steps.min(256);
     let rules = kb.rules.iter().take(MAX_RULES);
     while let Some(fact) = queue.pop_front() {
-        if inferred.len() >= limit { break; }
+        if inferred.len() >= limit {
+            break;
+        }
         for rule in rules.clone() {
             let mut bindings = BTreeMap::new();
             if !unify_term(&rule.premise_subject, &fact.subject, &mut bindings)
                 || !unify_term(&rule.premise_relation, &fact.relation, &mut bindings)
-                || !unify_term(&rule.premise_object, &fact.object, &mut bindings) {
+                || !unify_term(&rule.premise_object, &fact.object, &mut bindings)
+            {
                 continue;
             }
             let next = Proposition {
@@ -799,15 +1366,21 @@ pub fn forward_chain(kb: &KnowledgeBase, max_steps: usize) -> Vec<Proposition> {
                 relation: substitute_term(&rule.conclusion_relation, &bindings),
                 object: substitute_term(&rule.conclusion_object, &bindings),
                 negated: false,
-                evidence: format!("導出規則: {} {} {}", rule.premise_subject,
-                    rule.premise_relation, rule.premise_object),
+                evidence: format!(
+                    "導出規則: {} {} {}",
+                    rule.premise_subject, rule.premise_relation, rule.premise_object
+                ),
             };
-            if !known.contains(&next) && next.subject.len() <= MAX_INPUT_CHARS
-                && next.object.len() <= MAX_INPUT_CHARS {
+            if !known.contains(&next)
+                && next.subject.len() <= MAX_INPUT_CHARS
+                && next.object.len() <= MAX_INPUT_CHARS
+            {
                 known.push(next.clone());
                 inferred.push(next.clone());
                 queue.push_back(next);
-                if inferred.len() >= limit { break; }
+                if inferred.len() >= limit {
+                    break;
+                }
             }
         }
     }
@@ -815,12 +1388,19 @@ pub fn forward_chain(kb: &KnowledgeBase, max_steps: usize) -> Vec<Proposition> {
 }
 
 fn unify_term(pattern: &str, value: &str, bindings: &mut BTreeMap<String, String>) -> bool {
-    let variable = pattern.strip_prefix('$').or_else(|| pattern.strip_prefix('?'));
+    let variable = pattern
+        .strip_prefix('$')
+        .or_else(|| pattern.strip_prefix('?'));
     if let Some(name) = variable {
-        if name.is_empty() { return false; }
+        if name.is_empty() {
+            return false;
+        }
         return match bindings.get(name) {
             Some(existing) => existing == value,
-            None => { bindings.insert(name.to_owned(), value.to_owned()); true }
+            None => {
+                bindings.insert(name.to_owned(), value.to_owned());
+                true
+            }
         };
     }
     pattern == value
@@ -828,7 +1408,9 @@ fn unify_term(pattern: &str, value: &str, bindings: &mut BTreeMap<String, String
 
 fn substitute_term(term: &str, bindings: &BTreeMap<String, String>) -> String {
     let variable = term.strip_prefix('$').or_else(|| term.strip_prefix('?'));
-    variable.and_then(|name| bindings.get(name).cloned()).unwrap_or_else(|| term.to_owned())
+    variable
+        .and_then(|name| bindings.get(name).cloned())
+        .unwrap_or_else(|| term.to_owned())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -853,7 +1435,9 @@ pub fn forward_chain_conjunctive(
     let mut known = facts.to_vec();
     let mut derived = Vec::new();
     for rule in rules.iter().take(MAX_RULES) {
-        if rule.premises.is_empty() || rule.premises.len() > 8 { continue; }
+        if rule.premises.is_empty() || rule.premises.len() > 8 {
+            continue;
+        }
         let mut states: Vec<BTreeMap<String, String>> = vec![BTreeMap::new()];
         for premise in &rule.premises {
             let mut next_states = Vec::new();
@@ -863,17 +1447,24 @@ pub fn forward_chain_conjunctive(
                     if unify_term(&premise.subject, &fact.subject, &mut bindings)
                         && unify_term(&premise.relation, &fact.relation, &mut bindings)
                         && unify_term(&premise.object, &fact.object, &mut bindings)
-                        && premise.negated == fact.negated {
+                        && premise.negated == fact.negated
+                    {
                         next_states.push(bindings);
-                        if next_states.len() >= 256 { break; }
+                        if next_states.len() >= 256 {
+                            break;
+                        }
                     }
                 }
             }
             states = next_states;
-            if states.is_empty() { break; }
+            if states.is_empty() {
+                break;
+            }
         }
         for bindings in states {
-            if derived.len() >= max_derivations.min(256) { return derived; }
+            if derived.len() >= max_derivations.min(256) {
+                return derived;
+            }
             let result = Proposition {
                 subject: substitute_term(&rule.conclusion.subject, &bindings),
                 relation: substitute_term(&rule.conclusion.relation, &bindings),
@@ -894,13 +1485,20 @@ pub fn detect_contradictions(facts: &[Proposition]) -> Vec<Contradiction> {
     let mut out = Vec::new();
     for (index, left) in facts.iter().enumerate() {
         for right in facts.iter().skip(index + 1) {
-            if left.subject == right.subject && left.relation == right.relation
-                && left.object == right.object && left.negated != right.negated {
+            if left.subject == right.subject
+                && left.relation == right.relation
+                && left.object == right.object
+                && left.negated != right.negated
+            {
                 let (positive, negative) = if left.negated {
                     (right.clone(), left.clone())
-                } else { (left.clone(), right.clone()) };
+                } else {
+                    (left.clone(), right.clone())
+                };
                 out.push(Contradiction { positive, negative });
-                if out.len() >= 128 { return out; }
+                if out.len() >= 128 {
+                    return out;
+                }
             }
         }
     }
@@ -917,7 +1515,9 @@ pub fn build_plan(goal: &str, constraints: &[String]) -> Plan {
         ("検証", "テストとエッジケースを検証する"),
         ("統合", "既存機能との整合性を確認して統合する"),
     ] {
-        if normalized.contains(marker) { descriptions.push(label.to_owned()); }
+        if normalized.contains(marker) {
+            descriptions.push(label.to_owned());
+        }
     }
     if descriptions.is_empty() {
         descriptions.extend([
@@ -927,13 +1527,22 @@ pub fn build_plan(goal: &str, constraints: &[String]) -> Plan {
         ]);
     }
     descriptions.truncate(MAX_PLAN_STEPS);
-    let steps: Vec<PlanStep> = descriptions.into_iter().enumerate().map(|(i, description)| PlanStep {
-        id: i, description, depends_on: if i == 0 { Vec::new() } else { vec![i - 1] },
-    }).collect();
+    let steps: Vec<PlanStep> = descriptions
+        .into_iter()
+        .enumerate()
+        .map(|(i, description)| PlanStep {
+            id: i,
+            description,
+            depends_on: if i == 0 { Vec::new() } else { vec![i - 1] },
+        })
+        .collect();
     let valid = !steps.is_empty() && steps.iter().all(|s| s.depends_on.iter().all(|d| *d < s.id));
     Plan {
-        goal: normalized.to_owned(), steps, assumptions: Vec::new(),
-        unresolved_constraints: constraints.to_vec(), valid,
+        goal: normalized.to_owned(),
+        steps,
+        assumptions: Vec::new(),
+        unresolved_constraints: constraints.to_vec(),
+        valid,
     }
 }
 
@@ -953,63 +1562,118 @@ pub fn analyze(input: &str, history: &[String], learning: &LearningState) -> Cog
             }
         }
         parsed.references.clear();
-        parsed.dependencies.retain(|arc| arc.role != DependencyRole::Coreference);
+        parsed
+            .dependencies
+            .retain(|arc| arc.role != DependencyRole::Coreference);
     }
     let concepts = form_concepts(&parsed);
     let knowledge = extract_knowledge(&parsed);
     let mut inferred_facts = forward_chain(&knowledge, 64);
-    let mut conjunctive = forward_chain_conjunctive(&knowledge.facts, &knowledge.conjunctive_rules, 64);
+    let mut conjunctive =
+        forward_chain_conjunctive(&knowledge.facts, &knowledge.conjunctive_rules, 64);
     inferred_facts.append(&mut conjunctive);
     let mut all_facts = knowledge.facts.clone();
     all_facts.extend(inferred_facts.iter().cloned());
     let contradictions = detect_contradictions(&all_facts);
-    let plan = parsed.goals.first().map(|goal| build_plan(goal, &parsed.constraints));
-    let token_coverage = if parsed.tokens.is_empty() { 0.0 }
-        else { (parsed.tokens.len().min(24) as f32 / 24.0).min(1.0) };
-    let structure_score = if parsed.clauses.iter().any(|c| c.subject.is_some()) { 0.35 } else { 0.0 };
+    let plan = parsed
+        .goals
+        .first()
+        .map(|goal| build_plan(goal, &parsed.constraints));
+    let token_coverage = if parsed.tokens.is_empty() {
+        0.0
+    } else {
+        (parsed.tokens.len().min(24) as f32 / 24.0).min(1.0)
+    };
+    let structure_score = if parsed.clauses.iter().any(|c| c.subject.is_some()) {
+        0.35
+    } else {
+        0.0
+    };
     let history_score = if history.is_empty() { 0.0 } else { 0.1 };
     let calibration_strength = (learning.revision_count as f32 / 5.0).clamp(0.0, 1.0);
     let response_calibration = (learning.reliability("response_composition") - 0.5) * 0.12;
     let parsing_calibration = (learning.reliability("semantic_parse") - 0.5) * 0.12;
-    let confidence = (0.25 + token_coverage * 0.25 + structure_score + history_score
+    let confidence = (0.25
+        + token_coverage * 0.25
+        + structure_score
+        + history_score
         + (response_calibration + parsing_calibration) * calibration_strength)
         .clamp(0.0, 0.9);
     let response_facts = if learning.reliability("response_composition") < 0.35 {
         &[][..]
-    } else { inferred_facts.as_slice() };
-    let mut response = generate_response(&parsed, &knowledge, response_facts, plan.as_ref(), confidence);
+    } else {
+        inferred_facts.as_slice()
+    };
+    let mut response = generate_response(
+        &parsed,
+        &knowledge,
+        response_facts,
+        plan.as_ref(),
+        confidence,
+    );
     if response_facts.is_empty() && !inferred_facts.is_empty() {
-        response.push_str(" 過去の応答評価を踏まえ、導出候補の提示は控え、根拠のある命題を優先しています。");
+        response.push_str(
+            " 過去の応答評価を踏まえ、導出候補の提示は控え、根拠のある命題を優先しています。",
+        );
     }
-    CognitiveResult { parsed, concepts, knowledge, inferred_facts, contradictions, plan, confidence, response }
+    CognitiveResult {
+        parsed,
+        concepts,
+        knowledge,
+        inferred_facts,
+        contradictions,
+        plan,
+        confidence,
+        response,
+    }
 }
 
-pub fn generate_response(parsed: &ParsedUtterance, kb: &KnowledgeBase,
-    inferred: &[Proposition], plan: Option<&Plan>, confidence: f32) -> String {
+pub fn generate_response(
+    parsed: &ParsedUtterance,
+    kb: &KnowledgeBase,
+    inferred: &[Proposition],
+    plan: Option<&Plan>,
+    confidence: f32,
+) -> String {
     if parsed.language == Language::English {
         return generate_english_response(parsed, kb, inferred, plan, confidence);
     }
     let contradictions = detect_contradictions(&kb.facts);
     let mut parts = Vec::new();
     match parsed.intent {
-        Intent::Greeting => parts.push("こんにちは。入力を文脈と意味構造に分解しました。".to_owned()),
+        Intent::Greeting => {
+            parts.push("こんにちは。入力を文脈と意味構造に分解しました。".to_owned())
+        }
         Intent::Question => {
             if let Some(fact) = kb.facts.first() {
-                parts.push(format!("質問内の命題候補として「{}」を抽出しました。",
-                    realize_proposition(fact, Language::Japanese)));
+                parts.push(format!(
+                    "質問内の命題候補として「{}」を抽出しました。",
+                    realize_proposition(fact, Language::Japanese)
+                ));
             } else {
-                parts.push("質問として認識しましたが、対象・関係を十分に特定できませんでした。".into());
+                parts.push(
+                    "質問として認識しましたが、対象・関係を十分に特定できませんでした。".into(),
+                );
             }
         }
         Intent::Request => {
-            parts.push(format!("目標を「{}」として解釈しました。", parsed.goals.first().map(String::as_str).unwrap_or("未特定")));
+            parts.push(format!(
+                "目標を「{}」として解釈しました。",
+                parsed.goals.first().map(String::as_str).unwrap_or("未特定")
+            ));
             if let Some(plan) = plan {
-                let steps = plan.steps.iter().map(|s| format!("{}. {}", s.id + 1, s.description))
-                    .collect::<Vec<_>>().join("。");
+                let steps = plan
+                    .steps
+                    .iter()
+                    .map(|s| format!("{}. {}", s.id + 1, s.description))
+                    .collect::<Vec<_>>()
+                    .join("。");
                 parts.push(format!("依存関係を考慮した初期計画です。{}", steps));
             }
         }
-        Intent::Correction => parts.push("訂正として扱います。既存の命題と根拠を比較し、矛盾があれば保留状態にします。".into()),
+        Intent::Correction => parts.push(
+            "訂正として扱います。既存の命題と根拠を比較し、矛盾があれば保留状態にします。".into(),
+        ),
         Intent::Assertion => {
             if let Some(fact) = kb.facts.first() {
                 parts.push(format!("命題候補「{}」を形成しました。根拠は入力文であり、独立検証済みではありません。",
@@ -1021,17 +1685,28 @@ pub fn generate_response(parsed: &ParsedUtterance, kb: &KnowledgeBase,
         Intent::Unknown => parts.push("解析対象の入力がありません。".into()),
     }
     if !parsed.references.is_empty() {
-        let refs = parsed.references.iter().map(|r| format!("「{}」を「{}」として解釈", r.expression, r.antecedent))
-            .collect::<Vec<_>>().join("、");
+        let refs = parsed
+            .references
+            .iter()
+            .map(|r| format!("「{}」を「{}」として解釈", r.expression, r.antecedent))
+            .collect::<Vec<_>>()
+            .join("、");
         parts.push(format!("照応解決: {}。", refs));
     }
     if !inferred.is_empty() {
-        let facts = inferred.iter().take(3).map(|fact| realize_proposition(fact, Language::Japanese))
-            .collect::<Vec<_>>().join("、");
+        let facts = inferred
+            .iter()
+            .take(3)
+            .map(|fact| realize_proposition(fact, Language::Japanese))
+            .collect::<Vec<_>>()
+            .join("、");
         parts.push(format!("規則から導出した候補: {}。", facts));
     }
     if !contradictions.is_empty() {
-        parts.push(format!("注意: 入力内に相反する命題を{}組検出したため、真偽を確定せず矛盾として保持します。", contradictions.len()));
+        parts.push(format!(
+            "注意: 入力内に相反する命題を{}組検出したため、真偽を確定せず矛盾として保持します。",
+            contradictions.len()
+        ));
     }
     parts.push(format!("解析確信度の暫定値は{:.0}%です。これは文構造の確からしさであり、命題の真実性を示す値ではありません。", confidence * 100.0));
     parts.join("")
@@ -1052,12 +1727,18 @@ pub fn realize_proposition(fact: &Proposition, language: Language) -> String {
             "contains" | "has" => format!("{} contains {}", fact.subject, fact.object),
             _ => format!("{} is related to {}", fact.subject, fact.object),
         };
-        if fact.negated { format!("It is not established that {base}") } else { base }
+        if fact.negated {
+            format!("It is not established that {base}")
+        } else {
+            base
+        }
     } else {
         match (fact.relation.as_str(), fact.negated) {
             ("is_a", false) => format!("{}は{}です", fact.subject, fact.object),
             ("is_a", true) => format!("{}は{}ではありません", fact.subject, fact.object),
-            ("has_property", false) => format!("{}は{}という性質を持ちます", fact.subject, fact.object),
+            ("has_property", false) => {
+                format!("{}は{}という性質を持ちます", fact.subject, fact.object)
+            }
             ("causes", false) => format!("{}は{}を引き起こします", fact.subject, fact.object),
             ("caused_by", false) => format!("{}の原因は{}です", fact.subject, fact.object),
             ("depends_on", false) => format!("{}は{}に依存します", fact.subject, fact.object),
@@ -1066,14 +1747,22 @@ pub fn realize_proposition(fact: &Proposition, language: Language) -> String {
             ("requires", false) => format!("{}は{}を必要とします", fact.subject, fact.object),
             ("uses", false) => format!("{}は{}を使用します", fact.subject, fact.object),
             ("contains" | "has", false) => format!("{}は{}を含みます", fact.subject, fact.object),
-            (_, true) => format!("「{}と{}の関係」は否定されています", fact.subject, fact.object),
+            (_, true) => format!(
+                "「{}と{}の関係」は否定されています",
+                fact.subject, fact.object
+            ),
             _ => format!("{}と{}には関係があります", fact.subject, fact.object),
         }
     }
 }
 
-fn generate_english_response(parsed: &ParsedUtterance, kb: &KnowledgeBase,
-    inferred: &[Proposition], plan: Option<&Plan>, confidence: f32) -> String {
+fn generate_english_response(
+    parsed: &ParsedUtterance,
+    kb: &KnowledgeBase,
+    inferred: &[Proposition],
+    plan: Option<&Plan>,
+    confidence: f32,
+) -> String {
     match parsed.intent {
         Intent::Greeting => "Hello. I have parsed the input into contextual and semantic structures.".into(),
         Intent::Question => {
@@ -1104,9 +1793,6 @@ fn generate_english_response(parsed: &ParsedUtterance, kb: &KnowledgeBase,
     }
 }
 
-
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1129,7 +1815,10 @@ mod tests {
 
     #[test]
     fn english_syntax_and_reference_resolution_use_conversation_context() {
-        let parsed = parse_with_context("It is stable.", &["assistant: The engine is efficient.".into()]);
+        let parsed = parse_with_context(
+            "It is stable.",
+            &["assistant: The engine is efficient.".into()],
+        );
         assert_eq!(parsed.language, Language::English);
         assert_eq!(parsed.references.len(), 1);
         assert_eq!(parsed.references[0].antecedent, "The engine");
@@ -1143,11 +1832,21 @@ mod tests {
         let parsed = parse("If rain is true then ground is wet.");
         let kb = extract_knowledge(&parsed);
         assert_eq!(kb.rules.len(), 1);
-        let fact = Proposition { subject: "rain".into(), relation: "is".into(),
-            object: "true".into(), negated: false, evidence: "Rain is true.".into() };
-        let result = forward_chain(&KnowledgeBase {
-            facts: vec![fact], rules: kb.rules, conjunctive_rules: Vec::new(),
-        }, 8);
+        let fact = Proposition {
+            subject: "rain".into(),
+            relation: "is".into(),
+            object: "true".into(),
+            negated: false,
+            evidence: "Rain is true.".into(),
+        };
+        let result = forward_chain(
+            &KnowledgeBase {
+                facts: vec![fact],
+                rules: kb.rules,
+                conjunctive_rules: Vec::new(),
+            },
+            8,
+        );
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].object, "wet");
     }
@@ -1162,10 +1861,22 @@ mod tests {
     #[test]
     fn syntax_graph_links_subject_object_negation_and_coreference() {
         let parsed = parse("AOIは外部APIを使わない。それはローカルです。");
-        assert!(parsed.dependencies.iter().any(|arc| arc.role == DependencyRole::Subject));
-        assert!(parsed.dependencies.iter().any(|arc| arc.role == DependencyRole::Object));
-        assert!(parsed.dependencies.iter().any(|arc| arc.role == DependencyRole::Negation));
-        assert!(parsed.dependencies.iter().any(|arc| arc.role == DependencyRole::Coreference));
+        assert!(parsed
+            .dependencies
+            .iter()
+            .any(|arc| arc.role == DependencyRole::Subject));
+        assert!(parsed
+            .dependencies
+            .iter()
+            .any(|arc| arc.role == DependencyRole::Object));
+        assert!(parsed
+            .dependencies
+            .iter()
+            .any(|arc| arc.role == DependencyRole::Negation));
+        assert!(parsed
+            .dependencies
+            .iter()
+            .any(|arc| arc.role == DependencyRole::Coreference));
     }
 
     #[test]
@@ -1180,22 +1891,34 @@ mod tests {
     #[test]
     fn japanese_and_english_hierarchies_produce_typed_edges() {
         let japanese = form_concepts(&parse("PATHOSは認知制御機構です。"));
-        assert!(japanese.relations.iter().any(|r| r.kind == RelationKind::IsA));
+        assert!(japanese
+            .relations
+            .iter()
+            .any(|r| r.kind == RelationKind::IsA));
         let english = form_concepts(&parse("A neural parser is a type of language component."));
-        assert!(english.relations.iter().any(|r| r.kind == RelationKind::IsA));
+        assert!(english
+            .relations
+            .iter()
+            .any(|r| r.kind == RelationKind::IsA));
     }
 
     #[test]
     fn forward_chaining_derives_only_matching_conclusions() {
         let kb = KnowledgeBase {
             facts: vec![Proposition {
-                subject: "rain".into(), relation: "is".into(), object: "true".into(),
-                negated: false, evidence: "observed".into(),
+                subject: "rain".into(),
+                relation: "is".into(),
+                object: "true".into(),
+                negated: false,
+                evidence: "observed".into(),
             }],
             rules: vec![Implication {
-                premise_subject: "rain".into(), premise_relation: "is".into(),
-                premise_object: "true".into(), conclusion_subject: "ground".into(),
-                conclusion_relation: "becomes".into(), conclusion_object: "wet".into(),
+                premise_subject: "rain".into(),
+                premise_relation: "is".into(),
+                premise_object: "true".into(),
+                conclusion_subject: "ground".into(),
+                conclusion_relation: "becomes".into(),
+                conclusion_object: "wet".into(),
             }],
             conjunctive_rules: Vec::new(),
         };
@@ -1218,13 +1941,19 @@ mod tests {
     fn variable_rule_unifies_and_substitutes_across_multiple_facts() {
         let kb = KnowledgeBase {
             facts: vec![Proposition {
-                subject: "Socrates".into(), relation: "is_a".into(), object: "human".into(),
-                negated: false, evidence: "observed".into(),
+                subject: "Socrates".into(),
+                relation: "is_a".into(),
+                object: "human".into(),
+                negated: false,
+                evidence: "observed".into(),
             }],
             rules: vec![Implication {
-                premise_subject: "$person".into(), premise_relation: "is_a".into(),
-                premise_object: "human".into(), conclusion_subject: "$person".into(),
-                conclusion_relation: "is_a".into(), conclusion_object: "mortal".into(),
+                premise_subject: "$person".into(),
+                premise_relation: "is_a".into(),
+                premise_object: "human".into(),
+                conclusion_subject: "$person".into(),
+                conclusion_relation: "is_a".into(),
+                conclusion_object: "mortal".into(),
             }],
             conjunctive_rules: Vec::new(),
         };
@@ -1237,15 +1966,21 @@ mod tests {
     #[test]
     fn conjunctive_rules_join_shared_variables() {
         let fact = |s: &str, r: &str, o: &str| Proposition {
-            subject: s.into(), relation: r.into(), object: o.into(),
-            negated: false, evidence: "test".into(),
+            subject: s.into(),
+            relation: r.into(),
+            object: o.into(),
+            negated: false,
+            evidence: "test".into(),
         };
         let rule = LogicRule {
             premises: vec![fact("$x", "parent", "$y"), fact("$y", "parent", "$z")],
             conclusion: fact("$x", "grandparent", "$z"),
         };
         let result = forward_chain_conjunctive(
-            &[fact("A", "parent", "B"), fact("B", "parent", "C")], &[rule], 8);
+            &[fact("A", "parent", "B"), fact("B", "parent", "C")],
+            &[rule],
+            8,
+        );
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].subject, "A");
         assert_eq!(result[0].object, "C");
@@ -1253,19 +1988,36 @@ mod tests {
 
     #[test]
     fn contradictory_polarities_are_detected() {
-        let positive = Proposition { subject: "A".into(), relation: "is".into(),
-            object: "B".into(), negated: false, evidence: "yes".into() };
-        let negative = Proposition { negated: true, evidence: "no".into(), ..positive.clone() };
+        let positive = Proposition {
+            subject: "A".into(),
+            relation: "is".into(),
+            object: "B".into(),
+            negated: false,
+            evidence: "yes".into(),
+        };
+        let negative = Proposition {
+            negated: true,
+            evidence: "no".into(),
+            ..positive.clone()
+        };
         assert_eq!(detect_contradictions(&[positive, negative]).len(), 1);
     }
 
     #[test]
     fn response_realization_uses_semantic_predicate_and_polarity() {
-        let fact = Proposition { subject: "AOI".into(), relation: "uses".into(),
-            object: "local memory".into(), negated: false, evidence: "source".into() };
+        let fact = Proposition {
+            subject: "AOI".into(),
+            relation: "uses".into(),
+            object: "local memory".into(),
+            negated: false,
+            evidence: "source".into(),
+        };
         assert!(realize_proposition(&fact, Language::English).contains("uses local memory"));
         assert!(realize_proposition(&fact, Language::Japanese).contains("使用します"));
-        let negative = Proposition { negated: true, ..fact };
+        let negative = Proposition {
+            negated: true,
+            ..fact
+        };
         assert!(realize_proposition(&negative, Language::Japanese).contains("否定されています"));
     }
 
@@ -1275,15 +2027,24 @@ mod tests {
         assert!(plan.valid);
         assert!(plan.steps.len() >= 3);
         for step in &plan.steps {
-            assert!(step.depends_on.iter().all(|dependency| *dependency < step.id));
+            assert!(step
+                .depends_on
+                .iter()
+                .all(|dependency| *dependency < step.id));
         }
     }
 
     #[test]
     fn negative_semantic_feedback_disables_unreliable_coreference() {
         let mut learning = LearningState::default();
-        for _ in 0..5 { learning.observe_strategy("semantic_parse", false); }
-        let result = analyze("It is stable.", &["user: The engine is efficient.".into()], &learning);
+        for _ in 0..5 {
+            learning.observe_strategy("semantic_parse", false);
+        }
+        let result = analyze(
+            "It is stable.",
+            &["user: The engine is efficient.".into()],
+            &learning,
+        );
         assert!(result.parsed.references.is_empty());
         assert_eq!(result.parsed.clauses[0].subject.as_deref(), Some("It"));
     }
@@ -1308,14 +2069,22 @@ mod tests {
         state.validate_candidate(&id, true);
         assert_eq!(state.candidate_rules[&id].status, CandidateStatus::Proposed);
         state.validate_candidate(&id, true);
-        assert_eq!(state.candidate_rules[&id].status, CandidateStatus::Validated);
+        assert_eq!(
+            state.candidate_rules[&id].status,
+            CandidateStatus::Validated
+        );
     }
 
     #[test]
     fn learning_calibration_survives_restart() {
-        let path = std::env::temp_dir().join(format!("aoi-native-learning-{}-{}.json",
-            std::process::id(), std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let path = std::env::temp_dir().join(format!(
+            "aoi-native-learning-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         let mut state = LearningState::open_file(&path).unwrap();
         state.observe_strategy("response_composition", true);
         state.persist().unwrap();
@@ -1324,5 +2093,4 @@ mod tests {
         assert!(restored.reliability("response_composition") > 0.5);
         std::fs::remove_file(path).unwrap();
     }
-
 }
