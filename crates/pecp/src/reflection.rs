@@ -189,7 +189,7 @@ impl SelfReflection {
             (count_confidence * mean_reliability * domain_confidence).clamp(0.0, 1.0);
 
         let estimated_personality = PersonalityTraits {
-            openness: (0.22 + 0.68 * openness_sum / count).clamp(0.0, 1.0),
+            openness: (0.25 + 0.75 * openness_sum / count).clamp(0.0, 1.0),
             persistence: (0.18 + 0.78 * persistence_sum / count).clamp(0.0, 1.0),
             caution: (0.18 + 0.78 * caution_sum / count).clamp(0.0, 1.0),
             deliberation: (0.18 + 0.78 * deliberation_sum / count).clamp(0.0, 1.0),
