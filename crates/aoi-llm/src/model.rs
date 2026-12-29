@@ -702,10 +702,7 @@ fn linear(input: &[f32], weights: &QuantizedMatrix) -> Result<Vec<f32>, ModelErr
 
 /// Dispatch to an ARM64 NEON kernel when available, retaining the scalar
 /// implementation as the portable correctness reference.
-fn linear_accumulators(
-    input: &[i8],
-    weights: &QuantizedMatrix,
-) -> Result<Vec<i64>, ModelError> {
+fn linear_accumulators(input: &[i8], weights: &QuantizedMatrix) -> Result<Vec<i64>, ModelError> {
     #[cfg(target_arch = "aarch64")]
     {
         if weights.cols >= 16 && weights.rows <= 131_071 {
@@ -754,7 +751,10 @@ unsafe fn linear_accumulators_neon(input: &[i8], weights: &QuantizedMatrix) -> V
 
         for (row, input_value) in input.iter().copied().enumerate() {
             let activation = vdup_n_s8(input_value);
-            let row_start = weights.values.as_ptr().add(row * weights.cols + block_start);
+            let row_start = weights
+                .values
+                .as_ptr()
+                .add(row * weights.cols + block_start);
             let first = vmull_s8(activation, vld1_s8(row_start));
             let second = vmull_s8(activation, vld1_s8(row_start.add(8)));
 
@@ -795,8 +795,8 @@ unsafe fn linear_accumulators_neon(input: &[i8], weights: &QuantizedMatrix) -> V
     for output_index in vector_columns..weights.cols {
         let mut accumulator = 0i64;
         for (row, input_value) in input.iter().copied().enumerate() {
-            accumulator += input_value as i64
-                * weights.values[row * weights.cols + output_index] as i64;
+            accumulator +=
+                input_value as i64 * weights.values[row * weights.cols + output_index] as i64;
         }
         output[output_index] = accumulator;
     }
@@ -1377,8 +1377,8 @@ mod tests {
         let values: Vec<f32> = (0..rows * cols)
             .map(|index| ((index * 17 % 251) as f32 - 125.0) / 97.0)
             .collect();
-        let matrix = QuantizedMatrix::from_tensor(&Tensor::leaf(values, rows, cols).unwrap())
-            .unwrap();
+        let matrix =
+            QuantizedMatrix::from_tensor(&Tensor::leaf(values, rows, cols).unwrap()).unwrap();
         let input: Vec<f32> = (0..rows)
             .map(|index| (index as f32 - 18.0) / 13.0)
             .collect();
