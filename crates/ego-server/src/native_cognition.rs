@@ -615,6 +615,59 @@ pub struct Contradiction {
     pub negative: Proposition,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogicRule {
+    pub premises: Vec<Proposition>,
+    pub conclusion: Proposition,
+}
+
+/// Applies conjunction rules by carrying one shared variable environment across
+/// every premise. Search is bounded to avoid combinatorial blow-ups.
+pub fn forward_chain_conjunctive(
+    facts: &[Proposition],
+    rules: &[LogicRule],
+    max_derivations: usize,
+) -> Vec<Proposition> {
+    let mut known = facts.to_vec();
+    let mut derived = Vec::new();
+    for rule in rules.iter().take(MAX_RULES) {
+        if rule.premises.is_empty() || rule.premises.len() > 8 { continue; }
+        let mut states: Vec<BTreeMap<String, String>> = vec![BTreeMap::new()];
+        for premise in &rule.premises {
+            let mut next_states = Vec::new();
+            for state in states.iter().take(256) {
+                for fact in known.iter().take(512) {
+                    let mut bindings = state.clone();
+                    if unify_term(&premise.subject, &fact.subject, &mut bindings)
+                        && unify_term(&premise.relation, &fact.relation, &mut bindings)
+                        && unify_term(&premise.object, &fact.object, &mut bindings)
+                        && premise.negated == fact.negated {
+                        next_states.push(bindings);
+                        if next_states.len() >= 256 { break; }
+                    }
+                }
+            }
+            states = next_states;
+            if states.is_empty() { break; }
+        }
+        for bindings in states {
+            if derived.len() >= max_derivations.min(256) { return derived; }
+            let result = Proposition {
+                subject: substitute_term(&rule.conclusion.subject, &bindings),
+                relation: substitute_term(&rule.conclusion.relation, &bindings),
+                object: substitute_term(&rule.conclusion.object, &bindings),
+                negated: rule.conclusion.negated,
+                evidence: "複数前提の論理規則から導出".into(),
+            };
+            if !known.contains(&result) {
+                known.push(result.clone());
+                derived.push(result);
+            }
+        }
+    }
+    derived
+}
+
 pub fn detect_contradictions(facts: &[Proposition]) -> Vec<Contradiction> {
     let mut out = Vec::new();
     for (index, left) in facts.iter().enumerate() {
@@ -789,6 +842,23 @@ mod tests {
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].subject, "Socrates");
         assert_eq!(result[0].object, "mortal");
+    }
+
+    #[test]
+    fn conjunctive_rules_join_shared_variables() {
+        let fact = |s: &str, r: &str, o: &str| Proposition {
+            subject: s.into(), relation: r.into(), object: o.into(),
+            negated: false, evidence: "test".into(),
+        };
+        let rule = LogicRule {
+            premises: vec![fact("$x", "parent", "$y"), fact("$y", "parent", "$z")],
+            conclusion: fact("$x", "grandparent", "$z"),
+        };
+        let result = forward_chain_conjunctive(
+            &[fact("A", "parent", "B"), fact("B", "parent", "C")], &[rule], 8);
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].subject, "A");
+        assert_eq!(result[0].object, "C");
     }
 
     #[test]
