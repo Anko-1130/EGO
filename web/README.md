@@ -64,6 +64,12 @@ cargo run -p aoi-server
     "provider_calls": 9,
     "learning_extraction_calls": 1,
     "learning_extraction_succeeded": true,
+    "drive_triggered_deliberation": false,
+    "review_budget": 2,
+    "exploration_pressure": 0.71,
+    "verification_pressure": 0.82,
+    "protection_pressure": 0.12,
+    "replanning_pressure": 0.28,
     "plan_valid": true,
     "parallel_analysis": true,
     "analysis_tracks": 3,
@@ -110,7 +116,7 @@ cargo run -p aoi-server
 - AOI_ANALYST_MODEL / AOI_CRITIC_MODEL / AOI_REVIEW_MODEL: 任意。主分析・独立チャレンジ・反証監査を別モデルにできます。未指定時はAOI_MODELを共有します。
 - AOI_LEARNING_MODEL: 任意。毎ターンの意味抽出・記憶更新を小型モデルなどへ分離できます。未指定時はAOI_MODELを使用します。
 
-多段階経路では、タスク計画の後に主分析・独立チャレンジ・創造的探索の3系統を並列実行し、候補回答を統合します。その後、最大2回の監査・修正を行います。途中の内部思考文や計画原文はUIへ表示せず、実際のプロバイダー呼び出し数、並列分析系統数、監査・修正回数だけを示します。役割別モデルを分離すると視点の独立性を高められますが、外部ソース照合や実行検証ではありません。
+多段階経路では、タスク計画の後に主分析・独立チャレンジ・創造的探索の3系統を並列実行し、候補回答を統合します。その後、PATHOSのExplore / Verify / Protect / Replan Driveと高次情動信号に応じて探索温度と監査予算を調整します。途中の内部思考文や計画原文はUIへ表示せず、実際のプロバイダー呼び出し数、並列分析系統数、監査・修正回数、および推論制御テレメトリを示します。役割別モデルを分離すると視点の独立性を高められますが、外部ソース照合や実行検証ではありません。
 
 ## 保存データ
 
