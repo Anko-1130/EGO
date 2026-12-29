@@ -45,7 +45,8 @@
     threads: loadThreads(),
     currentId: null,
     busy: false,
-    online: false
+    online: false,
+    accessRequired: false
   };
 
   function makeId() {
@@ -159,6 +160,18 @@
     elements.connectionLabel.textContent = label;
     state.online = mode === "online";
     elements.pathosCaption.textContent = mode === "online" ? "接続済み" : mode === "busy" ? "" : "待機中";
+  }
+
+  function accessHeaders() {
+    if (!state.accessRequired) return {};
+    let token = sessionStorage.getItem("aoi.access-token");
+    if (!token) {
+      token = window.prompt("AOIアクセスキーを入力してください。");
+      if (!token) return null;
+      sessionStorage.setItem("aoi.access-token", token.trim());
+      token = token.trim();
+    }
+    return { "Authorization": "Bearer " + token };
   }
 
   function showNotice(message) {
@@ -424,7 +437,8 @@
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "Accept": "application/json"
+          "Accept": "application/json",
+          ...accessHeaders()
         },
         body: JSON.stringify({
           conversation_id: thread.conversationId,
@@ -455,6 +469,7 @@
       if (!response.ok) throw new Error("health endpoint unavailable");
       const data = await response.json();
       if (!data || data.status !== "ok") throw new Error("core not ready");
+      state.accessRequired = data.access_protected === true;
       if (data.provider_configured === false) {
         updateConnection("offline", "推論モデル未設定");
         return false;
@@ -474,6 +489,11 @@
 
     let thread = currentThread();
     if (!thread) thread = createThread();
+    const authorization = accessHeaders();
+    if (authorization === null) {
+      showNotice("アクセスキーを入力するとAOIと対話できます。");
+      return;
+    }
 
     addMessage("user", content);
     elements.input.value = "";
@@ -488,7 +508,8 @@
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "Accept": "application/json"
+          "Accept": "application/json",
+          ...authorization
         },
         body: JSON.stringify({
           conversation_id: thread.conversationId,
@@ -498,6 +519,10 @@
       });
       const payload = await response.json().catch(() => null);
       if (!response.ok) {
+        if (response.status === 401 && state.accessRequired) {
+          sessionStorage.removeItem("aoi.access-token");
+          throw new Error("アクセスキーが一致しません。ページを再読み込みして再入力してください。");
+        }
         const reason = payload && typeof payload.error === "string" ? payload.error : "HTTP " + response.status;
         throw new Error(reason);
       }
