@@ -62,8 +62,18 @@ pub fn generate(
     let history_text: Vec<String> = history.iter().rev().take(8)
         .map(|m| format!("{}: {}", m.role, truncate(&m.content, 400))).collect();
     let result = native_cognition::analyze(user_message, &history_text, learning);
+    let lexical_diversity = result.parsed.tokens.iter()
+        .map(|token| token.normalized.as_str())
+        .collect::<std::collections::BTreeSet<_>>().len();
+    let concept_count = result.concepts.concepts.len();
+    let relation_count = result.concepts.relations.len();
+    let supported_concepts = result.concepts.concepts.values()
+        .filter(|concept| !concept.evidence.is_empty() && !concept.attributes.is_empty()).count();
+    let fact_count = result.knowledge.facts.len();
+    let inferred_count = result.inferred_facts.len();
     let score = result.parsed.tokens.len().saturating_add(result.parsed.clauses.len() * 2)
-        .saturating_add(result.parsed.constraints.len() * 2).min(10) as u8;
+        .saturating_add(result.parsed.constraints.len() * 2)
+        .saturating_add(concept_count.min(2)).min(10) as u8;
     let drive_triggered = control.verification >= 0.55 || control.protection >= 0.62
         || control.replanning >= 0.58 || control.epistemic_pressure >= 0.48
         || control.self_monitoring_need >= 0.62 || control.prediction_error >= 0.48
@@ -77,6 +87,18 @@ pub fn generate(
     let mut reply = result.response;
     if deliberate && result.plan.is_none() && result.parsed.intent != native_cognition::Intent::Greeting {
         reply.push_str(" 追加の検討では、前提・反例・実行可能性を分けて確認する必要があります。");
+    }
+    if deliberate && result.parsed.intent != native_cognition::Intent::Greeting {
+        reply.push_str(&format!(" 内部解析: 語彙多様度{}、概念{}件（根拠付き{}件）、関係{}件、命題{}件、導出{}件。",
+            lexical_diversity, concept_count, supported_concepts, relation_count, fact_count, inferred_count));
+        if let Some(relation) = result.concepts.relations.iter().next() {
+            reply.push_str(&format!(" 抽出関係: {} → {}。", relation.from, relation.to));
+        }
+        if let Some(plan) = &result.plan {
+            if !plan.unresolved_constraints.is_empty() {
+                reply.push_str(&format!(" 未解決制約{}件を保持しています。", plan.unresolved_constraints.len()));
+            }
+        }
     }
     if !has_context && result.confidence < 0.35 {
         reply.push_str(" 入力文だけでは文脈が不足しているため、確定的な解釈は避けています。");
@@ -103,7 +125,7 @@ pub fn generate(
         analysis_tracks: if deliberate { 3 } else { 1 },
         review_rounds: 0,
         review_performed: deliberate,
-        review_valid: false,
+        review_valid: result.confidence >= 0.45 && supported_concepts > 0,
         revision_rounds: 0,
         revision_applied: false,
         review_status: "native_symbolic_pipeline_unverified",
