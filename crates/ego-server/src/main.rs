@@ -26,7 +26,7 @@ const MAX_REQUEST_BYTES: usize = 48 * 1024;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    let data_dir = PathBuf::from(env::var("EGO_DATA_DIR").unwrap_or_else(|_| "data".to_owned()));
+    let data_dir = PathBuf::from(env::var("AOI_DATA_DIR").unwrap_or_else(|_| "data".to_owned()));
     std::fs::create_dir_all(&data_dir)?;
 
     let ledger_path = data_dir.join("experiences.jsonl");
@@ -35,11 +35,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let provider = OpenAiCompatibleProvider::from_env()?;
     let reasoning_policy = ReasoningPolicy::from_env()?;
 
-    let address: SocketAddr = env::var("EGO_BIND_ADDRESS")
+    let address: SocketAddr = env::var("AOI_BIND_ADDRESS")
         .unwrap_or_else(|_| "127.0.0.1:3030".to_owned())
         .parse()?;
     if !address.ip().is_loopback() {
-        return Err("EGO server only binds to loopback addresses; put an authenticated reverse proxy in front of it for remote access".into());
+        return Err("AOI runtime only binds to loopback addresses; put an authenticated reverse proxy in front of it for remote access".into());
     }
 
     let state = Arc::new(AppState {
@@ -49,7 +49,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         sessions,
     });
 
-    let web_dir = env::var("EGO_WEB_DIR").unwrap_or_else(|_| "web".to_owned());
+    let web_dir = env::var("AOI_WEB_DIR").unwrap_or_else(|_| "web".to_owned());
     let app = Router::new()
         .route("/api/v1/health", get(api::health))
         .route("/api/v1/chat", post(api::chat))
@@ -66,7 +66,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         if state.provider.is_some() {
             "configured"
         } else {
-            "not configured (set EGO_LLM_API_KEY and EGO_LLM_MODEL)"
+            "not configured (set AOI_API_KEY and AOI_MODEL)"
         }
     );
 
