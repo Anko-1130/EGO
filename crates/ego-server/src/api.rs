@@ -383,6 +383,10 @@ pub(crate) async fn feedback(
             .filter(|message| message.role == "user")
             .map(|message| message.id.clone())
     });
+    let parse_confidence = conversation.messages[index].reasoning.as_ref()
+        .and_then(|value| value.get("parse_confidence"))
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(0.5) as f32;
 
     {
         let mut core = state.cognitive.lock().map_err(|_| {
@@ -412,6 +416,12 @@ pub(crate) async fn feedback(
         learning.observe_strategy("response_composition", request.rating > 0);
         if request.rating < 0 {
             learning.record_failure("response_composition", "negative_feedback");
+            if parse_confidence < 0.45 {
+                learning.observe_strategy("semantic_parse", false);
+                learning.record_failure("semantic_parse", "low_confidence_feedback");
+            }
+        } else if parse_confidence >= 0.65 {
+            learning.observe_strategy("semantic_parse", true);
         }
         learning.persist().map_err(|_| {
             api_error(StatusCode::INTERNAL_SERVER_ERROR, "推論学習状態を保存できませんでした。")
