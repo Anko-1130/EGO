@@ -2,6 +2,8 @@ use std::fmt;
 
 const MAX_VARIABLES: usize = 256;
 const MAX_TERMS: usize = 32_768;
+const MAX_ABS_COEFFICIENT: f64 = 1.0e12;
+const MAX_PROPOSED_MOVES: usize = 2_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct QuboTerm {
@@ -91,8 +93,13 @@ impl QuboModel {
             return Err(QuboError::TooManyTerms);
         }
         if !offset.is_finite()
-            || linear.iter().any(|value| !value.is_finite())
-            || quadratic.iter().any(|term| !term.coefficient.is_finite())
+            || offset.abs() > MAX_ABS_COEFFICIENT
+            || linear
+                .iter()
+                .any(|value| !value.is_finite() || value.abs() > MAX_ABS_COEFFICIENT)
+            || quadratic.iter().any(|term| {
+                !term.coefficient.is_finite() || term.coefficient.abs() > MAX_ABS_COEFFICIENT
+            })
         {
             return Err(QuboError::InvalidCoefficient);
         }
@@ -151,7 +158,7 @@ impl QuboModel {
 
     /// Minimize the QUBO with bounded, deterministic classical simulated annealing.
     pub fn solve(&self, config: AnnealingConfig) -> Result<QuboSolution, QuboError> {
-        validate_config(config)?;
+        validate_config(config, self.linear.len())?;
         let count = self.linear.len();
         let mut adjacency = vec![Vec::<(usize, f64)>::new(); count];
         for term in &self.quadratic {
@@ -214,7 +221,7 @@ impl QuboModel {
     }
 }
 
-fn validate_config(config: AnnealingConfig) -> Result<(), QuboError> {
+fn validate_config(config: AnnealingConfig, variable_count: usize) -> Result<(), QuboError> {
     if !config.initial_temperature.is_finite()
         || !config.final_temperature.is_finite()
         || config.initial_temperature <= 0.0
@@ -227,7 +234,11 @@ fn validate_config(config: AnnealingConfig) -> Result<(), QuboError> {
         || config.temperature_steps > 10_000
         || config.sweeps_per_temperature == 0
         || config.sweeps_per_temperature > 100_000
-        || config.temperature_steps.saturating_mul(config.sweeps_per_temperature) > 1_000_000
+        || config
+            .temperature_steps
+            .saturating_mul(config.sweeps_per_temperature)
+            .saturating_mul(variable_count)
+            > MAX_PROPOSED_MOVES
     {
         return Err(QuboError::InvalidSchedule);
     }
