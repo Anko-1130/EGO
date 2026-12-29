@@ -16,7 +16,7 @@ const MAX_TEXT: usize = 2_000;
 #[serde(rename_all = "snake_case")]
 pub enum EpistemicStatus {
     Candidate,
-    Corroborated,
+    Reinforced,
     Disputed,
     Rejected,
 }
