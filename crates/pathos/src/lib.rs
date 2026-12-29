@@ -8,8 +8,8 @@
 mod appraisal;
 mod arbitration;
 mod boundary;
-mod context;
 mod cognition;
+mod context;
 mod drive;
 mod dynamics;
 mod engine;
@@ -31,10 +31,10 @@ pub use boundary::{
     AuthorizationDecision, BoundaryValidationError, ExplorationAction, ExplorationPolicy,
     ExplorationRequest, PermissionGrant, ResourceScope,
 };
-pub use context::{AppraisalContext, ContextValidationError};
 pub use cognition::{
     HierarchicalPredictionState, MetaCognitiveFeedback, MetaCognitiveState, PredictionLevel,
 };
+pub use context::{AppraisalContext, ContextValidationError};
 pub use drive::{Drive, DriveEvidence, DriveGenerator, DriveKind};
 pub use dynamics::{AffectDynamics, DynamicsConfig, DynamicsError};
 pub use engine::{AffectEngine, AffectSnapshot, EngineConfig, EngineError, IngestResult};
