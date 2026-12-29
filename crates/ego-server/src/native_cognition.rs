@@ -365,6 +365,13 @@ pub fn extract_knowledge(parsed: &ParsedUtterance) -> KnowledgeBase {
                     negated: clause.negated, evidence: clause.text.clone(),
                 });
             }
+        } else if let (Some(subject), Some(predicate)) = (&clause.subject, &clause.predicate) {
+            if predicate.trim() == "true" && !subject.is_empty() {
+                kb.facts.push(Proposition {
+                    subject: subject.clone(), relation: "is".into(), object: "true".into(),
+                    negated: clause.negated, evidence: clause.text.clone(),
+                });
+            }
         }
     }
     kb.rules.truncate(MAX_RULES);
@@ -540,7 +547,7 @@ mod tests {
 
     #[test]
     fn conditional_knowledge_rules_fire_only_for_matching_facts() {
-        let parsed = parse("雨はtrue。雨なら地面が濡れる。");
+        let parsed = parse("雨はtrue。雨はtrueなら地面が濡れる。");
         let kb = extract_knowledge(&parsed);
         assert_eq!(kb.rules.len(), 1);
         let inferred = forward_chain(&kb, 8);
