@@ -1,7 +1,5 @@
 use crate::appraisal::AppraisalResult;
-use crate::cognition::{
-    HierarchicalPredictionState, MetaCognitiveFeedback, MetaCognitiveState,
-};
+use crate::cognition::{HierarchicalPredictionState, MetaCognitiveFeedback, MetaCognitiveState};
 use crate::context::AppraisalContext;
 use crate::event::AffectEvent;
 use crate::model::{finite_unit, lerp};
@@ -115,21 +113,19 @@ impl NeuroState {
         let attention = (0.8
             + 0.4 * finite_unit(self.modulators.attention_precision)
             + 0.08 * finite_unit(meta.metacognitive_confidence))
-            .clamp(0.8, 1.28);
+        .clamp(0.8, 1.28);
         let alerting = (0.8
             + 0.4 * finite_unit(self.modulators.alerting_gain)
             + 0.10 * finite_unit(meta.self_monitoring_need))
-            .clamp(0.8, 1.30);
+        .clamp(0.8, 1.30);
         let reward = 0.8 + 0.4 * finite_unit(self.modulators.reward_learning);
 
         appraisal.impulses.curiosity = finite_unit(appraisal.impulses.curiosity * attention);
         appraisal.impulses.alarm = finite_unit(
-            appraisal.impulses.alarm * alerting
-                + 0.06 * finite_unit(meta.self_monitoring_need),
+            appraisal.impulses.alarm * alerting + 0.06 * finite_unit(meta.self_monitoring_need),
         );
         appraisal.impulses.anticipation = finite_unit(
-            appraisal.impulses.anticipation
-                + 0.05 * finite_unit(meta.self_monitoring_need),
+            appraisal.impulses.anticipation + 0.05 * finite_unit(meta.self_monitoring_need),
         );
         appraisal.impulses.frustration =
             finite_unit(appraisal.impulses.frustration * (0.9 + 0.2 * alerting));
@@ -155,8 +151,8 @@ impl NeuroState {
             + 0.25 * self.predictive.mean_absolute_error
             + 0.10 * self.metacognition.self_monitoring_need)
             .clamp(0.0, 1.0);
-        let surprise = (0.65 * event.prediction_error + 0.35 * hierarchical_surprise)
-            * event.reliability;
+        let surprise =
+            (0.65 * event.prediction_error + 0.35 * hierarchical_surprise) * event.reliability;
         let cognitive_load = (0.36 * appraisal.dimension_targets.arousal
             + 0.18 * event.uncertainty
             + 0.18 * appraisal.impulses.frustration
