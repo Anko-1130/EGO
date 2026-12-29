@@ -373,10 +373,12 @@ mod tests {
 
     #[test]
     fn social_evidence_requires_confidence_relevance_and_a_concrete_signal() {
-        let mut signals = DialogueSignals::default();
-        signals.observed_distress = 0.9;
-        signals.social_evidence_confidence = 0.9;
-        signals.interaction_relevance = 0.8;
+        let mut signals = DialogueSignals {
+            observed_distress: 0.9,
+            social_evidence_confidence: 0.9,
+            interaction_relevance: 0.8,
+            ..DialogueSignals::default()
+        };
 
         let evidence = social_evidence_from_signals(&signals).unwrap();
         assert_eq!(evidence.observed_distress, 0.9);
