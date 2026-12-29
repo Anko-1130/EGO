@@ -1366,11 +1366,32 @@ pub fn extract_knowledge(parsed: &ParsedUtterance) -> KnowledgeBase {
 }
 
 fn atom_negated(atom: &str) -> bool {
-    parse(atom)
-        .clauses
-        .first()
-        .map(|clause| clause.negated)
-        .unwrap_or(false)
+    let normalized = atom.to_lowercase();
+    let lexical_negation = [
+        "ない",
+        "ません",
+        "禁止",
+        "ではなく",
+        "以外",
+        " not ",
+        "never",
+        "no ",
+        "cannot",
+        "can't",
+        "isn't",
+        "aren't",
+        "doesn't",
+        "don't",
+    ]
+    .iter()
+    .any(|marker| normalized.contains(marker))
+        || normalized.trim_start().starts_with("not ");
+
+    lexical_negation
+        || parse(atom)
+            .clauses
+            .iter()
+            .any(|clause| clause.negated)
 }
 
 fn parse_atom(atom: &str) -> (String, String, String) {
