@@ -3,8 +3,8 @@ use std::fs;
 use std::path::Path;
 
 use aoi_llm::{
-    evaluate_corpus, load_checkpoint, save_checkpoint, train_corpus, BpeTokenizer,
-    ModelConfig, NativeTransformer, TrainingConfig,
+    evaluate_corpus, load_checkpoint, save_checkpoint, train_corpus, BpeTokenizer, ModelConfig,
+    NativeTransformer, TrainingConfig,
 };
 
 const MAX_CORPUS_BYTES: u64 = 128 * 1024 * 1024;
@@ -58,7 +58,9 @@ fn train_command(args: &[String]) -> Result<(), String> {
             max_seq_len: options.context,
             rms_norm_epsilon: 1.0e-5,
         };
-        config.validate().map_err(|error| format!("model configuration is invalid: {error}"))?;
+        config
+            .validate()
+            .map_err(|error| format!("model configuration is invalid: {error}"))?;
         let model = NativeTransformer::new(config, options.seed)
             .map_err(|error| format!("model initialization failed: {error}"))?;
         (model, tokenizer, false)
@@ -70,7 +72,11 @@ fn train_command(args: &[String]) -> Result<(), String> {
 
     eprintln!(
         "{} model: vocab={}, hidden={}, layers={}, heads={}, context={}",
-        if resumed { "Continuing" } else { "Initializing" },
+        if resumed {
+            "Continuing"
+        } else {
+            "Initializing"
+        },
         tokenizer.vocab_size(),
         model.config().hidden_size,
         model.config().num_layers,
@@ -112,8 +118,8 @@ fn evaluate_command(args: &[String]) -> Result<(), String> {
         print_usage();
         return Err("evaluate requires a checkpoint and held-out corpus".into());
     }
-    let (model, tokenizer) = load_checkpoint(&args[0])
-        .map_err(|error| format!("cannot load checkpoint: {error}"))?;
+    let (model, tokenizer) =
+        load_checkpoint(&args[0]).map_err(|error| format!("cannot load checkpoint: {error}"))?;
     let corpus = read_corpus(Path::new(&args[1]))?;
     let sequence_length = args
         .get(2)
@@ -131,9 +137,11 @@ fn evaluate_command(args: &[String]) -> Result<(), String> {
 }
 
 fn inspect_command(args: &[String]) -> Result<(), String> {
-    let path = args.first().ok_or_else(|| "inspect requires a checkpoint path".to_owned())?;
-    let (model, tokenizer) = load_checkpoint(path)
-        .map_err(|error| format!("cannot load checkpoint: {error}"))?;
+    let path = args
+        .first()
+        .ok_or_else(|| "inspect requires a checkpoint path".to_owned())?;
+    let (model, tokenizer) =
+        load_checkpoint(path).map_err(|error| format!("cannot load checkpoint: {error}"))?;
     let report = serde_json::json!({
         "engine": "AOI Native Transformer",
         "checkpoint_format": aoi_llm::CHECKPOINT_FORMAT_VERSION,
@@ -147,8 +155,11 @@ fn inspect_command(args: &[String]) -> Result<(), String> {
         "parameters": model.config().parameter_count(),
         "weight_format": "FP32"
     });
-    println!("{}", serde_json::to_string_pretty(&report)
-        .map_err(|error| format!("cannot serialize checkpoint information: {error}"))?);
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&report)
+            .map_err(|error| format!("cannot serialize checkpoint information: {error}"))?
+    );
     Ok(())
 }
 
@@ -198,7 +209,8 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             index += 1;
             continue;
         }
-        let value = args.get(index + 1)
+        let value = args
+            .get(index + 1)
             .ok_or_else(|| format!("missing value for {key}"))?;
         match key {
             "--vocab" => options.vocab_size = parse_usize(value, key)?,
@@ -212,7 +224,11 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--warmup-steps" => options.warmup_steps = parse_usize(value, key)?,
             "--learning-rate" => options.learning_rate = parse_f32(value, key)?,
             "--min-learning-rate" => options.min_learning_rate = parse_f32(value, key)?,
-            "--seed" => options.seed = value.parse().map_err(|_| "seed must be an unsigned integer".to_owned())?,
+            "--seed" => {
+                options.seed = value
+                    .parse()
+                    .map_err(|_| "seed must be an unsigned integer".to_owned())?
+            }
             _ => return Err(format!("unknown option: {key}")),
         }
         index += 2;
@@ -244,11 +260,15 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
 }
 
 fn parse_usize(value: &str, name: &str) -> Result<usize, String> {
-    value.parse::<usize>().map_err(|_| format!("{name} must be an unsigned integer"))
+    value
+        .parse::<usize>()
+        .map_err(|_| format!("{name} must be an unsigned integer"))
 }
 
 fn parse_f32(value: &str, name: &str) -> Result<f32, String> {
-    let parsed = value.parse::<f32>().map_err(|_| format!("{name} must be numeric"))?;
+    let parsed = value
+        .parse::<f32>()
+        .map_err(|_| format!("{name} must be numeric"))?;
     if !parsed.is_finite() {
         return Err(format!("{name} must be finite"));
     }
@@ -256,9 +276,13 @@ fn parse_f32(value: &str, name: &str) -> Result<f32, String> {
 }
 
 fn read_corpus(path: &Path) -> Result<String, String> {
-    let metadata = fs::metadata(path).map_err(|error| format!("cannot read corpus metadata: {error}"))?;
+    let metadata =
+        fs::metadata(path).map_err(|error| format!("cannot read corpus metadata: {error}"))?;
     if metadata.len() == 0 || metadata.len() > MAX_CORPUS_BYTES {
-        return Err(format!("corpus must be between 1 byte and {} MiB", MAX_CORPUS_BYTES / 1024 / 1024));
+        return Err(format!(
+            "corpus must be between 1 byte and {} MiB",
+            MAX_CORPUS_BYTES / 1024 / 1024
+        ));
     }
     fs::read_to_string(path).map_err(|error| format!("corpus must be readable UTF-8 text: {error}"))
 }
