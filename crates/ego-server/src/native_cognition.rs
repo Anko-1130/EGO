@@ -1997,7 +1997,6 @@ mod tests {
         assert_eq!(inferred[0].object, "wet");
     }
 
-
     #[test]
     fn forward_chaining_respects_negative_premise_and_conclusion_polarity() {
         let parsed = parse("If rain is not true then ground is not wet.");
