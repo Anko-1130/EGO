@@ -974,7 +974,13 @@ pub fn analyze(input: &str, history: &[String], learning: &LearningState) -> Cog
     let confidence = (0.25 + token_coverage * 0.25 + structure_score + history_score
         + (response_calibration + parsing_calibration) * calibration_strength)
         .clamp(0.0, 0.9);
-    let response = generate_response(&parsed, &knowledge, &inferred_facts, plan.as_ref(), confidence);
+    let response_facts = if learning.reliability("response_composition") < 0.35 {
+        &[][..]
+    } else { inferred_facts.as_slice() };
+    let mut response = generate_response(&parsed, &knowledge, response_facts, plan.as_ref(), confidence);
+    if response_facts.is_empty() && !inferred_facts.is_empty() {
+        response.push_str(" 過去の応答評価を踏まえ、導出候補の提示は控え、根拠のある命題を優先しています。");
+    }
     CognitiveResult { parsed, concepts, knowledge, inferred_facts, contradictions, plan, confidence, response }
 }
 
