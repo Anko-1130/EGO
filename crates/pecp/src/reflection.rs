@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use pathos_core::{EmotionChannels, PersonalityTraits};
+use pathos::{EmotionChannels, PersonalityTraits};
 
 use crate::ledger::ExperienceRecord;
 
@@ -226,7 +226,7 @@ mod tests {
     use crate::ledger::{
         AffectVector, ExperienceInput, ExperienceLedger, ExperienceRecord, MemoryRecallStats,
     };
-    use pathos_core::{AffectEvent, AppraisalContext};
+    use pathos::{AffectEvent, AppraisalContext};
 
     fn input(id: &str, index: u64) -> ExperienceInput {
         ExperienceInput {
