@@ -78,11 +78,7 @@ impl fmt::Display for QuboError {
 impl std::error::Error for QuboError {}
 
 impl QuboModel {
-    pub fn new(
-        linear: Vec<f64>,
-        quadratic: Vec<QuboTerm>,
-        offset: f64,
-    ) -> Result<Self, QuboError> {
+    pub fn new(linear: Vec<f64>, quadratic: Vec<QuboTerm>, offset: f64) -> Result<Self, QuboError> {
         if linear.is_empty() {
             return Err(QuboError::EmptyModel);
         }
@@ -111,7 +107,11 @@ impl QuboModel {
                 return Err(QuboError::SelfInteraction);
             }
         }
-        Ok(Self { linear, quadratic, offset })
+        Ok(Self {
+            linear,
+            quadratic,
+            offset,
+        })
     }
 
     pub fn variable_count(&self) -> usize {
@@ -138,11 +138,13 @@ impl QuboModel {
 
     /// Convert x_i in {0,1} to spin s_i in {-1,+1}, using x_i=(1-s_i)/2.
     pub fn to_ising(&self) -> IsingModel {
-        let mut local_fields: Vec<f64> =
-            self.linear.iter().map(|coefficient| -coefficient / 2.0).collect();
+        let mut local_fields: Vec<f64> = self
+            .linear
+            .iter()
+            .map(|coefficient| -coefficient / 2.0)
+            .collect();
         let mut couplings = Vec::with_capacity(self.quadratic.len());
-        let mut offset = self.offset
-            + self.linear.iter().sum::<f64>() / 2.0;
+        let mut offset = self.offset + self.linear.iter().sum::<f64>() / 2.0;
         for term in &self.quadratic {
             offset += term.coefficient / 4.0;
             local_fields[term.left] -= term.coefficient / 4.0;
@@ -153,7 +155,11 @@ impl QuboModel {
                 coefficient: term.coefficient / 4.0,
             });
         }
-        IsingModel { local_fields, couplings, offset }
+        IsingModel {
+            local_fields,
+            couplings,
+            offset,
+        }
     }
 
     /// Minimize the QUBO with bounded, deterministic classical simulated annealing.
@@ -250,7 +256,11 @@ struct XorShift64(u64);
 
 impl XorShift64 {
     fn new(seed: u64) -> Self {
-        Self(if seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { seed })
+        Self(if seed == 0 {
+            0x9E37_79B9_7F4A_7C15
+        } else {
+            seed
+        })
     }
 
     fn next(&mut self) -> u64 {
@@ -284,8 +294,7 @@ mod tests {
         let count = model.variable_count();
         (0usize..(1usize << count))
             .map(|mask| {
-                let bits: Vec<bool> =
-                    (0..count).map(|index| mask & (1 << index) != 0).collect();
+                let bits: Vec<bool> = (0..count).map(|index| mask & (1 << index) != 0).collect();
                 model.energy(&bits).unwrap()
             })
             .fold(f64::INFINITY, f64::min)
@@ -295,9 +304,14 @@ mod tests {
     fn energy_matches_expected_qubo() {
         let model = QuboModel::new(
             vec![-2.0, -1.0],
-            vec![QuboTerm { left: 0, right: 1, coefficient: 4.0 }],
+            vec![QuboTerm {
+                left: 0,
+                right: 1,
+                coefficient: 4.0,
+            }],
             3.0,
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(model.energy(&[true, false]).unwrap(), 1.0);
         assert_eq!(model.energy(&[true, true]).unwrap(), 4.0);
     }
@@ -307,17 +321,27 @@ mod tests {
         let model = QuboModel::new(
             vec![-1.5, 0.25, 2.0],
             vec![
-                QuboTerm { left: 0, right: 1, coefficient: 1.2 },
-                QuboTerm { left: 1, right: 2, coefficient: -0.7 },
+                QuboTerm {
+                    left: 0,
+                    right: 1,
+                    coefficient: 1.2,
+                },
+                QuboTerm {
+                    left: 1,
+                    right: 2,
+                    coefficient: -0.7,
+                },
             ],
             0.4,
-        ).unwrap();
+        )
+        .unwrap();
         let ising = model.to_ising();
         for mask in 0usize..8 {
-            let bits: Vec<bool> =
-                (0..3).map(|index| mask & (1 << index) != 0).collect();
-            let spins: Vec<f64> =
-                bits.iter().map(|active| if *active { -1.0 } else { 1.0 }).collect();
+            let bits: Vec<bool> = (0..3).map(|index| mask & (1 << index) != 0).collect();
+            let spins: Vec<f64> = bits
+                .iter()
+                .map(|active| if *active { -1.0 } else { 1.0 })
+                .collect();
             let mut energy = ising.offset;
             for (index, spin) in spins.iter().enumerate() {
                 energy += ising.local_fields[index] * spin;
@@ -334,10 +358,26 @@ mod tests {
         let model = QuboModel::new(
             vec![-3.0, -2.0, -2.5, -1.0],
             vec![
-                QuboTerm { left: 0, right: 1, coefficient: 5.0 },
-                QuboTerm { left: 1, right: 2, coefficient: 4.0 },
-                QuboTerm { left: 2, right: 3, coefficient: 3.0 },
-                QuboTerm { left: 0, right: 3, coefficient: 2.0 },
+                QuboTerm {
+                    left: 0,
+                    right: 1,
+                    coefficient: 5.0,
+                },
+                QuboTerm {
+                    left: 1,
+                    right: 2,
+                    coefficient: 4.0,
+                },
+                QuboTerm {
+                    left: 2,
+                    right: 3,
+                    coefficient: 3.0,
+                },
+                QuboTerm {
+                    left: 0,
+                    right: 3,
+                    coefficient: 2.0,
+                },
             ],
             0.0,
         ).unwrap();
@@ -360,8 +400,14 @@ mod tests {
             QuboError::InvalidCoefficient
         );
         let model = QuboModel::new(vec![1.0], vec![], 0.0).unwrap();
-        let invalid = AnnealingConfig { final_temperature: 5.0, ..AnnealingConfig::default() };
-        assert_eq!(model.solve(invalid).unwrap_err(), QuboError::InvalidTemperature);
+        let invalid = AnnealingConfig {
+            final_temperature: 5.0,
+            ..AnnealingConfig::default()
+        };
+        assert_eq!(
+            model.solve(invalid).unwrap_err(),
+            QuboError::InvalidTemperature
+        );
         assert_eq!(model.energy(&[]).unwrap_err(), QuboError::InvalidIndex);
     }
 }
