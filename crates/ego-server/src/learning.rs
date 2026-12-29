@@ -219,6 +219,7 @@ pub struct LearningMemoryStore {
 impl LearningMemoryStore {
     pub fn open_file(path: impl AsRef<Path>) -> Result<Self, String> {
         let path = path.as_ref().to_path_buf();
+        recover_interrupted_write(&path)?;
         let entries = match fs::metadata(&path) {
             Ok(metadata) => {
                 if metadata.len() > MAX_FILE_BYTES {
@@ -409,6 +410,14 @@ impl LearningMemoryStore {
         }
 
         let temporary = self.path.with_extension("json.tmp");
+        let backup = self.path.with_extension("json.bak");
+        if backup.exists() && !self.path.exists() {
+            fs::rename(&backup, &self.path)
+                .map_err(|_| "cannot recover previous learning memory")?;
+        } else if backup.exists() {
+            let _ = fs::remove_file(&backup);
+        }
+
         let mut file = OpenOptions::new()
             .create(true)
             .truncate(true)
@@ -419,7 +428,24 @@ impl LearningMemoryStore {
             .and_then(|()| file.sync_all())
             .map_err(|_| "cannot write learning memory")?;
         drop(file);
-        fs::rename(&temporary, &self.path).map_err(|_| "cannot commit learning memory")?;
+
+        let had_previous = self.path.exists();
+        if had_previous {
+            fs::rename(&self.path, &backup)
+                .map_err(|_| "cannot stage previous learning memory")?;
+        }
+        if fs::rename(&temporary, &self.path).is_err() {
+            if had_previous {
+                let _ = fs::rename(&backup, &self.path);
+            }
+            let _ = fs::remove_file(&temporary);
+            return Err("cannot commit learning memory".into());
+        }
+        if had_previous {
+            // The new file is committed; a stale backup is safe to clean up
+            // later if the filesystem temporarily refuses deletion.
+            let _ = fs::remove_file(&backup);
+        }
         Ok(())
     }
 }
@@ -443,6 +469,22 @@ pub async fn extract_dialogue_learning(
         serde_json::from_str(json).map_err(|_| ProviderError::InvalidResponse)?;
     learning.sanitize();
     Ok(learning)
+}
+
+fn recover_interrupted_write(path: &Path) -> Result<(), String> {
+    let backup = path.with_extension("json.bak");
+    let temporary = path.with_extension("json.tmp");
+
+    if !path.exists() && backup.exists() {
+        fs::rename(&backup, path).map_err(|_| "cannot recover learning memory backup")?;
+    } else if path.exists() && backup.exists() {
+        let _ = fs::remove_file(&backup);
+    }
+
+    if temporary.exists() {
+        let _ = fs::remove_file(temporary);
+    }
+    Ok(())
 }
 
 fn extract_json(raw: &str) -> Option<&str> {
