@@ -17,6 +17,7 @@ use crate::sessions::{SessionError, SessionStore, StoredMessage};
 
 pub struct AppState {
     pub provider: Option<OpenAiCompatibleProvider>,
+    pub access_token: Option<String>,
     pub reasoning_policy: ReasoningPolicy,
     pub cognitive: Mutex<PecpCore>,
     pub learning_memory: Mutex<LearningMemoryStore>,
@@ -94,6 +95,7 @@ pub(crate) struct HealthResponse {
     engine: &'static str,
     assistant: &'static str,
     provider_configured: bool,
+    access_protected: bool,
     model: Option<String>,
     ledger_records: usize,
     persistent_memories: usize,
@@ -134,6 +136,7 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<HealthRes
         engine: "AOI",
         assistant: "AOI",
         provider_configured: state.provider.is_some(),
+        access_protected: state.access_token.is_some(),
         model,
         ledger_records,
         persistent_memories,
@@ -142,8 +145,10 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<HealthRes
 
 pub(crate) async fn chat(
     State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
     Json(request): Json<ChatRequest>,
 ) -> ApiResult<ChatResponse> {
+    authorize(&state, &headers)?;
     let provider = state.provider.as_ref().ok_or_else(|| {
         api_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -300,8 +305,10 @@ pub(crate) async fn chat(
 
 pub(crate) async fn feedback(
     State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
     Json(request): Json<FeedbackRequest>,
 ) -> ApiResult<FeedbackResponse> {
+    authorize(&state, &headers)?;
     if request.rating != -1 && request.rating != 1 {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
@@ -404,6 +411,28 @@ pub(crate) async fn feedback(
     }))
 }
 
+fn authorize(state: &AppState, headers: &axum::http::HeaderMap) -> Result<(), (StatusCode, Json<ApiError>)> {
+    let Some(expected) = state.access_token.as_deref() else {
+        return Ok(());
+    };
+    let supplied = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
+    if supplied.is_some_and(|value| constant_time_eq(value.as_bytes(), expected.as_bytes())) {
+        Ok(())
+    } else {
+        Err(api_error(StatusCode::UNAUTHORIZED, "アクセスキーが必要です。画面を再読み込みしてアクセスキーを入力してください。"))
+    }
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    left.iter().zip(right).fold(0_u8, |difference, (a, b)| difference | (a ^ b)) == 0
+}
+
 fn api_error(status: StatusCode, message: &'static str) -> (StatusCode, Json<ApiError>) {
     (status, Json(ApiError { error: message }))
 }
@@ -466,6 +495,7 @@ mod tests {
         let memory_path = root.join("learning-memory.json");
         let state = Arc::new(AppState {
             provider: None,
+            access_token: None,
             reasoning_policy: ReasoningPolicy::Auto,
             cognitive: Mutex::new(PecpCore::in_memory(10).unwrap()),
             learning_memory: Mutex::new(LearningMemoryStore::open_file(&memory_path).unwrap()),
