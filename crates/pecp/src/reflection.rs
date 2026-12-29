@@ -226,8 +226,7 @@ impl SelfReflection {
             anticipation: (feedback[5] / count).clamp(0.0, 1.0),
         };
 
-        let confidence_calibration_error =
-            (confidence_error_sum / count).clamp(0.0, 1.0);
+        let confidence_calibration_error = (confidence_error_sum / count).clamp(0.0, 1.0);
         SelfAssessment {
             sample_count,
             evidence_confidence,
@@ -236,8 +235,7 @@ impl SelfReflection {
             confidence_calibration_error,
             confidence_bias: (confidence_bias_sum / count).clamp(-1.0, 1.0),
             outcome_accuracy: (outcome_accuracy_sum / count).clamp(0.0, 1.0),
-            metacognitive_confidence: (evidence_confidence
-                * (1.0 - confidence_calibration_error))
+            metacognitive_confidence: (evidence_confidence * (1.0 - confidence_calibration_error))
                 .clamp(0.0, 1.0),
             learning_gain: (learning_gain_sum / count).clamp(0.0, 1.0),
             goal_progress: (progress_sum / count).clamp(0.0, 1.0),
@@ -370,8 +368,7 @@ mod tests {
         confident_but_wrong.context.forecast_confidence = 0.98;
         confident_but_wrong.context.expected_outcome_valence = 0.9;
         confident_but_wrong.actual_outcome_valence = -0.9;
-        let over = SelfReflection::default()
-            .evaluate(&[make_record(&confident_but_wrong, 0)]);
+        let over = SelfReflection::default().evaluate(&[make_record(&confident_but_wrong, 0)]);
         assert!(over.confidence_bias > 0.0);
         assert!(over.confidence_calibration_error > 0.5);
         assert!(over.metacognitive_confidence < over.evidence_confidence);
@@ -380,8 +377,7 @@ mod tests {
         uncertain_but_right.context.forecast_confidence = 0.1;
         uncertain_but_right.context.expected_outcome_valence = 0.8;
         uncertain_but_right.actual_outcome_valence = 0.8;
-        let under = SelfReflection::default()
-            .evaluate(&[make_record(&uncertain_but_right, 0)]);
+        let under = SelfReflection::default().evaluate(&[make_record(&uncertain_but_right, 0)]);
         assert!(under.confidence_bias < 0.0);
         assert!(under.outcome_accuracy > over.outcome_accuracy);
     }
