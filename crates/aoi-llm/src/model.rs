@@ -557,14 +557,25 @@ impl QuantizedEmbedding {
                 "hidden state does not match quantized embedding width".into(),
             ));
         }
+        let (quantized_hidden, activation_scale) = quantize_activation(hidden)?;
         let mut logits = vec![0.0; self.vocab_size];
         for (token, logit) in logits.iter_mut().enumerate() {
             let start = token * self.hidden_size;
-            let mut sum = 0.0f32;
-            for (dimension, hidden_value) in hidden.iter().copied().enumerate() {
-                sum += hidden_value * self.values[start + dimension] as f32;
+            let mut accumulator = 0i64;
+            for (dimension, hidden_value) in quantized_hidden.iter().copied().enumerate() {
+                let product = (hidden_value as i64)
+                    .checked_mul(self.values[start + dimension] as i64)
+                    .ok_or_else(|| ModelError::Tensor("INT8 output projection overflow".into()))?;
+                accumulator = accumulator
+                    .checked_add(product)
+                    .ok_or_else(|| ModelError::Tensor("INT8 output accumulator overflow".into()))?;
             }
-            *logit = sum * self.row_scales[token];
+            *logit = accumulator as f32 * activation_scale * self.row_scales[token];
+        }
+        if logits.iter().any(|value| !value.is_finite()) {
+            return Err(ModelError::Tensor(
+                "quantized integer output projection produced non-finite logits".into(),
+            ));
         }
         Ok(logits)
     }
@@ -644,6 +655,30 @@ fn empty_kv_caches(layer_count: usize) -> Vec<LayerKvCache> {
     (0..layer_count).map(|_| LayerKvCache::default()).collect()
 }
 
+fn quantize_activation(input: &[f32]) -> Result<(Vec<i8>, f32), ModelError> {
+    if input.is_empty() || input.iter().any(|value| !value.is_finite()) {
+        return Err(ModelError::InvalidInput(
+            "activation vector is empty or contains non-finite values".into(),
+        ));
+    }
+    let maximum = input
+        .iter()
+        .map(|value| value.abs())
+        .fold(0.0f32, f32::max);
+    let scale = if maximum == 0.0 {
+        1.0
+    } else {
+        (maximum / 127.0).max(f32::MIN_POSITIVE)
+    };
+    let quantized = input
+        .iter()
+        .map(|value| (value / scale).round().clamp(-127.0, 127.0) as i8)
+        .collect();
+    Ok((quantized, scale))
+}
+
+/// Portable scalar INT8 x INT8 dot reference with checked INT64 accumulation.
+/// ARM NEON / architecture-specific kernels must match this implementation.
 fn linear(input: &[f32], weights: &QuantizedMatrix) -> Result<Vec<f32>, ModelError> {
     if input.len() != weights.rows
         || weights.values.len() != weights.rows.saturating_mul(weights.cols)
@@ -653,19 +688,27 @@ fn linear(input: &[f32], weights: &QuantizedMatrix) -> Result<Vec<f32>, ModelErr
             "quantized linear input or weight shape mismatch".into(),
         ));
     }
-    let mut output = vec![0.0; weights.cols];
-    for (input_index, input_value) in input.iter().copied().enumerate() {
+    let (quantized_input, activation_scale) = quantize_activation(input)?;
+    let mut accumulators = vec![0i64; weights.cols];
+    for (input_index, input_value) in quantized_input.iter().copied().enumerate() {
         let row_start = input_index * weights.cols;
-        for output_index in 0..weights.cols {
-            output[output_index] += input_value * weights.values[row_start + output_index] as f32;
+        for (output_index, accumulator) in accumulators.iter_mut().enumerate() {
+            let product = (input_value as i64)
+                .checked_mul(weights.values[row_start + output_index] as i64)
+                .ok_or_else(|| ModelError::Tensor("INT8 dot product overflow".into()))?;
+            *accumulator = accumulator
+                .checked_add(product)
+                .ok_or_else(|| ModelError::Tensor("INT8 dot accumulator overflow".into()))?;
         }
     }
-    for (value, scale) in output.iter_mut().zip(weights.scales.iter()) {
-        *value *= scale;
-    }
+    let output: Vec<f32> = accumulators
+        .iter()
+        .zip(weights.scales.iter())
+        .map(|(accumulator, scale)| *accumulator as f32 * activation_scale * scale)
+        .collect();
     if output.iter().any(|value| !value.is_finite()) {
         return Err(ModelError::Tensor(
-            "quantized linear projection produced non-finite values".into(),
+            "quantized integer projection produced non-finite values".into(),
         ));
     }
     Ok(output)
@@ -1217,6 +1260,16 @@ mod tests {
             .map(|(_, tensor)| tensor.data().len() * std::mem::size_of::<f32>())
             .sum::<usize>();
         assert!(quantized.storage_bytes() * 5 < original_bytes * 3);
+    }
+
+    #[test]
+    fn int8_activation_quantization_handles_zero_and_rejects_non_finite_values() {
+        let (zero, scale) = quantize_activation(&[0.0, 0.0, 0.0]).unwrap();
+        assert_eq!(zero, vec![0, 0, 0]);
+        assert_eq!(scale, 1.0);
+        assert!(quantize_activation(&[f32::NAN]).is_err());
+        assert!(quantize_activation(&[f32::INFINITY]).is_err());
+        assert!(quantize_activation(&[]).is_err());
     }
 
     #[test]
