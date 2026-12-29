@@ -205,6 +205,7 @@ struct MemoryEntry {
     source_message_id: String,
     evidence_quote: String,
     usefulness_feedback: f32,
+    feedback_rating: Option<i8>,
     created_at_ms: u64,
     updated_at_ms: u64,
     reinforcement_count: u32,
@@ -330,6 +331,7 @@ impl LearningMemoryStore {
                 source_message_id: source_message_id.to_owned(),
                 evidence_quote: candidate.evidence_quote.trim().to_owned(),
                 usefulness_feedback: 0.0,
+                feedback_rating: None,
                 created_at_ms: now,
                 updated_at_ms: now,
                 reinforcement_count: 1,
@@ -373,8 +375,12 @@ impl LearningMemoryStore {
             .iter_mut()
             .filter(|entry| entry.source_message_id == source_message_id)
         {
+            if entry.feedback_rating.is_some() {
+                continue;
+            }
             entry.usefulness_feedback =
                 (entry.usefulness_feedback + adjustment).clamp(-0.5, 0.5);
+            entry.feedback_rating = Some(rating);
             entry.updated_at_ms = now_ms();
             changed += 1;
         }
@@ -623,6 +629,7 @@ fn valid_entry(entry: &MemoryEntry) -> bool {
         && !contains_sensitive_material(&entry.evidence_quote)
         && entry.usefulness_feedback.is_finite()
         && (-0.5..=0.5).contains(&entry.usefulness_feedback)
+        && matches!(entry.feedback_rating, None | Some(-1) | Some(1))
 }
 
 fn contains_sensitive_material(value: &str) -> bool {
@@ -772,9 +779,10 @@ mod tests {
         let confidence = store.entries[0].confidence;
         assert_eq!(store.record_feedback("message-1", -1).unwrap(), 1);
         assert_eq!(store.entries[0].confidence, confidence);
-        assert!(store.entries[0].usefulness_feedback < 0.0);
-        assert_eq!(store.record_feedback("message-1", 1).unwrap(), 1);
-        assert!(store.entries[0].usefulness_feedback < 0.0);
+        let learned_adjustment = store.entries[0].usefulness_feedback;
+        assert!(learned_adjustment < 0.0);
+        assert_eq!(store.record_feedback("message-1", -1).unwrap(), 0);
+        assert_eq!(store.entries[0].usefulness_feedback, learned_adjustment);
         let reopened = LearningMemoryStore::open_file(&path).unwrap();
         assert!(reopened.entries[0].usefulness_feedback < 0.0);
         let _ = fs::remove_file(path);
