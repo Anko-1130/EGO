@@ -2,7 +2,7 @@
 
 ## Implemented runtime path
 
-The training/checkpoint representation remains FP32. During server startup, the local FP32 checkpoint is loaded, converted once into an immutable inference model, and then discarded. The resulting quantized model is shared through Arc between blocking inference workers.
+The training representation remains FP32. AOI now supports two checkpoint paths: FP32 training checkpoints and the compact AOIQ8V01 inference checkpoint. The server detects the format automatically. An FP32 checkpoint is loaded and converted once during startup; an AOIQ8V01 checkpoint is loaded directly into the immutable inference representation without constructing a resident FP32 Transformer. The resulting quantized model is shared through Arc between blocking inference workers.
 
 The decode path uses:
 
@@ -27,7 +27,7 @@ Non-finite source weights are rejected and projection shapes are checked. Norm p
 
 The inference-only weight snapshot stores matrix values as one byte rather than four bytes, plus FP32 scales and FP32 normalization parameters. This substantially reduces the inference snapshot compared with its FP32 equivalent; the exact ratio depends on architecture dimensions and scale overhead.
 
-It does not yet reduce the on-disk checkpoint size: checkpoints still contain FP32 values. Startup temporarily holds the loaded FP32 model while constructing the INT8 copy. Once conversion succeeds, the training model is dropped and the steady-state server keeps the quantized model.
+The AOIQ8V01 checkpoint stores weight payloads as signed INT8 values with FP32 scales and normalization parameters. The CLI can convert an existing FP32 checkpoint with the quantize command. Direct Q8 loading avoids constructing a full FP32 model at startup. Converting from an FP32 source still has a temporary FP32 loading/conversion peak; the direct Q8 path is the preferred route on memory-constrained devices.
 
 The current projection kernel converts INT8 values to FP32 during accumulation. It is weight-compressed inference, not a hardware-accelerated integer GEMM/DOT implementation. Consequently, lower memory traffic is plausible, but lower latency or battery consumption has not been measured or guaranteed.
 
@@ -56,11 +56,11 @@ A candidate is accepted only if it meets the project's predeclared quality floor
 
 ## Next compression stages
 
-1. Quantized checkpoint format: versioned Q8 serialization with integrity checks and backward compatibility for existing FP32 checkpoints. It should load directly into the inference representation to avoid keeping a full FP32 model during startup.
-2. Integer dot kernels: portable scalar reference first, then platform-specific SIMD paths (for example ARM NEON) behind feature detection and equivalence tests. The scalar path remains the correctness reference.
-3. INT4 group-wise weights: group scales and zero-point policy; evaluate quality loss against Q8 and FP32 rather than assuming it is acceptable.
-4. KV-cache quantization: independently quantize keys and values with attention-quality and long-context regression tests.
-5. Architecture efficiency: grouped-query attention, low-rank factorization, structured sparsity, and MPS/tensor-network experiments. Each requires parameter, operation, quality, memory, latency, and energy comparisons.
+1. Integer dot kernels: retain the current FP32-accumulation path as the correctness reference, then add platform-specific SIMD paths (for example ARM NEON) behind feature detection and equivalence tests.
+2. INT4 group-wise weights: group scales and zero-point policy; evaluate quality loss against Q8 and FP32 rather than assuming it is acceptable.
+3. KV-cache quantization: independently quantize keys and values with attention-quality and long-context regression tests.
+4. Architecture efficiency: grouped-query attention, low-rank factorization, structured sparsity, and MPS/tensor-network experiments. Each requires parameter, operation, quality, memory, latency, and energy comparisons.
+
 
 ## Constraints
 
