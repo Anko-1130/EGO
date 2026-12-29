@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::provider::{OpenAiCompatibleProvider, ProviderError};
+use crate::inference::{InferenceError, LocalLanguageModel};
 
 const SCHEMA_VERSION: u16 = 2;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
@@ -569,7 +569,7 @@ impl LearningMemoryStore {
 }
 
 pub async fn extract_dialogue_learning(
-    provider: &OpenAiCompatibleProvider,
+    model: &LocalLanguageModel,
     user_message: &str,
     existing_memory_index: &str,
 ) -> Result<DialogueLearning, ProviderError> {
@@ -577,9 +577,9 @@ pub async fn extract_dialogue_learning(
         "{}\n\nLATEST USER MESSAGE (the only source for evidence_quote):\n{}",
         existing_memory_index, user_message
     );
-    let raw = provider
+    let raw = model
         .complete_with_model(
-            provider.learning_model(),
+            model.learning_model(),
             EXTRACTION_PROMPT,
             &[],
             &extraction_input,
@@ -587,9 +587,9 @@ pub async fn extract_dialogue_learning(
             0.1,
         )
         .await?;
-    let json = extract_json(&raw).ok_or(ProviderError::InvalidResponse)?;
+    let json = extract_json(&raw).ok_or(InferenceError::InvalidResponse)?;
     let mut learning: DialogueLearning =
-        serde_json::from_str(json).map_err(|_| ProviderError::InvalidResponse)?;
+        serde_json::from_str(json).map_err(|_| InferenceError::InvalidResponse)?;
     learning.sanitize();
     Ok(learning)
 }
