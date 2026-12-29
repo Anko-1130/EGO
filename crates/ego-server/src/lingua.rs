@@ -321,6 +321,20 @@ const JAPANESE_LEXICON: &[&str] = &[
     "LINGUA",
     "AOI",
     "EGO",
+    "再",
+    "超",
+    "非",
+    "無",
+    "未",
+    "不",
+    "御",
+    "的",
+    "性",
+    "化",
+    "者",
+    "さん",
+    "ちゃん",
+    "らしさ",
 ];
 
 const JAPANESE_PARTICLES: &[&str] = &[
@@ -691,6 +705,20 @@ fn tokenize_sentence(input: &str, sentence: usize) -> Vec<Morpheme> {
 }
 
 fn classify(word: &str, japanese: bool) -> PartOfSpeech {
+    if ["AOI", "EGO", "PATHOS", "PECP", "LINGUA"].contains(&word) {
+        return PartOfSpeech::ProperNoun;
+    }
+    if ["再", "超", "非", "無", "未", "不", "御"].contains(&word) {
+        return PartOfSpeech::Prefix;
+    }
+    if ["的", "性", "化", "者", "さん", "ちゃん", "らしさ"].contains(&word) {
+        return PartOfSpeech::Suffix;
+    }
+    if ["とても", "非常に", "すぐ", "常に", "必ず", "ゆっくり", "かなり", "only", "just", "very", "really", "quickly", "slowly", "already", "often", "always", "never"]
+        .iter().any(|term| term.eq_ignore_ascii_case(word))
+    {
+        return PartOfSpeech::Adverb;
+    }
     if word.chars().all(|c| c.is_ascii_digit()) {
         return PartOfSpeech::Number;
     }
@@ -1410,6 +1438,13 @@ pub(crate) fn enrich_native(
             })
             .collect();
         parsed.dependencies = Vec::new();
+        for reference in analysis.references.iter().filter(|reference| reference.resolved) {
+            parsed.dependencies.push(DependencyArc {
+                head: reference.antecedent.clone(),
+                dependent: reference.expression.clone(),
+                role: DependencyRole::Coreference,
+            });
+        }
         for frame in &analysis.frames {
             let head = if frame.predicate.is_empty() {
                 "clause"
@@ -1565,6 +1600,15 @@ mod tests {
             .find(|item| item.kind == AmbiguityKind::CaseAttachment)
             .expect("で particle ambiguity");
         assert!(case_ambiguity.alternatives.len() >= 2);
+    }
+
+    #[test]
+    fn japanese_affixes_and_adverbs_receive_distinct_grammatical_tags() {
+        let result = analyze("AOIの再構成能力は非常に重要です。", &[]);
+        assert!(result.morphemes.iter().any(|item| item.pos == PartOfSpeech::ProperNoun));
+        assert!(result.morphemes.iter().any(|item| item.pos == PartOfSpeech::Prefix));
+        assert!(result.morphemes.iter().any(|item| item.pos == PartOfSpeech::Suffix));
+        assert!(result.morphemes.iter().any(|item| item.pos == PartOfSpeech::Adverb));
     }
 
     #[test]
