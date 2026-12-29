@@ -239,6 +239,25 @@ mod tests {
     }
 
     #[test]
+    fn plan_store_persists_user_reported_outcomes_and_enforces_dependencies() {
+        let path = std::env::temp_dir().join(format!("aoi-plan-{}-{}.json",
+            std::process::id(), std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let mut store = PlanStore::open(&path).unwrap();
+        let plan = decompose("research design implement verify", &[], &[], 42);
+        let id = plan.id.clone();
+        store.upsert(plan).unwrap();
+        assert!(store.record_outcome(&id, 1, true, "premature").is_err());
+        store.record_outcome(&id, 0, true, "user confirmed step").unwrap();
+        store.record_outcome(&id, 1, true, "user confirmed next step").unwrap();
+        let reopened = PlanStore::open(&path).unwrap();
+        let restored = &reopened.plans[&id];
+        assert_eq!(restored.steps[0].status, StepStatus::Succeeded);
+        assert_eq!(restored.steps[0].result_source.as_deref(), Some("user_reported"));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn cyclic_plan_is_rejected() {
         let mut plan = decompose("design", &[], &[], 1);
         plan.steps[0].depends_on = vec![0];
