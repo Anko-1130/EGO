@@ -157,6 +157,16 @@ pub enum ReasonCode {
     VerificationPressure,
 }
 
+/// Explainable interactions among simultaneously active affect channels.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct EmotionInteractionProfile {
+    pub cautious_curiosity: f32,
+    pub ambivalence: f32,
+    pub productive_frustration: f32,
+    pub replan_pressure: f32,
+    pub consolidation_readiness: f32,
+}
+
 /// Full internal affect state, split into transient, episode, and baseline layers.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AffectState {
