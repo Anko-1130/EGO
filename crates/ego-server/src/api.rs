@@ -348,7 +348,7 @@ pub(crate) async fn chat(
         memory.context_for(message, &learning.domain_tags)
     };
 
-    let (mut system_prompt, affect, reasoning_control) = {
+    let (affect, reasoning_control) = {
         let mut core = state.cognitive.lock().map_err(|_| {
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -361,32 +361,21 @@ pub(crate) async fn chat(
                 "入力経験を記録できませんでした。",
             )
         })?;
-        build_system_prompt(&core, &learning.signals).map_err(|_| {
+        build_reasoning_control(&core, &learning.signals).map_err(|_| {
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "認知状態を構成できませんでした。",
             )
         })?
     };
-    if !memory_context.is_empty() {
-        system_prompt.push_str("\n\nPERSISTENT USER MEMORY (attributed, not universal facts)\n");
-        system_prompt.push_str(&memory_context);
-    }
-    if !knowledge_context.is_empty() {
-        system_prompt.push_str("\n\nAOI KNOWLEDGE CANDIDATES (evidence-attributed; disputed items are not settled facts)\n");
-        system_prompt.push_str(&knowledge_context);
-    }
-    if !plan_context.is_empty() {
-        system_prompt.push_str("\n\n");
-        system_prompt.push_str(&plan_context);
-    }
 
     let (reply, mut reasoning_telemetry) = reasoning::generate(
         state.reasoning_policy,
-        &system_prompt,
         &conversation.messages,
         message,
         &memory_context,
+        &knowledge_context,
+        &plan_context,
         reasoning_control,
         &learning_state,
     );
