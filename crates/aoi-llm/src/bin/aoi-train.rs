@@ -1,0 +1,273 @@
+use std::env;
+use std::fs;
+use std::path::Path;
+
+use aoi_llm::{
+    evaluate_corpus, load_checkpoint, save_checkpoint, train_corpus, BpeTokenizer,
+    ModelConfig, NativeTransformer, TrainingConfig,
+};
+
+const MAX_CORPUS_BYTES: u64 = 128 * 1024 * 1024;
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("aoi-train: {error}");
+        std::process::exit(2);
+    }
+}
+
+fn run() -> Result<(), String> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("train") => train_command(&args[1..]),
+        Some("evaluate") => evaluate_command(&args[1..]),
+        Some("inspect") => inspect_command(&args[1..]),
+        _ => {
+            print_usage();
+            Err("a command is required".into())
+        }
+    }
+}
+
+fn train_command(args: &[String]) -> Result<(), String> {
+    if args.len() < 2 {
+        print_usage();
+        return Err("train requires a corpus and output checkpoint".into());
+    }
+    let corpus_path = Path::new(&args[0]);
+    let checkpoint_path = Path::new(&args[1]);
+    let options = parse_options(&args[2..])?;
+    let corpus = read_corpus(corpus_path)?;
+
+    let (model, tokenizer, resumed) = if options.resume {
+        let (model, tokenizer) = load_checkpoint(checkpoint_path)
+            .map_err(|error| format!("cannot resume existing checkpoint: {error}"))?;
+        (model, tokenizer, true)
+    } else {
+        if checkpoint_path.exists() {
+            return Err("checkpoint already exists; pass --resume to continue its weights or choose another output path".into());
+        }
+        let tokenizer = BpeTokenizer::train(&corpus, options.vocab_size)
+            .map_err(|error| format!("tokenizer training failed: {error}"))?;
+        let config = ModelConfig {
+            vocab_size: tokenizer.vocab_size(),
+            hidden_size: options.hidden_size,
+            num_layers: options.layers,
+            num_heads: options.heads,
+            intermediate_size: options.hidden_size.saturating_mul(3),
+            max_seq_len: options.context,
+            rms_norm_epsilon: 1.0e-5,
+        };
+        config.validate().map_err(|error| format!("model configuration is invalid: {error}"))?;
+        let model = NativeTransformer::new(config, options.seed)
+            .map_err(|error| format!("model initialization failed: {error}"))?;
+        (model, tokenizer, false)
+    };
+
+    if options.sequence_length > model.config().max_seq_len {
+        return Err("sequence length must not exceed the model context window".into());
+    }
+
+    eprintln!(
+        "{} model: vocab={}, hidden={}, layers={}, heads={}, context={}",
+        if resumed { "Continuing" } else { "Initializing" },
+        tokenizer.vocab_size(),
+        model.config().hidden_size,
+        model.config().num_layers,
+        model.config().num_heads,
+        model.config().max_seq_len
+    );
+    eprintln!(
+        "Parameter count: {} ({:.2} MiB in FP32 weights)",
+        model.config().parameter_count(),
+        model.config().parameter_count() as f64 * 4.0 / 1024.0 / 1024.0
+    );
+    eprintln!("Training corpus bytes: {}", corpus.len());
+
+    let training = TrainingConfig {
+        epochs: options.epochs,
+        sequence_length: options.sequence_length,
+        learning_rate: options.learning_rate,
+        min_learning_rate: options.min_learning_rate,
+        warmup_steps: options.warmup_steps,
+        weight_decay: 0.01,
+        gradient_clip_norm: 1.0,
+        max_steps: options.max_steps,
+        seed: options.seed,
+    };
+    let report = train_corpus(&model, &tokenizer, &corpus, &training)
+        .map_err(|error| format!("training failed: {error}"))?;
+    save_checkpoint(checkpoint_path, &model, &tokenizer)
+        .map_err(|error| format!("cannot save checkpoint: {error}"))?;
+
+    let output = serde_json::to_string_pretty(&report)
+        .map_err(|error| format!("cannot serialize training report: {error}"))?;
+    println!("{output}");
+    eprintln!("Checkpoint saved: {}", checkpoint_path.display());
+    Ok(())
+}
+
+fn evaluate_command(args: &[String]) -> Result<(), String> {
+    if args.len() < 2 {
+        print_usage();
+        return Err("evaluate requires a checkpoint and held-out corpus".into());
+    }
+    let (model, tokenizer) = load_checkpoint(&args[0])
+        .map_err(|error| format!("cannot load checkpoint: {error}"))?;
+    let corpus = read_corpus(Path::new(&args[1]))?;
+    let sequence_length = args
+        .get(2)
+        .map(|value| parse_usize(value, "sequence length"))
+        .transpose()?
+        .unwrap_or(model.config().max_seq_len.min(128));
+    let report = evaluate_corpus(&model, &tokenizer, &corpus, sequence_length)
+        .map_err(|error| format!("evaluation failed: {error}"))?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&report)
+            .map_err(|error| format!("cannot serialize evaluation report: {error}"))?
+    );
+    Ok(())
+}
+
+fn inspect_command(args: &[String]) -> Result<(), String> {
+    let path = args.first().ok_or_else(|| "inspect requires a checkpoint path".to_owned())?;
+    let (model, tokenizer) = load_checkpoint(path)
+        .map_err(|error| format!("cannot load checkpoint: {error}"))?;
+    let report = serde_json::json!({
+        "engine": "AOI Native Transformer",
+        "checkpoint_format": aoi_llm::CHECKPOINT_FORMAT_VERSION,
+        "vocabulary_size": tokenizer.vocab_size(),
+        "bpe_merge_count": tokenizer.merge_count(),
+        "hidden_size": model.config().hidden_size,
+        "layers": model.config().num_layers,
+        "attention_heads": model.config().num_heads,
+        "intermediate_size": model.config().intermediate_size,
+        "context_window": model.config().max_seq_len,
+        "parameters": model.config().parameter_count(),
+        "weight_format": "FP32"
+    });
+    println!("{}", serde_json::to_string_pretty(&report)
+        .map_err(|error| format!("cannot serialize checkpoint information: {error}"))?);
+    Ok(())
+}
+
+struct Options {
+    resume: bool,
+    vocab_size: usize,
+    hidden_size: usize,
+    layers: usize,
+    heads: usize,
+    context: usize,
+    epochs: usize,
+    sequence_length: usize,
+    max_steps: usize,
+    warmup_steps: usize,
+    learning_rate: f32,
+    min_learning_rate: f32,
+    seed: u64,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            resume: false,
+            vocab_size: 1024,
+            hidden_size: 128,
+            layers: 4,
+            heads: 4,
+            context: 256,
+            epochs: 1,
+            sequence_length: 128,
+            max_steps: 0,
+            warmup_steps: 20,
+            learning_rate: 3.0e-4,
+            min_learning_rate: 3.0e-5,
+            seed: 0xA01_2026,
+        }
+    }
+}
+
+fn parse_options(args: &[String]) -> Result<Options, String> {
+    let mut options = Options::default();
+    let mut index = 0usize;
+    while index < args.len() {
+        let key = args[index].as_str();
+        if key == "--resume" {
+            options.resume = true;
+            index += 1;
+            continue;
+        }
+        let value = args.get(index + 1)
+            .ok_or_else(|| format!("missing value for {key}"))?;
+        match key {
+            "--vocab" => options.vocab_size = parse_usize(value, key)?,
+            "--hidden" => options.hidden_size = parse_usize(value, key)?,
+            "--layers" => options.layers = parse_usize(value, key)?,
+            "--heads" => options.heads = parse_usize(value, key)?,
+            "--context" => options.context = parse_usize(value, key)?,
+            "--epochs" => options.epochs = parse_usize(value, key)?,
+            "--sequence-length" => options.sequence_length = parse_usize(value, key)?,
+            "--max-steps" => options.max_steps = parse_usize(value, key)?,
+            "--warmup-steps" => options.warmup_steps = parse_usize(value, key)?,
+            "--learning-rate" => options.learning_rate = parse_f32(value, key)?,
+            "--min-learning-rate" => options.min_learning_rate = parse_f32(value, key)?,
+            "--seed" => options.seed = value.parse().map_err(|_| "seed must be an unsigned integer".to_owned())?,
+            _ => return Err(format!("unknown option: {key}")),
+        }
+        index += 2;
+    }
+    if options.vocab_size < 258
+        || options.vocab_size > 65536
+        || options.hidden_size < 8
+        || options.hidden_size > 2048
+        || options.layers == 0
+        || options.layers > 32
+        || options.heads == 0
+        || options.heads > 32
+        || options.context < 2
+        || options.context > 4096
+        || options.epochs == 0
+        || options.epochs > 100000
+        || options.sequence_length < 2
+        || options.sequence_length > options.context
+        || options.warmup_steps > 10_000_000
+        || !options.learning_rate.is_finite()
+        || options.learning_rate <= 0.0
+        || !options.min_learning_rate.is_finite()
+        || options.min_learning_rate < 0.0
+        || options.min_learning_rate > options.learning_rate
+    {
+        return Err("one or more training options are outside supported bounds".into());
+    }
+    Ok(options)
+}
+
+fn parse_usize(value: &str, name: &str) -> Result<usize, String> {
+    value.parse::<usize>().map_err(|_| format!("{name} must be an unsigned integer"))
+}
+
+fn parse_f32(value: &str, name: &str) -> Result<f32, String> {
+    let parsed = value.parse::<f32>().map_err(|_| format!("{name} must be numeric"))?;
+    if !parsed.is_finite() {
+        return Err(format!("{name} must be finite"));
+    }
+    Ok(parsed)
+}
+
+fn read_corpus(path: &Path) -> Result<String, String> {
+    let metadata = fs::metadata(path).map_err(|error| format!("cannot read corpus metadata: {error}"))?;
+    if metadata.len() == 0 || metadata.len() > MAX_CORPUS_BYTES {
+        return Err(format!("corpus must be between 1 byte and {} MiB", MAX_CORPUS_BYTES / 1024 / 1024));
+    }
+    fs::read_to_string(path).map_err(|error| format!("corpus must be readable UTF-8 text: {error}"))
+}
+
+fn print_usage() {
+    eprintln!(
+        "AOI Native LLM\n\
+         Train:    aoi-train train <corpus.txt> <checkpoint.aoi> [--vocab N] [--hidden N] [--layers N] [--heads N] [--context N] [--epochs N] [--sequence-length N] [--max-steps N] [--learning-rate F] [--min-learning-rate F] [--warmup-steps N] [--seed N] [--resume]\n\
+         Evaluate: aoi-train evaluate <checkpoint.aoi> <held-out.txt> [sequence-length]\n\
+         Inspect:  aoi-train inspect <checkpoint.aoi>"
+    );
+}
