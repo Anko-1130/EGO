@@ -911,7 +911,6 @@ impl QuantizedNativeTransformer {
 
 }
 
-
 fn ones(rows: usize, cols: usize) -> Result<Tensor, ModelError> {
     Ok(Tensor::leaf(vec![1.0; rows * cols], rows, cols)?)
 }
