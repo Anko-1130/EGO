@@ -1387,11 +1387,7 @@ fn atom_negated(atom: &str) -> bool {
     .any(|marker| normalized.contains(marker))
         || normalized.trim_start().starts_with("not ");
 
-    lexical_negation
-        || parse(atom)
-            .clauses
-            .iter()
-            .any(|clause| clause.negated)
+    lexical_negation || parse(atom).clauses.iter().any(|clause| clause.negated)
 }
 
 fn parse_atom(atom: &str) -> (String, String, String) {
