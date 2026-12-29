@@ -33,8 +33,8 @@ impl Default for PersonalityTraits {
 }
 
 impl PersonalityTraits {
-    /// EGO's initial temperament: exploratory and persistent, with deliberate
-    /// caution and enough emotional responsiveness to make appraisal matter.
+    /// AOI's initial temperament: exploratory and persistent, deliberately
+    /// cautious, with pronounced but bounded affective responsiveness.
     pub fn ego_seed() -> Self {
         Self {
             openness: 0.82,
