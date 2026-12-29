@@ -3,7 +3,10 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use crate::model::{ModelConfig, ModelError, NativeTransformer};
+use crate::model::{
+    InferenceLayerWeights, InferenceWeights, ModelConfig, ModelError, NativeTransformer,
+    QuantizedEmbedding, QuantizedMatrix, QuantizedNativeTransformer,
+};
 use crate::tokenizer::BpeTokenizer;
 use crate::CHECKPOINT_FORMAT_VERSION;
 
@@ -259,6 +262,387 @@ pub fn load_checkpoint(
     Ok((model, header.tokenizer))
 }
 
+const QUANTIZED_MAGIC: &[u8; 8] = b"AOIQ8V01";
+
+#[derive(Serialize, Deserialize)]
+struct QuantizedCheckpointHeader {
+    format_version: u32,
+    model_config: ModelConfig,
+    tokenizer: BpeTokenizer,
+    quantization_scheme: String,
+}
+
+/// Save the INT8 inference representation. Existing FP32 checkpoints remain
+/// readable and are never overwritten by this conversion operation unless the
+/// caller explicitly chooses the same destination path.
+pub fn save_quantized_checkpoint(
+    path: impl AsRef<Path>,
+    model: &NativeTransformer,
+    tokenizer: &BpeTokenizer,
+) -> Result<(), CheckpointError> {
+    tokenizer
+        .validate()
+        .map_err(|error| CheckpointError::Tokenizer(error.to_string()))?;
+    if tokenizer.vocab_size() != model.config().vocab_size {
+        return Err(CheckpointError::Invalid(
+            "tokenizer and model vocabulary sizes differ".into(),
+        ));
+    }
+    let quantized = model.quantized_inference()?;
+    let header = QuantizedCheckpointHeader {
+        format_version: 1,
+        model_config: model.config().clone(),
+        tokenizer: tokenizer.clone(),
+        quantization_scheme: "symmetric-int8-per-output-channel-v1".into(),
+    };
+    let encoded_header = serde_json::to_vec(&header).map_err(|error| {
+        CheckpointError::Invalid(format!("cannot serialize quantized checkpoint header: {error}"))
+    })?;
+    if encoded_header.len() > MAX_HEADER_BYTES {
+        return Err(CheckpointError::Invalid(
+            "quantized checkpoint header exceeds size limit".into(),
+        ));
+    }
+
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(QUANTIZED_MAGIC);
+    bytes.extend_from_slice(&(encoded_header.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(&encoded_header);
+    append_i8_values(&mut bytes, &quantized.weights.token_embedding.values)?;
+    append_f32_values(&mut bytes, &quantized.weights.token_embedding.row_scales, true)?;
+    for layer in &quantized.weights.layers {
+        append_f32_values(&mut bytes, &layer.attention_norm, false)?;
+        append_quantized_matrix(&mut bytes, &layer.query)?;
+        append_quantized_matrix(&mut bytes, &layer.key)?;
+        append_quantized_matrix(&mut bytes, &layer.value)?;
+        append_quantized_matrix(&mut bytes, &layer.attention_output)?;
+        append_f32_values(&mut bytes, &layer.mlp_norm, false)?;
+        append_quantized_matrix(&mut bytes, &layer.gate)?;
+        append_quantized_matrix(&mut bytes, &layer.up)?;
+        append_quantized_matrix(&mut bytes, &layer.down)?;
+    }
+    append_f32_values(&mut bytes, &quantized.weights.final_norm, false)?;
+    let checksum = fnv1a64(&bytes);
+    bytes.extend_from_slice(&checksum.to_le_bytes());
+    if bytes.len() as u64 > MAX_CHECKPOINT_BYTES {
+        return Err(CheckpointError::Invalid(
+            "quantized checkpoint exceeds maximum file size".into(),
+        ));
+    }
+    write_checkpoint_atomically(path.as_ref(), &bytes)
+}
+
+/// Load a quantized inference checkpoint directly without reconstructing a
+/// resident FP32 Transformer first.
+pub fn load_quantized_checkpoint(
+    path: impl AsRef<Path>,
+) -> Result<(QuantizedNativeTransformer, BpeTokenizer), CheckpointError> {
+    let bytes = read_checkpoint_bytes(path.as_ref())?;
+    if &bytes[..8] != QUANTIZED_MAGIC {
+        return Err(CheckpointError::Invalid(
+            "quantized checkpoint magic header is invalid".into(),
+        ));
+    }
+    let data_end = verify_checkpoint_checksum(&bytes)?;
+    let (header, mut cursor) = read_quantized_header(&bytes, data_end)?;
+    if header.format_version != 1
+        || header.quantization_scheme != "symmetric-int8-per-output-channel-v1"
+    {
+        return Err(CheckpointError::Invalid(
+            "unsupported quantized checkpoint version or scheme".into(),
+        ));
+    }
+    header.model_config.validate()?;
+    header
+        .tokenizer
+        .validate()
+        .map_err(|error| CheckpointError::Tokenizer(error.to_string()))?;
+    if header.tokenizer.vocab_size() != header.model_config.vocab_size {
+        return Err(CheckpointError::Invalid(
+            "quantized checkpoint tokenizer/model vocabulary mismatch".into(),
+        ));
+    }
+
+    let config = header.model_config;
+    let vocab = config.vocab_size;
+    let hidden = config.hidden_size;
+    let intermediate = config.intermediate_size;
+    let embedding_values = read_i8_values(&bytes, &mut cursor, data_end, checked_product(vocab, hidden)?)?;
+    let embedding_scales = read_f32_values(&bytes, &mut cursor, data_end, vocab, true)?;
+    let token_embedding = QuantizedEmbedding {
+        vocab_size: vocab,
+        hidden_size: hidden,
+        values: embedding_values,
+        row_scales: embedding_scales,
+    };
+    let mut layers = Vec::with_capacity(config.num_layers);
+    for _ in 0..config.num_layers {
+        let attention_norm = read_f32_values(&bytes, &mut cursor, data_end, hidden, false)?;
+        let query = read_quantized_matrix(&bytes, &mut cursor, data_end, hidden, hidden)?;
+        let key = read_quantized_matrix(&bytes, &mut cursor, data_end, hidden, hidden)?;
+        let value = read_quantized_matrix(&bytes, &mut cursor, data_end, hidden, hidden)?;
+        let attention_output = read_quantized_matrix(&bytes, &mut cursor, data_end, hidden, hidden)?;
+        let mlp_norm = read_f32_values(&bytes, &mut cursor, data_end, hidden, false)?;
+        let gate = read_quantized_matrix(&bytes, &mut cursor, data_end, hidden, intermediate)?;
+        let up = read_quantized_matrix(&bytes, &mut cursor, data_end, hidden, intermediate)?;
+        let down = read_quantized_matrix(&bytes, &mut cursor, data_end, intermediate, hidden)?;
+        layers.push(InferenceLayerWeights {
+            attention_norm,
+            query,
+            key,
+            value,
+            attention_output,
+            mlp_norm,
+            gate,
+            up,
+            down,
+        });
+    }
+    let final_norm = read_f32_values(&bytes, &mut cursor, data_end, hidden, false)?;
+    if cursor != data_end {
+        return Err(CheckpointError::Invalid(
+            "quantized checkpoint has unexpected trailing payload".into(),
+        ));
+    }
+    let tokenizer = header.tokenizer;
+    Ok((
+        QuantizedNativeTransformer {
+            config,
+            weights: InferenceWeights {
+                token_embedding,
+                layers,
+                final_norm,
+            },
+        },
+        tokenizer,
+    ))
+}
+
+/// Load either a versioned FP32 training checkpoint or a compact Q8 inference
+/// checkpoint and return the persistent INT8 runtime model.
+pub fn load_inference_checkpoint(
+    path: impl AsRef<Path>,
+) -> Result<(QuantizedNativeTransformer, BpeTokenizer), CheckpointError> {
+    let mut magic = [0u8; 8];
+    File::open(path.as_ref())
+        .and_then(|mut file| file.read_exact(&mut magic))
+        .map_err(io_error)?;
+    if &magic == QUANTIZED_MAGIC {
+        load_quantized_checkpoint(path)
+    } else {
+        let (model, tokenizer) = load_checkpoint(path)?;
+        let inference = model.quantized_inference()?;
+        Ok((inference, tokenizer))
+    }
+}
+
+fn append_i8_values(bytes: &mut Vec<u8>, values: &[i8]) -> Result<(), CheckpointError> {
+    if values.iter().any(|value| *value == i8::MIN) {
+        return Err(CheckpointError::Invalid(
+            "INT8 payload contains the reserved -128 value".into(),
+        ));
+    }
+    bytes.extend(values.iter().map(|value| *value as u8));
+    Ok(())
+}
+
+fn append_f32_values(
+    bytes: &mut Vec<u8>,
+    values: &[f32],
+    positive: bool,
+) -> Result<(), CheckpointError> {
+    for value in values {
+        if !value.is_finite() || (positive && *value <= 0.0) {
+            return Err(CheckpointError::Invalid(
+                "quantized checkpoint contains an invalid floating-point scale or norm".into(),
+            ));
+        }
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    Ok(())
+}
+
+fn append_quantized_matrix(
+    bytes: &mut Vec<u8>,
+    matrix: &QuantizedMatrix,
+) -> Result<(), CheckpointError> {
+    if matrix.rows == 0
+        || matrix.cols == 0
+        || matrix.values.len() != checked_product(matrix.rows, matrix.cols)?
+        || matrix.scales.len() != matrix.cols
+    {
+        return Err(CheckpointError::Invalid(
+            "quantized checkpoint matrix shape is invalid".into(),
+        ));
+    }
+    append_i8_values(bytes, &matrix.values)?;
+    append_f32_values(bytes, &matrix.scales, true)
+}
+
+fn read_checkpoint_bytes(path: &Path) -> Result<Vec<u8>, CheckpointError> {
+    let metadata = fs::metadata(path).map_err(io_error)?;
+    if metadata.len() < 24 || metadata.len() > MAX_CHECKPOINT_BYTES {
+        return Err(CheckpointError::Invalid(
+            "checkpoint size is invalid".into(),
+        ));
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    File::open(path)
+        .map_err(io_error)?
+        .read_to_end(&mut bytes)
+        .map_err(io_error)?;
+    Ok(bytes)
+}
+
+fn verify_checkpoint_checksum(bytes: &[u8]) -> Result<usize, CheckpointError> {
+    if bytes.len() < 24 {
+        return Err(CheckpointError::Invalid("checkpoint is truncated".into()));
+    }
+    let stored = u64::from_le_bytes(
+        bytes[bytes.len() - 8..]
+            .try_into()
+            .map_err(|_| CheckpointError::Invalid("checkpoint checksum is truncated".into()))?,
+    );
+    let data_end = bytes.len() - 8;
+    if fnv1a64(&bytes[..data_end]) != stored {
+        return Err(CheckpointError::Invalid(
+            "checkpoint checksum mismatch".into(),
+        ));
+    }
+    Ok(data_end)
+}
+
+fn read_quantized_header(
+    bytes: &[u8],
+    data_end: usize,
+) -> Result<(QuantizedCheckpointHeader, usize), CheckpointError> {
+    let header_length = u64::from_le_bytes(
+        bytes[8..16]
+            .try_into()
+            .map_err(|_| CheckpointError::Invalid("checkpoint header length is truncated".into()))?,
+    ) as usize;
+    let header_end = 16usize
+        .checked_add(header_length)
+        .ok_or_else(|| CheckpointError::Invalid("checkpoint header offset overflow".into()))?;
+    if header_length > MAX_HEADER_BYTES || header_end > data_end {
+        return Err(CheckpointError::Invalid(
+            "quantized checkpoint header length is invalid".into(),
+        ));
+    }
+    let header = serde_json::from_slice(&bytes[16..header_end]).map_err(|error| {
+        CheckpointError::Invalid(format!("quantized checkpoint header cannot be decoded: {error}"))
+    })?;
+    Ok((header, header_end))
+}
+
+fn checked_product(left: usize, right: usize) -> Result<usize, CheckpointError> {
+    left.checked_mul(right)
+        .ok_or_else(|| CheckpointError::Invalid("quantized tensor size overflow".into()))
+}
+
+fn read_payload<'a>(
+    bytes: &'a [u8],
+    cursor: &mut usize,
+    data_end: usize,
+    length: usize,
+) -> Result<&'a [u8], CheckpointError> {
+    let end = cursor
+        .checked_add(length)
+        .ok_or_else(|| CheckpointError::Invalid("quantized tensor offset overflow".into()))?;
+    if end > data_end {
+        return Err(CheckpointError::Invalid(
+            "quantized checkpoint tensor data is truncated".into(),
+        ));
+    }
+    let slice = &bytes[*cursor..end];
+    *cursor = end;
+    Ok(slice)
+}
+
+fn read_i8_values(
+    bytes: &[u8],
+    cursor: &mut usize,
+    data_end: usize,
+    count: usize,
+) -> Result<Vec<i8>, CheckpointError> {
+    let payload = read_payload(bytes, cursor, data_end, count)?;
+    let values: Vec<i8> = payload.iter().map(|value| *value as i8).collect();
+    if values.iter().any(|value| *value == i8::MIN) {
+        return Err(CheckpointError::Invalid(
+            "quantized tensor contains the reserved -128 value".into(),
+        ));
+    }
+    Ok(values)
+}
+
+fn read_f32_values(
+    bytes: &[u8],
+    cursor: &mut usize,
+    data_end: usize,
+    count: usize,
+    positive: bool,
+) -> Result<Vec<f32>, CheckpointError> {
+    let byte_count = checked_product(count, 4)?;
+    let payload = read_payload(bytes, cursor, data_end, byte_count)?;
+    let mut values = Vec::with_capacity(count);
+    for chunk in payload.chunks_exact(4) {
+        let value = f32::from_le_bytes(chunk.try_into().map_err(|_| {
+            CheckpointError::Invalid("quantized floating-point value is truncated".into())
+        })?);
+        if !value.is_finite() || (positive && value <= 0.0) {
+            return Err(CheckpointError::Invalid(
+                "quantized checkpoint contains an invalid scale or norm".into(),
+            ));
+        }
+        values.push(value);
+    }
+    Ok(values)
+}
+
+fn read_quantized_matrix(
+    bytes: &[u8],
+    cursor: &mut usize,
+    data_end: usize,
+    rows: usize,
+    cols: usize,
+) -> Result<QuantizedMatrix, CheckpointError> {
+    Ok(QuantizedMatrix {
+        rows,
+        cols,
+        values: read_i8_values(bytes, cursor, data_end, checked_product(rows, cols)?)?,
+        scales: read_f32_values(bytes, cursor, data_end, cols, true)?,
+    })
+}
+
+fn write_checkpoint_atomically(path: &Path, bytes: &[u8]) -> Result<(), CheckpointError> {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        fs::create_dir_all(parent).map_err(io_error)?;
+    }
+    let temporary = temporary_path(path);
+    let write_result = (|| {
+        let mut file = File::create(&temporary).map_err(io_error)?;
+        file.write_all(bytes).map_err(io_error)?;
+        file.sync_all().map_err(io_error)?;
+        drop(file);
+        fs::rename(&temporary, path).map_err(io_error)?;
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            if let Ok(directory) = File::open(parent) {
+                let _ = directory.sync_all();
+            }
+        }
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    write_result
+}
 fn temporary_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(format!(".tmp-{}", std::process::id()));
