@@ -172,7 +172,7 @@ pub(crate) async fn chat(
             )
         })?;
         memory
-            .remember(&learning.memories, &user_message_id)
+            .remember(&learning.memories, &user_message_id, message)
             .map_err(|_| {
                 api_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
