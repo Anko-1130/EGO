@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::path::Path;
 
-use pathos_core::{AffectEngine, AffectSnapshot, EmotionChannels, EngineError, IngestResult};
+use pathos::{AffectEngine, AffectSnapshot, EmotionChannels, EngineError, IngestResult};
 
 use crate::ledger::{
     AffectVector, ExperienceInput, ExperienceLedger, ExperienceRecord, LedgerError,
@@ -163,7 +163,7 @@ impl PecpCore {
         self.affect.snapshot()
     }
 
-    pub fn personality(&self) -> pathos_core::PersonalityProfile {
+    pub fn personality(&self) -> pathos::PersonalityProfile {
         self.affect.personality()
     }
 
@@ -196,7 +196,7 @@ impl PecpCore {
 pub enum CoreError {
     Ledger(LedgerError),
     Pathos(EngineError),
-    Personality(pathos_core::PersonalityError),
+    Personality(pathos::PersonalityError),
     ReplayDuplicate(String),
 }
 
@@ -230,8 +230,8 @@ impl From<EngineError> for CoreError {
     }
 }
 
-impl From<pathos_core::PersonalityError> for CoreError {
-    fn from(value: pathos_core::PersonalityError) -> Self {
+impl From<pathos::PersonalityError> for CoreError {
+    fn from(value: pathos::PersonalityError) -> Self {
         Self::Personality(value)
     }
 }
@@ -239,7 +239,7 @@ impl From<pathos_core::PersonalityError> for CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pathos_core::{AffectEvent, AppraisalContext};
+    use pathos::{AffectEvent, AppraisalContext};
 
     fn experience(id: &str, at: u64) -> ExperienceInput {
         ExperienceInput {
