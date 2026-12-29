@@ -3,8 +3,8 @@ use std::fs;
 use std::path::Path;
 
 use aoi_llm::{
-    evaluate_corpus, load_checkpoint, save_checkpoint, train_corpus, BpeTokenizer, ModelConfig,
-    NativeTransformer, TrainingConfig,
+    chat_corpus_text, evaluate_chat_corpus, evaluate_corpus, load_checkpoint, save_checkpoint,
+    train_chat_corpus, train_corpus, BpeTokenizer, ModelConfig, NativeTransformer, TrainingConfig,
 };
 
 const MAX_CORPUS_BYTES: u64 = 128 * 1024 * 1024;
@@ -19,8 +19,10 @@ fn main() {
 fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("train") => train_command(&args[1..]),
-        Some("evaluate") => evaluate_command(&args[1..]),
+        Some("train") => train_command(&args[1..], false),
+        Some("train-chat") => train_command(&args[1..], true),
+        Some("evaluate") => evaluate_command(&args[1..], false),
+        Some("evaluate-chat") => evaluate_command(&args[1..], true),
         Some("inspect") => inspect_command(&args[1..]),
         _ => {
             print_usage();
@@ -29,7 +31,7 @@ fn run() -> Result<(), String> {
     }
 }
 
-fn train_command(args: &[String]) -> Result<(), String> {
+fn train_command(args: &[String], chat_mode: bool) -> Result<(), String> {
     if args.len() < 2 {
         print_usage();
         return Err("train requires a corpus and output checkpoint".into());
@@ -47,7 +49,12 @@ fn train_command(args: &[String]) -> Result<(), String> {
         if checkpoint_path.exists() {
             return Err("checkpoint already exists; pass --resume to continue its weights or choose another output path".into());
         }
-        let tokenizer = BpeTokenizer::train(&corpus, options.vocab_size)
+        let tokenizer_source = if chat_mode {
+            chat_corpus_text(&corpus).map_err(|error| format!("chat corpus is invalid: {error}"))?
+        } else {
+            corpus.clone()
+        };
+        let tokenizer = BpeTokenizer::train(&tokenizer_source, options.vocab_size)
             .map_err(|error| format!("tokenizer training failed: {error}"))?;
         let config = ModelConfig {
             vocab_size: tokenizer.vocab_size(),
@@ -101,8 +108,11 @@ fn train_command(args: &[String]) -> Result<(), String> {
         max_steps: options.max_steps,
         seed: options.seed,
     };
-    let report = train_corpus(&model, &tokenizer, &corpus, &training)
-        .map_err(|error| format!("training failed: {error}"))?;
+    let report = if chat_mode {
+        train_chat_corpus(&model, &tokenizer, &corpus, &training)
+    } else {
+        train_corpus(&model, &tokenizer, &corpus, &training)
+    }.map_err(|error| format!("training failed: {error}"))?;
     save_checkpoint(checkpoint_path, &model, &tokenizer)
         .map_err(|error| format!("cannot save checkpoint: {error}"))?;
 
@@ -113,7 +123,7 @@ fn train_command(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn evaluate_command(args: &[String]) -> Result<(), String> {
+fn evaluate_command(args: &[String], chat_mode: bool) -> Result<(), String> {
     if args.len() < 2 {
         print_usage();
         return Err("evaluate requires a checkpoint and held-out corpus".into());
@@ -126,8 +136,11 @@ fn evaluate_command(args: &[String]) -> Result<(), String> {
         .map(|value| parse_usize(value, "sequence length"))
         .transpose()?
         .unwrap_or(model.config().max_seq_len.min(128));
-    let report = evaluate_corpus(&model, &tokenizer, &corpus, sequence_length)
-        .map_err(|error| format!("evaluation failed: {error}"))?;
+    let report = if chat_mode {
+        evaluate_chat_corpus(&model, &tokenizer, &corpus, sequence_length)
+    } else {
+        evaluate_corpus(&model, &tokenizer, &corpus, sequence_length)
+    }.map_err(|error| format!("evaluation failed: {error}"))?;
     println!(
         "{}",
         serde_json::to_string_pretty(&report)
@@ -290,8 +303,10 @@ fn read_corpus(path: &Path) -> Result<String, String> {
 fn print_usage() {
     eprintln!(
         "AOI Native LLM\n\
-         Train:    aoi-train train <corpus.txt> <checkpoint.aoi> [--vocab N] [--hidden N] [--layers N] [--heads N] [--context N] [--epochs N] [--sequence-length N] [--max-steps N] [--learning-rate F] [--min-learning-rate F] [--warmup-steps N] [--seed N] [--resume]\n\
-         Evaluate: aoi-train evaluate <checkpoint.aoi> <held-out.txt> [sequence-length]\n\
+         Train:       aoi-train train <corpus.txt> <checkpoint.aoi> [options]\\n\\
+         Train chat:  aoi-train train-chat <conversations.jsonl> <checkpoint.aoi> [options]\\n\\
+         Evaluate:    aoi-train evaluate <checkpoint.aoi> <held-out.txt> [sequence-length]\\n\\
+         Evaluate chat: aoi-train evaluate-chat <checkpoint.aoi> <held-out.jsonl> [sequence-length]\\n\\
          Inspect:  aoi-train inspect <checkpoint.aoi>"
     );
 }
