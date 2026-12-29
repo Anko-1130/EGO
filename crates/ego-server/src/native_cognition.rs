@@ -415,7 +415,7 @@ pub fn parse_with_context(input: &str, history: &[String]) -> ParsedUtterance {
     else { Intent::Assertion };
 
     let mut antecedent: Option<(String, String)> = None;
-    for prior in history.iter().rev().take(8) {
+    for prior in history.iter().take(8) {
         let body = prior.split_once(": ").map(|(_, value)| value).unwrap_or(prior);
         let (subject, _, object) = extract_japanese_triplet(body);
         if let Some(value) = object.filter(|s| !s.is_empty()) {
@@ -1047,6 +1047,14 @@ mod tests {
         assert!(!graph.concepts.is_empty());
         assert!(graph.concepts.values().any(|c| !c.evidence.is_empty()));
         assert!(!graph.relations.is_empty());
+    }
+
+    #[test]
+    fn japanese_and_english_hierarchies_produce_typed_edges() {
+        let japanese = form_concepts(&parse("PATHOSは認知制御機構です。"));
+        assert!(japanese.relations.iter().any(|r| r.kind == RelationKind::IsA));
+        let english = form_concepts(&parse("A neural parser is a type of language component."));
+        assert!(english.relations.iter().any(|r| r.kind == RelationKind::IsA));
     }
 
     #[test]
