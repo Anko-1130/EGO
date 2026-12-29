@@ -16,6 +16,18 @@ pub struct ReasoningControl {
     pub curiosity: f32,
     pub alarm: f32,
     pub cognitive_tension: f32,
+    /// Pressure from unresolved evidence and candidate hypotheses.
+    pub epistemic_pressure: f32,
+    /// Confidence that relevant recalled experience is applicable.
+    pub memory_confidence: f32,
+    /// Need to inspect and recalibrate the current reasoning process.
+    pub self_monitoring_need: f32,
+    /// Recent precision-weighted prediction error.
+    pub prediction_error: f32,
+    /// Current estimated cognitive resource demand.
+    pub cognitive_load: f32,
+    /// Precision/gain assigned to incoming evidence.
+    pub attention_precision: f32,
 }
 
 fn drive_strength(drives: &[pathos::Drive], kind: DriveKind) -> f32 {
@@ -187,6 +199,20 @@ pub fn build_system_prompt(
         .affective_complexes_with_social(social)
         .map_err(|error| error.to_string())?;
     let channels = snapshot.state.effective_channels();
+    let traits = core.personality().traits();
+    let assessment = core.last_assessment();
+    let knowledge = core.knowledge_snapshot();
+    let hippocampus = core.hippocampal_snapshot();
+    let neuro = snapshot.state.neuro;
+    let epistemic_pressure = knowledge
+        .recommendations
+        .iter()
+        .map(|item| item.epistemic_pressure * item.confidence.max(0.25))
+        .fold(0.0f32, f32::max)
+        .clamp(0.0, 1.0);
+    let memory_confidence = (hippocampus.mean_salience
+        * (1.0 - hippocampus.reconsolidation_error * 0.5))
+        .clamp(0.0, 1.0);
     let reasoning_control = ReasoningControl {
         exploration: drive_strength(&snapshot.drives, DriveKind::Explore),
         verification: drive_strength(&snapshot.drives, DriveKind::Verify),
@@ -195,10 +221,13 @@ pub fn build_system_prompt(
         curiosity: channels.curiosity.clamp(0.0, 1.0),
         alarm: channels.alarm.clamp(0.0, 1.0),
         cognitive_tension: complexes.cognitive_tension.clamp(0.0, 1.0),
+        epistemic_pressure,
+        memory_confidence,
+        self_monitoring_need: neuro.metacognition.self_monitoring_need,
+        prediction_error: neuro.precision_weighted_surprise,
+        cognitive_load: neuro.homeostasis.cognitive_load,
+        attention_precision: neuro.modulators.attention_precision,
     };
-    let traits = core.personality().traits();
-    let assessment = core.last_assessment();
-    let knowledge = core.knowledge_snapshot();
 
     let drives = snapshot
         .drives
@@ -226,6 +255,28 @@ pub fn build_system_prompt(
                 hypothesis.verification_samples
             )
         })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let unresolved = knowledge
+        .unresolved
+        .iter()
+        .take(5)
+        .map(|item| {
+            format!(
+                "{} [prediction error {:.2}; evidence {:.2}; domains: {}]",
+                item.event_id,
+                item.absolute_error,
+                item.evidence_weight,
+                item.domain_tags.join(", ")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let epistemic_agenda = knowledge
+        .recommendations
+        .iter()
+        .take(4)
+        .map(|item| format!("{:?} priority={:.2} confidence={:.2}: {}", item.drive, item.priority, item.confidence, item.rationale))
         .collect::<Vec<_>>()
         .join("\n");
 
@@ -263,9 +314,17 @@ Personality dispositions (slow, evidence-gated):
 openness={:.3}, persistence={:.3}, caution={:.3}, deliberation={:.3}, frustration_tolerance={:.3}, emotional_reactivity={:.3}
 PECP self-monitoring:
 observations={}, outcome_accuracy={:.3}, risk_calibration={:.3}, confidence_calibration_error={:.3}, metacognitive_confidence={:.3}
+PATHOS regulation:
+self_monitoring_need={:.3}, prediction_error={:.3}, cognitive_load={:.3}, attention_precision={:.3}
+PECP memory:
+working_traces={}, episodic_traces={}, semantic_concepts={}, memory_confidence={:.3}
 Experience ledger records: {}
 Knowledge index: {} domains, {} hypotheses, {} unresolved observations.
 Candidate hypotheses (descriptive associations only; not causal laws):
+{}
+Unresolved high-error observations (investigate; do not assume the prediction or outcome is correct):
+{}
+Epistemic next-step agenda (advisory priorities, not completed actions):
 {}
 "#,
         channels.curiosity,
@@ -301,11 +360,21 @@ Candidate hypotheses (descriptive associations only; not causal laws):
         assessment.risk_calibration,
         assessment.confidence_calibration_error,
         assessment.metacognitive_confidence,
+        neuro.metacognition.self_monitoring_need,
+        neuro.precision_weighted_surprise,
+        neuro.homeostasis.cognitive_load,
+        neuro.modulators.attention_precision,
+        hippocampus.working_traces,
+        hippocampus.episodic_traces,
+        hippocampus.semantic_concepts,
+        memory_confidence,
         core.record_count(),
         knowledge.tracked_domains,
         knowledge.hypothesis_count,
         knowledge.unresolved_count,
-        hypotheses
+        hypotheses,
+        unresolved,
+        epistemic_agenda
     );
 
     Ok((prompt, complexes, reasoning_control))
