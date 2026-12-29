@@ -47,7 +47,6 @@ pub use model::{
 };
 pub use neuro::{HomeostaticState, NeuroState, NeuromodulatorState, OutcomeFeedback};
 pub use observation::{
-    AffectObservation, AffectObserver, DominantAffect, ObservationError,
-    SubjectiveExperienceStatus,
+    AffectObservation, AffectObserver, DominantAffect, ObservationError, SubjectiveExperienceStatus,
 };
 pub use personality::{PersonalityError, PersonalityProfile, PersonalityTraits};
