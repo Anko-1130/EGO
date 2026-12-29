@@ -30,7 +30,7 @@ pub struct ResourceClassification {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionInitiator {
-    AutonomousDrive(pathos_core::DriveKind),
+    AutonomousDrive(pathos::DriveKind),
     ExplicitUserCommand,
 }
 
@@ -605,7 +605,7 @@ mod tests {
             resource_id: "resource".into(),
             action,
             reversible,
-            initiator: ExecutionInitiator::AutonomousDrive(pathos_core::DriveKind::Explore),
+            initiator: ExecutionInitiator::AutonomousDrive(pathos::DriveKind::Explore),
         }
     }
 
