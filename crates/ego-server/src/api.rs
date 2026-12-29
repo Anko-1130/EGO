@@ -9,9 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::cognition::{
-    build_system_prompt, record_explicit_feedback, record_user_observation,
-};
+use crate::cognition::{build_system_prompt, record_explicit_feedback, record_user_observation};
 use crate::learning::{self, DialogueLearning, LearningMemoryStore};
 use crate::provider::{OpenAiCompatibleProvider, ProviderError};
 use crate::reasoning::{self, ReasoningPolicy, ReasoningTelemetry};
