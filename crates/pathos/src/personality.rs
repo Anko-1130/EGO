@@ -42,7 +42,7 @@ impl PersonalityTraits {
             caution: 0.62,
             deliberation: 0.66,
             frustration_tolerance: 0.62,
-            emotional_reactivity: 0.58,
+            emotional_reactivity: 0.82,
         }
     }
 
@@ -224,12 +224,13 @@ mod tests {
     }
 
     #[test]
-    fn ego_seed_is_exploratory_but_not_reckless() {
+    fn ego_seed_is_exploratory_with_strong_but_bounded_affective_sensitivity() {
         let traits = PersonalityProfile::ego_seed().traits();
         assert!(traits.openness > 0.75);
         assert!(traits.persistence > 0.6);
         assert!(traits.caution > 0.5);
         assert!(traits.deliberation > 0.5);
+        assert!(traits.emotional_reactivity >= 0.8);
         traits.validate().unwrap();
     }
 
