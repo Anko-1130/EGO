@@ -3,6 +3,7 @@ mod cognition;
 mod learning;
 mod knowledge;
 mod native_cognition;
+mod planner;
 mod reasoning;
 mod sessions;
 
@@ -22,6 +23,7 @@ use tower_http::services::ServeDir;
 use crate::api::AppState;
 use crate::learning::LearningMemoryStore;
 use crate::knowledge::KnowledgeStore;
+use crate::planner::PlanStore;
 use crate::native_cognition::LearningState;
 use crate::reasoning::ReasoningPolicy;
 use crate::sessions::SessionStore;
@@ -38,6 +40,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let learning_memory = LearningMemoryStore::open_file(data_dir.join("learning-memory.json"))?;
     let native_learning = LearningState::open_file(data_dir.join("native-learning.json"))?;
     let knowledge = KnowledgeStore::open(data_dir.join("knowledge.json"))?;
+    let plans = PlanStore::open(data_dir.join("plans.json"))?;
     let sessions = SessionStore::load(data_dir.join("conversations"))?;
     let reasoning_policy = ReasoningPolicy::from_env()?;
 
@@ -54,6 +57,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         learning_memory: Mutex::new(learning_memory),
         native_learning: Mutex::new(native_learning),
         knowledge: Mutex::new(knowledge),
+        plans: Mutex::new(plans),
         sessions,
     });
 
