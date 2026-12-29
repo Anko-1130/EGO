@@ -21,6 +21,7 @@ pub struct OpenAiCompatibleProvider {
     analyst_model: Option<String>,
     critic_model: Option<String>,
     reviewer_model: Option<String>,
+    learning_model: Option<String>,
 }
 
 #[derive(Debug)]
@@ -49,6 +50,7 @@ impl OpenAiCompatibleProvider {
         let analyst_model = read_optional_model("AOI_ANALYST_MODEL");
         let critic_model = read_optional_model("AOI_CRITIC_MODEL");
         let reviewer_model = read_optional_model("AOI_REVIEW_MODEL");
+        let learning_model = read_optional_model("AOI_LEARNING_MODEL");
 
         let client = Client::builder()
             .connect_timeout(Duration::from_secs(8))
@@ -66,6 +68,7 @@ impl OpenAiCompatibleProvider {
             analyst_model,
             critic_model,
             reviewer_model,
+            learning_model,
         }))
     }
 
@@ -83,6 +86,10 @@ impl OpenAiCompatibleProvider {
 
     pub fn reviewer_model(&self) -> &str {
         self.reviewer_model.as_deref().unwrap_or(&self.model)
+    }
+
+    pub fn learning_model(&self) -> &str {
+        self.learning_model.as_deref().unwrap_or(&self.model)
     }
 
     pub async fn complete_with_options(
