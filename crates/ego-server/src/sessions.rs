@@ -23,6 +23,8 @@ pub struct StoredMessage {
     pub affect: Option<Value>,
     #[serde(default)]
     pub feedback: Option<i8>,
+    #[serde(default)]
+    pub reasoning: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -192,6 +194,9 @@ fn valid_messages(messages: &[StoredMessage]) -> bool {
                 && message.content.len() <= MAX_MESSAGE_BYTES
                 && !message.content.contains('\0')
                 && matches!(message.feedback, None | Some(-1) | Some(1))
+                && message.reasoning.as_ref().map_or(true, |value| {
+                    serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() <= 2048)
+                })
         })
 }
 
@@ -220,6 +225,7 @@ mod tests {
                 content: "hello".into(),
                 affect: None,
                 feedback: None,
+                reasoning: None,
             });
             store.persist(&conversation).await.unwrap();
         }
@@ -238,6 +244,7 @@ mod tests {
             content: "not allowed".into(),
             affect: None,
             feedback: Some(0),
+            reasoning: None,
         };
         assert!(!valid_messages(&[message]));
     }
