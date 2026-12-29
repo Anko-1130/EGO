@@ -2,7 +2,7 @@
 //! Japanese is the primary design target; English is a supported secondary path.
 //! No hosted model, external API, corpus download, or runtime network access is used.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 const MAX_INPUT_CHARS: usize = 12_000;
 const MAX_MORPHEMES: usize = 2_048;
@@ -495,7 +495,7 @@ pub fn analyze(input: &str, history: &[String]) -> LinguaAnalysis {
     let completeness = frames
         .iter()
         .map(|frame| {
-            let mut score = 0.25;
+            let mut score: f32 = 0.25;
             if !frame.predicate.is_empty() {
                 score += 0.35;
             }
