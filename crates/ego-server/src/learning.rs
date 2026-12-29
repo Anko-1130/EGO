@@ -792,6 +792,7 @@ mod tests {
     }
 
     #[test]
+    #[test]
     fn usefulness_feedback_changes_memory_retrieval_order() {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -799,32 +800,28 @@ mod tests {
             .as_nanos();
         let path = std::env::temp_dir().join(format!("aoi-learning-rank-{unique}.json"));
         let mut store = LearningMemoryStore::open_file(&path).unwrap();
+
+        let mut first = candidate("memory.one", "First remembered fact", MemoryKind::Fact);
+        first.tags = vec!["shared-topic".into()];
         store
-            .remember(
-                &[
-                    candidate("memory.one", "First remembered fact", MemoryKind::Fact),
-                    candidate("memory.two", "Second remembered fact", MemoryKind::Fact),
-                ],
-                "message-1",
-                "First remembered fact and Second remembered fact",
-            )
+            .remember(&[first], "message-1", "First remembered fact")
             .unwrap();
         store.record_feedback("message-1", -1).unwrap();
 
-        // Refresh the second item's source in a later user turn, then reward it.
         let mut second = candidate("memory.two", "Second remembered fact", MemoryKind::Fact);
         second.tags = vec!["shared-topic".into()];
         store
-            .remember(
-                &[second],
-                "message-2",
-                "Second remembered fact",
-            )
+            .remember(&[second], "message-2", "Second remembered fact")
             .unwrap();
         store.record_feedback("message-2", 1).unwrap();
 
-        let context = store.context_for("shared-topic", &["認知".into()]);
-        assert!(context.contains("Second remembered fact"));
+        // Remove recency as a tie-breaker so the test isolates feedback weighting.
+        let shared_timestamp = store.entries[0].updated_at_ms;
+        store.entries[1].updated_at_ms = shared_timestamp;
+        let context = store.context_for("shared-topic", &["shared-topic".into()]);
+        let second_position = context.find("Second remembered fact").unwrap();
+        let first_position = context.find("First remembered fact").unwrap();
+        assert!(second_position < first_position);
         let _ = fs::remove_file(path);
     }
 
