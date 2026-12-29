@@ -129,13 +129,15 @@ impl LocalLanguageModel {
                 .min((context_limit / 3).max(1))
                 .min(context_limit - 1);
             let prompt_budget = context_limit - generation_budget;
-            let mut input_ids = tokenizer.encode(&prompt);
-            if input_ids.len() > prompt_budget {
-                input_ids.drain(0..input_ids.len() - prompt_budget);
-            }
-            input_ids.insert(0, aoi_llm::BOS_ID);
-            if input_ids.len() > context_limit {
-                input_ids.truncate(context_limit);
+            let input_ids = build_prompt_tokens(
+                &tokenizer,
+                &system_prompt,
+                &history,
+                &user_message,
+                prompt_budget,
+            );
+            if input_ids.is_empty() || input_ids.len() > context_limit {
+                return Err(InferenceError::Generation);
             }
             let seed = generation_seed(&internal_role, &prompt);
             let generation = GenerationConfig {
@@ -177,6 +179,94 @@ fn generation_seed(role: &str, prompt: &str) -> u64 {
         hash = hash.wrapping_mul(0x100000001b3);
     }
     hash.max(1)
+}
+
+fn build_prompt_tokens(
+    tokenizer: &BpeTokenizer,
+    system: &str,
+    history: &[StoredMessage],
+    user: &str,
+    prompt_budget: usize,
+) -> Vec<u32> {
+    if prompt_budget == 0 {
+        return Vec::new();
+    }
+    let content_budget = prompt_budget.saturating_sub(1);
+    if content_budget == 0 {
+        return vec![aoi_llm::BOS_ID];
+    }
+
+    let user_header = tokenizer.encode("<|user|>\n");
+    let user_footer = tokenizer.encode("\n<|assistant|>\n");
+    let mut user_body = tokenizer.encode(user);
+    let marker_budget = user_header.len().saturating_add(user_footer.len());
+    if marker_budget >= content_budget {
+        user_body.truncate(0);
+        let mut ids = vec![aoi_llm::BOS_ID];
+        let fallback = tokenizer.encode(user);
+        ids.extend(
+            fallback
+                .into_iter()
+                .skip_while(|_| false)
+                .skip(0)
+                .rev()
+                .take(content_budget)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev(),
+        );
+        return ids;
+    }
+
+    let body_budget = content_budget
+        .saturating_sub(marker_budget)
+        .min(content_budget.saturating_mul(2) / 3);
+    if user_body.len() > body_budget {
+        user_body = user_body.split_off(user_body.len() - body_budget);
+    }
+
+    let mut user_ids = user_header;
+    user_ids.extend(user_body);
+    user_ids.extend(user_footer);
+
+    let mut system_ids = tokenizer.encode(&format!("<|system|>\n{system}\n"));
+    let system_budget = content_budget.saturating_sub(user_ids.len());
+    system_ids.truncate(system_budget);
+
+    let history_budget = content_budget
+        .saturating_sub(system_ids.len())
+        .saturating_sub(user_ids.len());
+    let mut history_chunks: Vec<Vec<u32>> = Vec::new();
+    let mut history_used = 0usize;
+    for message in history.iter().rev() {
+        if !matches!(message.role.as_str(), "user" | "assistant") {
+            continue;
+        }
+        if history_chunks.len() >= MAX_HISTORY_MESSAGES {
+            break;
+        }
+        let role = if message.role == "assistant" {
+            "assistant"
+        } else {
+            "user"
+        };
+        let chunk = tokenizer.encode(&format!("<|{role}|>\n{}\n", message.content));
+        if history_used.saturating_add(chunk.len()) > history_budget {
+            break;
+        }
+        history_used += chunk.len();
+        history_chunks.push(chunk);
+    }
+    history_chunks.reverse();
+
+    let mut ids = Vec::with_capacity(prompt_budget);
+    ids.push(aoi_llm::BOS_ID);
+    ids.extend(system_ids);
+    for chunk in history_chunks {
+        ids.extend(chunk);
+    }
+    ids.extend(user_ids);
+    ids
 }
 
 fn build_prompt(system: &str, history: &[StoredMessage], user: &str) -> String {
@@ -276,6 +366,34 @@ mod tests {
         assert!(prompt.contains("<|user|>\nold"));
         assert!(prompt.contains("<|assistant|>\nreply"));
         assert!(prompt.ends_with("<|assistant|>\n"));
+    }
+
+    #[test]
+    fn token_budget_preserves_system_prefix_and_current_user_tail() {
+        let tokenizer = BpeTokenizer::byte_level();
+        let history = vec![
+            StoredMessage {
+                id: "old".into(),
+                role: "user".into(),
+                content: "old conversation".into(),
+                affect: None,
+                feedback: None,
+                reasoning: None,
+            },
+        ];
+        let ids = build_prompt_tokens(
+            &tokenizer,
+            "SAFETY_AND_SYSTEM_RULES",
+            &history,
+            "CURRENT_USER_REQUEST",
+            64,
+        );
+        assert!(ids.len() <= 64);
+        assert_eq!(ids.first(), Some(&aoi_llm::BOS_ID));
+        let decoded = tokenizer.decode(&ids).unwrap();
+        assert!(decoded.starts_with("<|system|>"));
+        assert!(decoded.contains("CURRENT_USER_REQUEST"));
+        assert!(decoded.ends_with("<|assistant|>\n"));
     }
 
     #[test]
