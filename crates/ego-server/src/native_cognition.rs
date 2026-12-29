@@ -320,7 +320,7 @@ pub fn forward_chain(kb: &KnowledgeBase, max_steps: usize) -> Vec<Proposition> {
     let limit = max_steps.min(256);
     while let Some(fact) = queue.pop_front() {
         if inferred.len() >= limit { break; }
-        for rule in &kb.rules {
+        for rule in kb.rules.iter().take(MAX_RULES) {
             if fact.subject == rule.premise_subject && fact.relation == rule.premise_relation
                 && fact.object == rule.premise_object {
                 let next = Proposition {
