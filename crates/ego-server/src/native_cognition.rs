@@ -551,14 +551,14 @@ fn extract_english_triplet(text: &str) -> (Option<String>, Option<String>, Optio
                 Some(words[then_pos + 1..].join(" ")));
         }
     }
+    let joined = lower.join(" ");
     for (phrase, relation) in [(" is a type of ", "is_a"), (" is a kind of ", "is_a"),
         (" is part of ", "part_of"), (" depends on ", "depends_on")] {
-        if let Some(position) = lower.join(" ").find(phrase) {
-            let source = text;
-            let subject = source[..position].trim();
-            let object = source[position + phrase.len()..].trim();
+        if let Some(position) = joined.find(phrase) {
+            let subject = clean_english_phrase(&joined[..position]);
+            let object = clean_english_phrase(&joined[position + phrase.len()..]);
             if !subject.is_empty() && !object.is_empty() {
-                return (Some(subject.into()), Some(relation.into()), Some(object.into()));
+                return (Some(subject), Some(relation.into()), Some(object));
             }
         }
     }
