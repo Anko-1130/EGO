@@ -474,6 +474,7 @@ struct FileJournal {
     file: File,
     lock_path: PathBuf,
     lock_file: Option<File>,
+    poisoned: bool,
 }
 
 impl FileJournal {
@@ -518,6 +519,7 @@ impl FileJournal {
                     file,
                     lock_path,
                     lock_file: Some(lock_file),
+                    poisoned: false,
                 },
                 entries,
             )),
@@ -530,10 +532,25 @@ impl FileJournal {
     }
 
     fn append(&mut self, entry: &LedgerEntry) -> Result<(), LedgerError> {
+        if self.poisoned {
+            return Err(LedgerError::JournalPoisoned);
+        }
+        let original_len = self.file.metadata().map_err(io_error)?.len();
         let mut bytes = serde_json::to_vec(entry).map_err(json_error)?;
         bytes.push(b'\n');
-        self.file.write_all(&bytes).map_err(io_error)?;
-        self.file.sync_data().map_err(io_error)?;
+        let write_result = self
+            .file
+            .write_all(&bytes)
+            .and_then(|()| self.file.sync_data());
+        if let Err(error) = write_result {
+            // Roll back a partial append before allowing another write. If the
+            // rollback itself cannot be made durable, this journal is poisoned.
+            if self.file.set_len(original_len).is_err() || self.file.sync_data().is_err() {
+                self.poisoned = true;
+                return Err(LedgerError::JournalPoisoned);
+            }
+            return Err(io_error(error));
+        }
         Ok(())
     }
 }
@@ -740,6 +757,7 @@ pub enum LedgerError {
     InvalidCapacity,
     CapacityExceeded,
     AlreadyLocked,
+    JournalPoisoned,
     TruncatedTail,
     InvalidEncoding,
     UnsupportedSchema(u16),
