@@ -729,6 +729,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn causal_softmax_uses_only_current_and_previous_positions() {
+        let scores = Tensor::leaf(vec![2.0, 100.0, 0.0, 1.0], 2, 2).unwrap();
+        let probabilities = scores.causal_softmax().unwrap().data();
+        assert_eq!(probabilities[0], 1.0);
+        assert_eq!(probabilities[1], 0.0);
+        assert!((probabilities[2] + probabilities[3] - 1.0).abs() < 1.0e-6);
+        assert!(probabilities[2] > 0.0 && probabilities[3] > 0.0);
+    }
+
+    #[test]
     fn masked_cross_entropy_ignores_prompt_rows_and_gradients() {
         let logits = Tensor::leaf(vec![2.0, 0.0, 0.0, 2.0], 2, 2).unwrap();
         let loss = Tensor::masked_cross_entropy(&logits, &[0, 0], &[true, false]).unwrap();
