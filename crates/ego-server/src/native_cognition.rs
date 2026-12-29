@@ -2197,7 +2197,7 @@ mod tests {
             ..derived
         };
         assert!(is_derived_fact(&conjunctive));
-        assert!(is_derived_fact(&user_statement.clone().clone()) == false || !is_derived_fact(&user_statement));
+        assert!(is_derived_fact(&derived));
         assert!(!is_derived_fact(&user_statement));
     }
 
