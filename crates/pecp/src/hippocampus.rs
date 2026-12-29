@@ -163,7 +163,7 @@ impl HippocampalMemory {
     pub(crate) fn observe_record(&mut self, record: &ExperienceRecord) {
         let event = record.event();
         let affect = record.affect();
-        let prediction_error = ((record.predicted_outcome_valence()
+        let prediction_error = ((record.effective_predicted_outcome_valence()
             - record.actual_outcome_valence())
             .abs()
             * 0.5)
