@@ -81,7 +81,8 @@ pub fn generate(
     let history_text: Vec<String> = history
         .iter()
         .rev()
-        .take(8)
+        .take(32)
+        .rev()
         .map(|m| format!("{}: {}", m.role, truncate(&m.content, 400)))
         .collect();
     let result = native_cognition::analyze(user_message, &history_text, learning);
