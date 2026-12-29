@@ -230,10 +230,19 @@ pub fn generate(
         concept_count: concept_count.min(u16::MAX as usize) as u16,
         contradiction_count: contradiction_count.min(u16::MAX as usize) as u16,
         reference_count: reference_count.min(u16::MAX as usize) as u16,
-        linguistic_morpheme_count: result.parsed.linguistic_morpheme_count.min(u16::MAX as usize) as u16,
-        linguistic_bunsetsu_count: result.parsed.linguistic_bunsetsu_count.min(u16::MAX as usize) as u16,
+        linguistic_morpheme_count: result
+            .parsed
+            .linguistic_morpheme_count
+            .min(u16::MAX as usize) as u16,
+        linguistic_bunsetsu_count: result
+            .parsed
+            .linguistic_bunsetsu_count
+            .min(u16::MAX as usize) as u16,
         linguistic_frame_count: result.parsed.linguistic_frame_count.min(u16::MAX as usize) as u16,
-        linguistic_ambiguity_count: result.parsed.linguistic_ambiguity_count.min(u16::MAX as usize) as u16,
+        linguistic_ambiguity_count: result
+            .parsed
+            .linguistic_ambiguity_count
+            .min(u16::MAX as usize) as u16,
         linguistic_confidence: bounded(result.parsed.linguistic_confidence),
         candidate_strategy_count: candidate_strategy_count.min(u16::MAX as usize) as u16,
         parse_strategy_reliability,
