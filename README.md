@@ -68,7 +68,7 @@ export AOI_LEARNING_MODEL="small-learning-model-id"
 cargo run -p aoi-server
 ```
 
-ブラウザーで `http://127.0.0.1:3030` を開きます。APIキーは環境変数だけで読み込み、ソースコード・ブラウザー・会話履歴へ保存しません。データは既定で `./data/` に保存されます。変更する場合は `AOI_DATA_DIR`、待受ポートを変える場合は `AOI_BIND_ADDRESS`（loopbackアドレス限定）、Webファイルの場所を変える場合は `AOI_WEB_DIR` を指定します。
+ブラウザーで `http://127.0.0.1:3030` を開きます。APIキーは環境変数だけで読み込み、ソースコード・ブラウザー・会話履歴へ保存しません。データは既定で `./data/` に保存されます。変更する場合は `AOI_DATA_DIR`、待受ポートを変える場合は `AOI_BIND_ADDRESS`、Webファイルの場所を変える場合は `AOI_WEB_DIR` を指定します。Renderでは `PORT` がある場合に `0.0.0.0:$PORT` で待ち受けます。公開アドレスへのbindには32文字以上の `AOI_ACCESS_TOKEN` が必須で、チャット・評価APIはBearer認証で保護されます。
 
 ### 対話時の認知ループ
 
