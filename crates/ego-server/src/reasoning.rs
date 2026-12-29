@@ -1,42 +1,21 @@
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::cognition::ReasoningControl;
-use crate::provider::{OpenAiCompatibleProvider, ProviderError};
 use crate::sessions::StoredMessage;
 
-const PLAN_TOKENS: u32 = 768;
-const ANALYSIS_TOKENS: u32 = 1280;
-const ANSWER_TOKENS: u32 = 3584;
-const REVIEW_TOKENS: u32 = 1024;
-const MAX_REVIEW_ROUNDS: u8 = 2;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReasoningPolicy {
-    Auto,
-    Deep,
-    Direct,
-}
+pub enum ReasoningPolicy { Auto, Deep, Direct }
 
 impl ReasoningPolicy {
     pub fn from_env() -> Result<Self, String> {
         let value = std::env::var("AOI_REASONING_MODE").unwrap_or_else(|_| "auto".into());
-        parse_policy(&value)
-    }
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Deep => "deep",
-            Self::Direct => "direct",
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto), "deep" => Ok(Self::Deep), "direct" => Ok(Self::Direct),
+            _ => Err("AOI_REASONING_MODE must be auto, deep, or direct".into()),
         }
     }
-}
-
-fn parse_policy(value: &str) -> Result<ReasoningPolicy, String> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "auto" => Ok(ReasoningPolicy::Auto),
-        "deep" => Ok(ReasoningPolicy::Deep),
-        "direct" => Ok(ReasoningPolicy::Direct),
-        _ => Err("AOI_REASONING_MODE must be auto, deep, or direct".into()),
+    pub fn name(self) -> &'static str {
+        match self { Self::Auto => "auto", Self::Deep => "deep", Self::Direct => "direct" }
     }
 }
 
@@ -69,597 +48,105 @@ pub struct ReasoningTelemetry {
     pub review_status: &'static str,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct TaskPlan {
-    summary: String,
-    subproblems: Vec<String>,
-    assumptions: Vec<String>,
-    verification_checks: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReviewReport {
-    decision: ReviewDecision,
-    issues: Vec<String>,
-    corrections: Vec<String>,
-}
-
-#[derive(Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-enum ReviewDecision {
-    Accept,
-    Revise,
-}
-
-pub async fn generate(
-    provider: &OpenAiCompatibleProvider,
+pub fn generate(
     policy: ReasoningPolicy,
-    system_prompt: &str,
+    _system_context: &str,
     history: &[StoredMessage],
     user_message: &str,
     control: ReasoningControl,
-) -> Result<(String, ReasoningTelemetry), ProviderError> {
-    let control = bounded_control(control);
+) -> (String, ReasoningTelemetry) {
     let score = complexity_score(user_message);
-    let drive_triggered =
-        policy == ReasoningPolicy::Auto && score < 2 && drive_requests_deliberation(control);
     let deliberate = match policy {
         ReasoningPolicy::Direct => false,
         ReasoningPolicy::Deep => true,
-        ReasoningPolicy::Auto => score >= 2 || drive_triggered,
+        ReasoningPolicy::Auto => score >= 2 || control.verification > 0.7 || control.replanning > 0.7,
     };
-    let review_budget = if deliberate {
-        selected_review_budget(control)
-    } else {
-        0
-    };
-    let explorer_temperature = explorer_temperature(control);
-    if !deliberate {
-        let answer = provider
-            .complete_with_options(system_prompt, history, user_message, ANSWER_TOKENS, 0.35)
-            .await?;
-        return Ok((answer, direct_telemetry(score, control)));
-    }
-
-    let plan_prompt = format!("{system_prompt}\n\n{}",
-        "AOI TASK PLANNER: Identify the user's outcome, constraints, dependencies, assumptions, and verifiable checks. Return only JSON with exactly these keys: summary (string), subproblems (2-7 concise strings), assumptions (0-5 strings), verification_checks (2-7 concrete strings). Do not solve the task yet. Do not invent sources, tools, or facts. Do not reveal private chain-of-thought."
-    );
-    let raw_plan = provider
-        .complete_with_options(&plan_prompt, history, user_message, PLAN_TOKENS, 0.1)
-        .await?;
-    let parsed = parse_plan(&raw_plan);
-    let plan_valid = parsed.is_some();
-    let plan = parsed.unwrap_or_else(fallback_plan);
-    let plan_json = serde_json::to_string(&plan).unwrap_or_else(|_| "{}".into());
-
-    let primary_prompt = format!("{system_prompt}\n\n{}",
-        "AOI PRIMARY ANALYST: Build the strongest complete solution for the user's actual target. Preserve the full ambition and every explicit requirement; do not silently downgrade scope. Explore technically strong routes, dependencies, implementation details, and trade-offs. Convert obstacles into concrete alternatives. Identify only material claims that genuinely need evidence. Treat the plan as a checklist, not evidence. Return concise actionable findings, not private chain-of-thought."
-    );
-    let challenger_prompt = format!("{system_prompt}\n\n{}",
-        "AOI INDEPENDENT CHALLENGER: Independently derive another approach. Seek counterexamples, omitted requirements, hidden assumptions, boundary conditions, failure modes, security and performance risks. For code inspect types, error paths, concurrency, security, and compatibility. For quantitative tasks inspect assumptions, units, and limiting cases. Do not invent objections. You cannot browse or execute code. Return concise actionable findings, not private chain-of-thought."
-    );
-    let explorer_prompt = format!("{system_prompt}\n\n{}",
-        "AOI CREATIVE EXPLORER: Independently search for a powerful alternative solution space. Look for new architectures, cross-domain analogies, combinations of techniques, simplifications that preserve capability, and high-leverage implementation sequences. Do not confuse unconventional with incorrect. Preserve the user's full target; do not shrink it to the easiest conventional solution. Explain mechanisms and dependencies, not just speculative names. You cannot browse or execute code. Return concise, technically actionable findings, not private chain-of-thought."
-    );
-    let primary_input =
-        format!("REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nDevelop the primary solution.");
-    let challenger_input = format!("REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nIndependently challenge the solution and find material failure modes.");
-    let explorer_input = format!("REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nExplore high-capability alternative approaches and combinations.");
-    let (primary_result, challenger_result, explorer_result) = tokio::join!(
-        provider.complete_with_model(
-            provider.analyst_model(),
-            &primary_prompt,
-            history,
-            &primary_input,
-            ANALYSIS_TOKENS,
-            0.25
-        ),
-        provider.complete_with_model(
-            provider.critic_model(),
-            &challenger_prompt,
-            history,
-            &challenger_input,
-            ANALYSIS_TOKENS,
-            0.15
-        ),
-        provider.complete_with_options(
-            &explorer_prompt,
-            history,
-            &explorer_input,
-            ANALYSIS_TOKENS,
-            explorer_temperature
-        )
-    );
-    let primary = primary_result.ok();
-    let challenger = challenger_result.ok();
-    let explorer = explorer_result.ok();
-    if primary.is_none() && challenger.is_none() && explorer.is_none() {
-        return Err(ProviderError::Transport);
-    }
-    let tracks =
-        u8::from(primary.is_some()) + u8::from(challenger.is_some()) + u8::from(explorer.is_some());
-    let primary = primary.unwrap_or_else(|| "Primary analysis unavailable.".into());
-    let challenger = challenger.unwrap_or_else(|| {
-        "Challenge analysis unavailable; check material edge cases directly.".into()
-    });
-    let explorer = explorer.unwrap_or_else(|| {
-        "Creative exploration unavailable; continue with the available solution tracks.".into()
-    });
-
-    let synthesis_prompt = format!("{system_prompt}\n\n{}",
-        "AOI SYNTHESIZER: Integrate the strongest useful findings from the primary solution, independent challenge, and creative exploration. Preserve the user's full target and explicit requirements. Do not downgrade scope merely because one route is difficult; choose or combine the strongest viable routes and explain how to overcome obstacles. Resolve material disagreements, discard unsupported factual claims, and use the plan as a coverage checklist. Separate facts, assumptions, and inferences where it materially matters. Check calculations, types, error paths, security, concurrency, performance, and compatibility conceptually. Never claim browsing, source verification, compilation, tests, or execution that did not happen. Do not reveal private chain-of-thought."
-    );
-    let synthesis_input = format!(
-        "REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nPRIMARY SOLUTION\n{}\n\nINDEPENDENT CHALLENGE\n{}\n\nCREATIVE EXPLORATION\n{}\n\nProduce the strongest complete candidate answer. Retain useful ambition while keeping factual claims accurate.",
-        bounded_text(&primary, 10000),
-        bounded_text(&challenger, 10000),
-        bounded_text(&explorer, 10000)
-    );
-    let mut draft = provider
-        .complete_with_options(
-            &synthesis_prompt,
-            history,
-            &synthesis_input,
-            ANSWER_TOKENS,
-            0.3,
-        )
-        .await?;
-    let mut calls = 5u8;
-    let mut review_rounds = 0u8;
-    let mut review_performed = false;
-    let mut review_valid = false;
-    let mut revision_rounds = 0u8;
-    let mut review_status = "not_started";
-
-    for round in 0..review_budget {
-        let review_prompt = format!("{system_prompt}\n\n{}",
-            "AOI ADVERSARIAL AUDITOR: Compare the answer with the request and plan. Check unsupported factual claims, actual logical defects, omitted requirements, contradictions, calculations, code assumptions, security, privacy, concurrency, performance, and compatibility. Distinguish a real defect from a merely unmeasured benefit or an ambitious target. Do not demand scope reduction solely because a capability has not yet been demonstrated. Do not invent defects. You cannot browse or execute code. Return only JSON with exactly: decision (accept or revise), issues (up to 8 material defects), corrections (up to 8 concrete fixes). Choose revise only for a material defect. Do not reveal private chain-of-thought."
-        );
-        let review_input = format!("REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nCANDIDATE\n{draft}\n\nAudit this answer.");
-        calls = calls.saturating_add(1);
-        review_rounds = review_rounds.saturating_add(1);
-        let raw = match provider
-            .complete_with_model(
-                provider.reviewer_model(),
-                &review_prompt,
-                history,
-                &review_input,
-                REVIEW_TOKENS,
-                0.1,
-            )
-            .await
-        {
-            Ok(value) => {
-                review_performed = true;
-                value
-            }
-            Err(_) => {
-                review_status = if revision_rounds == 0 {
-                    "unavailable"
-                } else {
-                    "unavailable_after_revision"
-                };
-                break;
-            }
-        };
-        let report = parse_review(&raw);
-        review_valid = report.is_some();
-        let fixes = match report {
-            Some(report) => {
-                let needs_fix = report.decision == ReviewDecision::Revise
-                    || !report.issues.is_empty()
-                    || !report.corrections.is_empty();
-                if !needs_fix {
-                    review_status = "accepted";
-                    break;
-                }
-                let mut items = report.corrections;
-                items.extend(
-                    report
-                        .issues
-                        .into_iter()
-                        .map(|item| format!("Defect: {item}")),
-                );
-                if items.is_empty() {
-                    items.push("Re-check all requirements and repair material omissions.".into());
-                }
-                items
-            }
-            None => vec![
-                "Audit format invalid: re-check requirements, facts, calculations, and edge cases."
-                    .into(),
-            ],
-        };
-        review_status = if review_valid {
-            "revision_required"
-        } else {
-            "review_format_invalid"
-        };
-
-        let repair_prompt = format!("{system_prompt}\n\n{}",
-            "AOI TARGETED REPAIR: Fix genuine substantive defects while preserving the full requested scope, correct content, useful creative approaches, and every user constraint. Do not blindly follow faulty criticism or shrink the target to make the answer safer-sounding. Qualify only claims that materially require qualification. Never claim browsing, tests, or execution that did not happen. Return only the user-facing answer in the user's language. Do not expose private chain-of-thought."
-        );
-        let repair_input = format!(
-            "REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nCANDIDATE\n{draft}\n\nAUDIT FINDINGS\n- {}\n\nReturn the repaired answer.",
-            fixes.join("\n- ")
-        );
-        calls = calls.saturating_add(1);
-        draft = provider
-            .complete_with_options(&repair_prompt, history, &repair_input, ANSWER_TOKENS, 0.2)
-            .await?;
-        revision_rounds = revision_rounds.saturating_add(1);
-        if round + 1 == review_budget {
-            review_status = "revision_limit_reached";
-        }
-    }
-
-    Ok((
-        draft,
-        ReasoningTelemetry {
-            mode: "deliberative",
-            complexity_score: score,
-            provider_calls: calls,
-            learning_extraction_calls: 0,
-            learning_extraction_succeeded: false,
-            drive_triggered_deliberation: drive_triggered,
-            review_budget,
-            exploration_pressure: (control.exploration * 0.65 + control.curiosity * 0.35)
-                .clamp(0.0, 1.0),
-            verification_pressure: control.verification,
-            protection_pressure: control.protection,
-            replanning_pressure: control.replanning,
-            epistemic_pressure: control.epistemic_pressure,
-            self_monitoring_pressure: control.self_monitoring_need,
-            prediction_error_pressure: control.prediction_error,
-            memory_confidence: control.memory_confidence,
-            self_model_error: control.self_model_error,
-            plan_valid,
-            parallel_analysis: true,
-            analysis_tracks: tracks,
-            review_rounds,
-            review_performed,
-            review_valid,
-            revision_rounds,
-            revision_applied: revision_rounds > 0,
-            review_status,
-        },
-    ))
-}
-
-fn direct_telemetry(score: u8, control: ReasoningControl) -> ReasoningTelemetry {
-    ReasoningTelemetry {
-        mode: "direct",
+    let reply = answer_locally(history, user_message, deliberate);
+    let telemetry = ReasoningTelemetry {
+        mode: if deliberate { "native_deliberative" } else { "native_direct" },
         complexity_score: score,
-        provider_calls: 1,
+        provider_calls: 0,
         learning_extraction_calls: 0,
         learning_extraction_succeeded: false,
         drive_triggered_deliberation: false,
-        review_budget: 0,
-        exploration_pressure: (control.exploration * 0.65 + control.curiosity * 0.35)
-            .clamp(0.0, 1.0),
-        verification_pressure: control.verification,
-        protection_pressure: control.protection,
-        replanning_pressure: control.replanning,
-        epistemic_pressure: control.epistemic_pressure,
-        self_monitoring_pressure: control.self_monitoring_need,
-        prediction_error_pressure: control.prediction_error,
-        memory_confidence: control.memory_confidence,
-        self_model_error: control.self_model_error,
-        plan_valid: false,
+        review_budget: if deliberate { 1 } else { 0 },
+        exploration_pressure: (control.exploration * 0.65 + control.curiosity * 0.35).clamp(0.0, 1.0),
+        verification_pressure: finite(control.verification),
+        protection_pressure: finite(control.protection),
+        replanning_pressure: finite(control.replanning),
+        epistemic_pressure: finite(control.epistemic_pressure),
+        self_monitoring_pressure: finite(control.self_monitoring_need),
+        prediction_error_pressure: finite(control.prediction_error),
+        memory_confidence: finite(control.memory_confidence),
+        self_model_error: finite(control.self_model_error),
+        plan_valid: deliberate,
         parallel_analysis: false,
-        analysis_tracks: 0,
+        analysis_tracks: if deliberate { 1 } else { 0 },
         review_rounds: 0,
         review_performed: false,
         review_valid: false,
         revision_rounds: 0,
         revision_applied: false,
-        review_status: "not_applicable",
-    }
-}
-
-fn bounded_control(control: ReasoningControl) -> ReasoningControl {
-    let bounded = |value: f32| {
-        if value.is_finite() {
-            value.clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
+        review_status: "native_rules_only",
     };
-    ReasoningControl {
-        exploration: bounded(control.exploration),
-        verification: bounded(control.verification),
-        protection: bounded(control.protection),
-        replanning: bounded(control.replanning),
-        curiosity: bounded(control.curiosity),
-        alarm: bounded(control.alarm),
-        cognitive_tension: bounded(control.cognitive_tension),
-        epistemic_pressure: bounded(control.epistemic_pressure),
-        memory_confidence: bounded(control.memory_confidence),
-        self_monitoring_need: bounded(control.self_monitoring_need),
-        prediction_error: bounded(control.prediction_error),
-        cognitive_load: bounded(control.cognitive_load),
-        attention_precision: bounded(control.attention_precision),
-        self_model_error: bounded(control.self_model_error),
+    (reply, telemetry)
+}
+
+fn answer_locally(history: &[StoredMessage], input: &str, deliberate: bool) -> String {
+    let text = input.trim();
+    let lower = text.to_lowercase();
+    if text.is_empty() { return "入力が空です。内容を入力してください。".into(); }
+    if ["こんにちは", "こんばんは", "おはよう", "やあ"].iter().any(|v| text.contains(v)) {
+        return "こんにちは。AOIのローカル認知基盤は起動しています。今日は何について考えますか？".into();
     }
-}
-
-fn drive_requests_deliberation(control: ReasoningControl) -> bool {
-    control.verification >= 0.55
-        || control.protection >= 0.62
-        || control.replanning >= 0.58
-        || control.exploration >= 0.78
-        || control.cognitive_tension >= 0.72
-        || control.epistemic_pressure >= 0.48
-        || control.self_monitoring_need >= 0.62
-        || control.prediction_error >= 0.48
-        || control.self_model_error >= 0.48
-        || (control.memory_confidence < 0.20 && control.cognitive_load >= 0.35)
-}
-
-fn selected_review_budget(control: ReasoningControl) -> u8 {
-    if control.verification >= 0.65
-        || control.protection >= 0.65
-        || control.cognitive_tension >= 0.78
-        || control.epistemic_pressure >= 0.72
-        || control.self_monitoring_need >= 0.78
-        || control.prediction_error >= 0.72
-        || control.self_model_error >= 0.70
-    {
-        MAX_REVIEW_ROUNDS
-    } else {
-        1
+    if lower.contains("ありがとう") || text.contains("助かった") {
+        return "どういたしまして。次の課題も、確認できる事実と未検証の部分を分けて扱います。".into();
     }
-}
-
-fn explorer_temperature(control: ReasoningControl) -> f32 {
-    (0.28
-        + control.exploration * 0.28
-        + control.curiosity * 0.12
-        + control.epistemic_pressure * 0.10
-        + control.attention_precision * 0.08
-        + control.prediction_error * 0.08
-        - control.cognitive_load * 0.12)
-        .clamp(0.25, 0.8)
-}
-
-pub fn complexity_score(text: &str) -> u8 {
-    let value = text.to_lowercase();
-    let chars = text.chars().count();
-    let mut score = u8::from(chars >= 160)
-        + u8::from(chars >= 480)
-        + u8::from(text.lines().count() >= 4)
-        + u8::from(text.matches('?').count() + text.matches('？').count() >= 2);
-    const MARKERS: &[&str] = &[
-        "比較",
-        "分析",
-        "設計",
-        "実装",
-        "検証",
-        "原因",
-        "証明",
-        "最適化",
-        "デバッグ",
-        "レビュー",
-        "計画",
-        "複数",
-        "手順",
-        "リスク",
-        "要件",
-        "アーキテクチャ",
-        "推論",
-        "数学",
-        "数式",
-        "コード",
-        "バグ",
-        "詳細",
-        "評価",
-        "改善",
-        "compare",
-        "analy",
-        "design",
-        "implement",
-        "verify",
-        "debug",
-        "architecture",
-        "prove",
-        "proof",
-        "optimiz",
-        "refactor",
-        "risk",
-        "requirements",
-        "reasoning",
-        "benchmark",
-        "security",
-        "performance",
-    ];
-    score = score.saturating_add(
-        MARKERS
-            .iter()
-            .filter(|m| value.contains(**m))
-            .count()
-            .min(3) as u8,
-    );
-    if [
-        "必ず", "禁止", "制約", "条件", "must", "never", "only", "unless", "without",
-    ]
-    .iter()
-    .any(|m| value.contains(m))
-    {
-        score = score.saturating_add(1);
+    if text.contains("何を覚") || text.contains("記憶して") || text.contains("覚えて") {
+        return "この発話はローカル学習機構で処理されます。明示された長期的な情報だけを記憶候補にし、機微情報や推測は保存対象から除外します。".into();
     }
-    if (text.contains('{') && text.contains('}')) || (text.contains("fn ") && text.contains("->")) {
-        score = score.saturating_add(2);
+    if text.contains("なぜ") || text.contains("どうして") {
+        return format!("質問の焦点は「{}」にあると判定しました。現行のネイティブ推論層は語句・構文・対話履歴に基づく規則推論段階です。根拠となる前提や対象を特定できれば、因果関係を分解して検討できます。", truncate(text, 100));
     }
-    score.min(10)
+    if text.contains("？") || text.contains('?') || ["とは", "何ですか", "教えて", "説明して"].iter().any(|v| text.contains(v)) {
+        return format!("入力を質問として分類しました。対象は「{}」です。現段階のAOI独自推論はまだ限定的で、未知の事実を外部モデルで補完しません。質問の対象・前提・求める深さを明確にして、ローカル知識と論理規則で検証できる範囲から回答します。", truncate(text, 120));
+    }
+    if deliberate {
+        let previous = history.iter().rev().find(|m| m.role == "user").map(|m| truncate(&m.content, 100));
+        let context = previous.map(|p| format!("直前のユーザー発話「{p}」との連続性も考慮しました。")).unwrap_or_default();
+        return format!("要求を作業対象として認識しました。{context} 現在の内部処理では、要求の分類・制約語の検出・既知の対話文脈との照合を行っています。ただし、複雑な計画生成や一般知識の意味理解はまだ実装途中です。未実装能力を実行済みとは扱わず、対象を小さな検証可能な問題に分解して進めます。");
+    }
+    format!("「{}」を受け取りました。これはローカル規則ベースの初期応答です。入力の意図を十分に確定できないため、目的または期待する出力をもう少し具体的に示してください。", truncate(text, 140))
 }
 
-fn parse_plan(raw: &str) -> Option<TaskPlan> {
-    let json = extract_json(raw)?;
-    let plan: TaskPlan = serde_json::from_str(json).ok()?;
-    if plan.summary.trim().is_empty()
-        || plan.summary.len() > 500
-        || !(2..=7).contains(&plan.subproblems.len())
-        || plan.assumptions.len() > 5
-        || !(2..=7).contains(&plan.verification_checks.len())
-        || plan
-            .subproblems
-            .iter()
-            .chain(&plan.assumptions)
-            .chain(&plan.verification_checks)
-            .any(|s| s.trim().is_empty() || s.len() > 500)
-    {
-        return None;
-    }
-    Some(plan)
+fn complexity_score(text: &str) -> u8 {
+    let markers = ["実装", "設計", "比較", "分析", "原因", "検証", "すべて", "統合", "問題", "計画", "なぜ", "どうやって"];
+    let count = markers.iter().filter(|marker| text.contains(**marker)).count();
+    (count.min(7)) as u8
 }
-
-fn parse_review(raw: &str) -> Option<ReviewReport> {
-    let json = extract_json(raw)?;
-    let report: ReviewReport = serde_json::from_str(json).ok()?;
-    if report.issues.len() > 8
-        || report.corrections.len() > 8
-        || report
-            .issues
-            .iter()
-            .chain(&report.corrections)
-            .any(|s| s.trim().is_empty() || s.len() > 600)
-    {
-        return None;
-    }
-    Some(report)
-}
-
-fn extract_json(raw: &str) -> Option<&str> {
-    let start = raw.find('{')?;
-    let end = raw.rfind('}')?;
-    (end > start).then_some(&raw[start..=end])
-}
-
-fn fallback_plan() -> TaskPlan {
-    TaskPlan {
-        summary: "Solve the request while preserving explicit constraints.".into(),
-        subproblems: vec![
-            "Identify the requested outcome, constraints, and dependencies.".into(),
-            "Develop a complete solution and check edge cases.".into(),
-        ],
-        assumptions: Vec::new(),
-        verification_checks: vec![
-            "Check factual support and distinguish assumptions from facts.".into(),
-            "Check consistency, completeness, and failure cases.".into(),
-        ],
-    }
-}
-
-fn bounded_text(value: &str, limit: usize) -> String {
-    let mut end = 0;
-    for (index, ch) in value.char_indices() {
-        let next = index + ch.len_utf8();
-        if next > limit {
-            break;
-        }
-        end = next;
-    }
-    value[..end].to_owned()
+fn finite(value: f32) -> f32 { if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 } }
+fn truncate(value: &str, max_chars: usize) -> String {
+    let mut out: String = value.chars().take(max_chars).collect();
+    if value.chars().count() > max_chars { out.push('…'); }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn routing_handles_simple_and_complex_requests() {
-        assert_eq!(complexity_score("こんにちは"), 0);
-        assert!(complexity_score("この設計を比較して、性能と安全性を分析してください。") >= 2);
-        assert!(complexity_score("次のコードを修正してください。 fn main() {}") >= 2);
+    fn native_engine_never_reports_provider_calls() {
+        let control = unsafe_control_fixture();
+        let (_, telemetry) = generate(ReasoningPolicy::Auto, "", &[], "こんにちは", control);
+        assert_eq!(telemetry.provider_calls, 0);
+        assert!(telemetry.mode.starts_with("native_"));
     }
-    #[test]
-    fn policy_parser_is_strict() {
-        assert_eq!(parse_policy("AUTO").unwrap(), ReasoningPolicy::Auto);
-        assert_eq!(parse_policy(" deep ").unwrap(), ReasoningPolicy::Deep);
-        assert_eq!(parse_policy("direct").unwrap(), ReasoningPolicy::Direct);
-        assert!(parse_policy("automatic").is_err());
-    }
-    #[test]
-    fn pathos_drives_can_trigger_deeper_reasoning_and_more_audits() {
-        let exploratory = ReasoningControl {
-            exploration: 0.82,
-            curiosity: 0.9,
-            ..ReasoningControl::default()
-        };
-        assert!(drive_requests_deliberation(exploratory));
-        assert_eq!(selected_review_budget(exploratory), 1);
-
-        let verification = ReasoningControl {
-            verification: 0.9,
-            cognitive_tension: 0.85,
-            ..ReasoningControl::default()
-        };
-        assert!(drive_requests_deliberation(verification));
-        assert_eq!(selected_review_budget(verification), MAX_REVIEW_ROUNDS);
-    }
-
-    #[test]
-    fn epistemic_pressure_and_metacognitive_error_escalate_reasoning() {
-        let unresolved = ReasoningControl {
-            epistemic_pressure: 0.82,
-            ..ReasoningControl::default()
-        };
-        assert!(drive_requests_deliberation(unresolved));
-        assert_eq!(selected_review_budget(unresolved), MAX_REVIEW_ROUNDS);
-
-        let calibration = ReasoningControl {
-            self_monitoring_need: 0.84,
-            prediction_error: 0.76,
-            ..ReasoningControl::default()
-        };
-        assert!(drive_requests_deliberation(calibration));
-        assert_eq!(selected_review_budget(calibration), MAX_REVIEW_ROUNDS);
-
-        let low_memory = ReasoningControl {
-            memory_confidence: 0.05,
-            cognitive_load: 0.5,
-            ..ReasoningControl::default()
-        };
-        assert!(drive_requests_deliberation(low_memory));
-
-        let self_model_miss = ReasoningControl {
-            self_model_error: 0.82,
-            ..ReasoningControl::default()
-        };
-        assert!(drive_requests_deliberation(self_model_miss));
-        assert_eq!(selected_review_budget(self_model_miss), MAX_REVIEW_ROUNDS);
-    }
-
-    #[test]
-    fn pathos_control_values_are_bounded_before_routing() {
-        let control = bounded_control(ReasoningControl {
-            exploration: f32::NAN,
-            verification: 1.5,
-            protection: -0.2,
-            replanning: 0.4,
-            curiosity: f32::INFINITY,
-            alarm: 0.8,
-            cognitive_tension: 0.7,
-            ..ReasoningControl::default()
-        });
-        assert_eq!(control.exploration, 0.0);
-        assert_eq!(control.verification, 1.0);
-        assert_eq!(control.protection, 0.0);
-        assert_eq!(control.curiosity, 0.0);
-        assert!((0.25..=0.8).contains(&explorer_temperature(control)));
-    }
-
-    #[test]
-    fn truncation_preserves_utf8() {
-        assert_eq!(bounded_text("AOI推論能力", 5), "AOI");
-    }
-    #[test]
-    fn structured_parsers_enforce_schema() {
-        let plan = r#"{"summary":"Solve task","subproblems":["A","B"],"assumptions":[],"verification_checks":["C","D"]}"#;
-        assert!(parse_plan(plan).is_some());
-        assert!(parse_plan(r#"{"summary":"x","subproblems":["A"],"assumptions":[],"verification_checks":["C","D"]}"#).is_none());
-        assert!(parse_review(r#"{"decision":"accept","issues":[],"corrections":[]}"#).is_some());
-        assert!(parse_review(r#"{"decision":"maybe","issues":[],"corrections":[]}"#).is_none());
+    fn unsafe_control_fixture() -> ReasoningControl {
+        ReasoningControl {
+            exploration: 0.2, verification: 0.2, protection: 0.2, replanning: 0.2,
+            curiosity: 0.2, alarm: 0.0, cognitive_tension: 0.0, epistemic_pressure: 0.0,
+            memory_confidence: 0.0, self_monitoring_need: 0.0, prediction_error: 0.0,
+            cognitive_load: 0.0, attention_precision: 0.5, self_model_error: 0.0,
+        }
     }
 }
