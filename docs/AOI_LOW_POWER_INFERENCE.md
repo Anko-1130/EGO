@@ -29,7 +29,7 @@ The inference-only weight snapshot stores matrix values as one byte rather than 
 
 The AOIQ8V01 checkpoint stores weight payloads as signed INT8 values with FP32 scales and normalization parameters. The CLI can convert an existing FP32 checkpoint with the quantize command. Direct Q8 loading avoids constructing a full FP32 model at startup. Converting from an FP32 source still has a temporary FP32 loading/conversion peak; the direct Q8 path is the preferred route on memory-constrained devices.
 
-The current projection kernel dynamically quantizes each activation vector to symmetric INT8, multiplies INT8 activations by INT8 weights, and accumulates into checked INT64 scalar accumulators. Per-channel scales then restore FP32 outputs. This is a portable scalar integer-dot reference, not an ARM NEON or other hardware-accelerated SIMD implementation. Lower memory traffic or lower energy is plausible but has not been measured or guaranteed; activation quantization also adds work and can increase numerical drift.
+The current projection kernel dynamically quantizes each activation vector to symmetric INT8, multiplies INT8 activations by INT8 weights, and accumulates into checked INT64 scalar accumulators. Per-channel scales then restore FP32 outputs. On AArch64, projection uses a baseline NEON implementation (not the optional SDOT extension), so it does not assume ARMv8.2 dot-product support. Output widths not divisible by 16 use a scalar tail; narrow widths and non-AArch64 targets use the scalar checked-INT64 reference. The scalar and NEON accumulation paths share a parity test, and CI cross-compiles the aoi-llm crate for aarch64-unknown-linux-gnu. This is not yet a native Android build or an Xperia XZ1 runtime test. Lower latency or energy per token is plausible but has not been measured or guaranteed; activation quantization also adds work and can increase numerical drift.
 
 ## Correctness gates
 
@@ -56,7 +56,7 @@ A candidate is accepted only if it meets the project's predeclared quality floor
 
 ## Next compression stages
 
-1. ARM NEON integer-dot kernel: retain the scalar INT8×INT8 / INT64 path as the correctness reference, then add runtime-detected SIMD paths (for example NEON widening multiply-accumulate) behind feature detection and equivalence tests. Avoid assuming SDOT support on older ARM cores.
+1. ARM NEON optimization: the baseline widening-multiply NEON path is implemented and cross-compiled in CI. Next, benchmark it on target ARM hardware, profile the scalar activation quantizer, and consider SDOT only behind runtime feature detection. Avoid assuming SDOT support on older ARM cores.
 2. INT4 group-wise weights: group scales and zero-point policy; evaluate quality loss against Q8 and FP32 rather than assuming it is acceptable.
 3. KV-cache quantization: independently quantize keys and values with attention-quality and long-context regression tests.
 4. Architecture efficiency: grouped-query attention, low-rank factorization, structured sparsity, and MPS/tensor-network experiments. Each requires parameter, operation, quality, memory, latency, and energy comparisons.
