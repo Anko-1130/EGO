@@ -334,7 +334,7 @@ where
 
         let authorized = AuthorizedOperation {
             operation_id: request.operation_id.clone(),
-            resource_id: request.resource_id,
+            resource_id: request.resource_id.clone(),
             action: request.action,
             scope: classification.scope,
             owner_id: classification.owner_id,
@@ -346,7 +346,7 @@ where
         // Mark before the executor call. If it reports an error after a partial
         // external effect, PECP will not blindly replay the same operation ID.
         self.remembered_operations
-            .insert(request.operation_id);
+            .insert(request.operation_id.clone());
         let report = self.executor.execute(authorized).map_err(GateError::Executor)?;
         let completed_at_ms = self.clock.now_ms();
         Ok(ExecutedOperation {
@@ -649,7 +649,7 @@ mod tests {
         authority.owner_consent = true;
         let mut gateway = gateway(authority, TestExecutor::default());
         assert_eq!(
-            gateway.execute(request(OperationAction::Read, true)).unwrap(),
+            gateway.execute(request(OperationAction::Read, true)).unwrap().output,
             "executed:op-1"
         );
     }
