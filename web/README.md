@@ -10,6 +10,9 @@
 export EGO_LLM_API_KEY="your-provider-api-key"
 export EGO_LLM_MODEL="your-chat-completions-model"
 export EGO_LLM_BASE_URL="https://api.openai.com/v1"
+export EGO_REASONING_MODE="auto" # auto / deep / direct
+# 任意: 別モデルを反証レビューに使用
+export EGO_LLM_REVIEW_MODEL="review-model-id"
 cargo run -p ego-server
 ```
 
@@ -50,6 +53,16 @@ cargo run -p ego-server
   "conversation_id": "server-generated-uuid",
   "message_id": "assistant-message-uuid",
   "reply": "AOIからの応答",
+  "reasoning": {
+    "mode": "deliberative",
+    "complexity_score": 3,
+    "stages": 4,
+    "plan_created": true,
+    "review_performed": true,
+    "review_valid": true,
+    "revision_applied": true,
+    "review_status": "revision_required"
+  },
   "affect": {
     "wonder": 0.42,
     "awe_like": 0.12,
@@ -77,6 +90,15 @@ cargo run -p ego-server
 ```
 
 `rating` は `1`（役に立った）または `-1`（改善が必要）です。同じ評価の再送は冪等で、反対評価への変更は拒否します。評価は有用性に関するユーザーの明示的信号であり、回答の事実正確性を証明するものではありません。
+
+## 推論モード
+
+- EGO_REASONING_MODE=auto（既定）: 依頼の複雑度を評価し、単純な質問は直接生成、複雑な依頼は最大4段階で処理します。
+- EGO_REASONING_MODE=deep: すべての依頼で計画・回答・レビューを実行します。
+- EGO_REASONING_MODE=direct: すべての依頼を1回の生成で処理します。
+- EGO_LLM_REVIEW_MODEL: 任意。反証レビューで別のモデルIDを使います。未指定時はメインモデルを使います。同じAPIベースURLとAPIキーを共有します。
+
+多段階経路では、計画JSONを作り、回答案を生成し、別のレビュー指示で欠落・矛盾・根拠不足・計算ミス・コード上の問題を探し、必要なら回答を修正します。途中の内部思考文や計画原文はUIへ表示せず、実行した段階数と処理結果だけを示します。別レビュー用モデルを設定すればモデル間レビューになりますが、外部ソース照合や実行検証ではありません。
 
 ## 保存データ
 
