@@ -635,7 +635,7 @@ mod tests {
                 &[candidate(
                     "aoi.name",
                     "AIの名称はAOI",
-                    MemoryKind::Correction
+                    MemoryKind::Correction,
                 )],
                 "message-2",
             )
