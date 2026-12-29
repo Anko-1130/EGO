@@ -686,18 +686,7 @@ fn linear(input: &[f32], weights: &QuantizedMatrix) -> Result<Vec<f32>, ModelErr
         ));
     }
     let (quantized_input, activation_scale) = quantize_activation(input)?;
-    let mut accumulators = vec![0i64; weights.cols];
-    for (input_index, input_value) in quantized_input.iter().copied().enumerate() {
-        let row_start = input_index * weights.cols;
-        for (output_index, accumulator) in accumulators.iter_mut().enumerate() {
-            let product = (input_value as i64)
-                .checked_mul(weights.values[row_start + output_index] as i64)
-                .ok_or_else(|| ModelError::Tensor("INT8 dot product overflow".into()))?;
-            *accumulator = accumulator
-                .checked_add(product)
-                .ok_or_else(|| ModelError::Tensor("INT8 dot accumulator overflow".into()))?;
-        }
-    }
+    let accumulators = linear_accumulators(&quantized_input, weights)?;
     let output: Vec<f32> = accumulators
         .iter()
         .zip(weights.scales.iter())
@@ -709,6 +698,99 @@ fn linear(input: &[f32], weights: &QuantizedMatrix) -> Result<Vec<f32>, ModelErr
         ));
     }
     Ok(output)
+}
+
+/// Dispatch to an ARM64 NEON kernel when available, retaining the scalar
+/// implementation as the portable correctness reference.
+fn linear_accumulators(
+    input: &[i8],
+    weights: &QuantizedMatrix,
+) -> Result<Vec<i64>, ModelError> {
+    #[cfg(target_arch = "aarch64")]
+    {
+        if weights.cols >= 16 && weights.rows <= 131_071 {
+            // SAFETY: Advanced SIMD/NEON is mandatory in the AArch64 execution
+            // environment. ModelConfig bounds the largest projection row count
+            // to 32768, keeping each signed 32-bit lane accumulator in range.
+            return Ok(unsafe { linear_accumulators_neon(input, weights) });
+        }
+    }
+    linear_accumulators_scalar(input, weights)
+}
+
+fn linear_accumulators_scalar(
+    input: &[i8],
+    weights: &QuantizedMatrix,
+) -> Result<Vec<i64>, ModelError> {
+    let mut accumulators = vec![0i64; weights.cols];
+    for (input_index, input_value) in input.iter().copied().enumerate() {
+        let row_start = input_index * weights.cols;
+        for (output_index, accumulator) in accumulators.iter_mut().enumerate() {
+            let product = (input_value as i64)
+                .checked_mul(weights.values[row_start + output_index] as i64)
+                .ok_or_else(|| ModelError::Tensor("INT8 dot product overflow".into()))?;
+            *accumulator = accumulator
+                .checked_add(product)
+                .ok_or_else(|| ModelError::Tensor("INT8 dot accumulator overflow".into()))?;
+        }
+    }
+    Ok(accumulators)
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn linear_accumulators_neon(input: &[i8], weights: &QuantizedMatrix) -> Vec<i64> {
+    use std::arch::aarch64::{
+        vaddq_s32, vdup_n_s8, vdupq_n_s32, vget_high_s16, vget_low_s16, vld1_s8, vmovl_s16,
+        vmull_s8, vst1q_s32,
+    };
+
+    let mut output = vec![0i64; weights.cols];
+    let vector_columns = weights.cols / 16 * 16;
+    for block_start in (0..vector_columns).step_by(16) {
+        let mut accumulators_0 = vdupq_n_s32(0);
+        let mut accumulators_1 = vdupq_n_s32(0);
+        let mut accumulators_2 = vdupq_n_s32(0);
+        let mut accumulators_3 = vdupq_n_s32(0);
+
+        for (row, input_value) in input.iter().copied().enumerate() {
+            let activation = vdup_n_s8(input_value);
+            let row_start = weights.values.as_ptr().add(row * weights.cols + block_start);
+            let first = vmull_s8(activation, vld1_s8(row_start));
+            let second = vmull_s8(activation, vld1_s8(row_start.add(8)));
+
+            accumulators_0 = vaddq_s32(accumulators_0, vmovl_s16(vget_low_s16(first)));
+            accumulators_1 = vaddq_s32(accumulators_1, vmovl_s16(vget_high_s16(first)));
+            accumulators_2 = vaddq_s32(accumulators_2, vmovl_s16(vget_low_s16(second)));
+            accumulators_3 = vaddq_s32(accumulators_3, vmovl_s16(vget_high_s16(second)));
+        }
+
+        let mut lanes_0 = [0i32; 4];
+        let mut lanes_1 = [0i32; 4];
+        let mut lanes_2 = [0i32; 4];
+        let mut lanes_3 = [0i32; 4];
+        vst1q_s32(lanes_0.as_mut_ptr(), accumulators_0);
+        vst1q_s32(lanes_1.as_mut_ptr(), accumulators_1);
+        vst1q_s32(lanes_2.as_mut_ptr(), accumulators_2);
+        vst1q_s32(lanes_3.as_mut_ptr(), accumulators_3);
+
+        for lane in 0..4 {
+            output[block_start + lane] = lanes_0[lane] as i64;
+            output[block_start + 4 + lane] = lanes_1[lane] as i64;
+            output[block_start + 8 + lane] = lanes_2[lane] as i64;
+            output[block_start + 12 + lane] = lanes_3[lane] as i64;
+        }
+    }
+
+    // Keep arbitrary output widths correct; only the aligned prefix is vectorized.
+    for output_index in vector_columns..weights.cols {
+        let mut accumulator = 0i64;
+        for (row, input_value) in input.iter().copied().enumerate() {
+            accumulator += input_value as i64
+                * weights.values[row * weights.cols + output_index] as i64;
+        }
+        output[output_index] = accumulator;
+    }
+    output
 }
 
 fn rms_norm_vector(input: &[f32], weight: &[f32], epsilon: f32) -> Vec<f32> {
@@ -1276,6 +1358,31 @@ mod tests {
         assert!(quantized.values.iter().all(|value| *value == 0));
         assert!(quantized.scales.iter().all(|scale| *scale == 1.0));
         assert_eq!(linear(&[1.0, -2.0, 3.0], &quantized).unwrap(), vec![0.0; 4]);
+    }
+
+    #[test]
+    fn int8_linear_accumulators_match_scalar_reference_for_unaligned_widths() {
+        let rows = 37;
+        let cols = 29;
+        let values: Vec<f32> = (0..rows * cols)
+            .map(|index| ((index * 17 % 251) as f32 - 125.0) / 97.0)
+            .collect();
+        let matrix = QuantizedMatrix::from_tensor(&Tensor::leaf(values, rows, cols).unwrap())
+            .unwrap();
+        let input: Vec<f32> = (0..rows)
+            .map(|index| (index as f32 - 18.0) / 13.0)
+            .collect();
+        let (quantized, scale) = quantize_activation(&input).unwrap();
+        let actual = linear_accumulators(&quantized, &matrix).unwrap();
+        let expected = linear_accumulators_scalar(&quantized, &matrix).unwrap();
+        assert_eq!(actual, expected);
+        let projected = linear(&input, &matrix).unwrap();
+        for (value, accumulator) in projected.iter().zip(expected.iter()) {
+            let reference = *accumulator as f32 * scale;
+            let output_index = projected.iter().position(|candidate| std::ptr::eq(candidate, value)).unwrap();
+            let expected_value = reference * matrix.scales[output_index];
+            assert!((*value - expected_value).abs() < 1.0e-6);
+        }
     }
 
     #[test]
