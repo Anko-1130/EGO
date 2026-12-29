@@ -142,9 +142,24 @@ pub struct Plan {
     pub valid: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum CandidateStatus { Proposed, Validated, Rejected }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuleHypothesis {
+    pub id: String,
+    pub rationale: String,
+    pub supporting_observations: u32,
+    pub failed_observations: u32,
+    pub status: CandidateStatus,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct LearningState {
     pub rule_success: BTreeMap<String, (u32, u32)>,
+    pub strategy_success: BTreeMap<String, (u32, u32)>,
+    pub failure_patterns: BTreeMap<String, u32>,
+    pub candidate_rules: BTreeMap<String, RuleHypothesis>,
     pub revision_count: u64,
     path: PathBuf,
 }
@@ -153,12 +168,20 @@ pub struct LearningState {
 struct LearningFile {
     schema_version: u16,
     rule_success: BTreeMap<String, (u32, u32)>,
+    #[serde(default)]
+    strategy_success: BTreeMap<String, (u32, u32)>,
+    #[serde(default)]
+    failure_patterns: BTreeMap<String, u32>,
+    #[serde(default)]
+    candidate_rules: BTreeMap<String, RuleHypothesis>,
     revision_count: u64,
 }
 
 impl Default for LearningState {
     fn default() -> Self {
-        Self { rule_success: BTreeMap::new(), revision_count: 0, path: PathBuf::new() }
+        Self { rule_success: BTreeMap::new(), strategy_success: BTreeMap::new(),
+            failure_patterns: BTreeMap::new(), candidate_rules: BTreeMap::new(),
+            revision_count: 0, path: PathBuf::new() }
     }
 }
 
@@ -167,52 +190,113 @@ impl LearningState {
         let path = path.as_ref().to_path_buf();
         let stored = match std::fs::metadata(&path) {
             Ok(meta) => {
-                if meta.len() > 64 * 1024 { return Err("native learning state exceeds size limit".into()); }
+                if meta.len() > 128 * 1024 { return Err("native learning state exceeds size limit".into()); }
                 let bytes = std::fs::read(&path).map_err(|_| "cannot read native learning state")?;
                 let file: LearningFile = serde_json::from_slice(&bytes).map_err(|_| "native learning state is invalid")?;
-                if file.schema_version != 1 || file.rule_success.len() > 256
-                    || file.rule_success.iter().any(|(key, _)| key.is_empty() || key.len() > 64
+                if !(1..=2).contains(&file.schema_version) || file.rule_success.len() > 256
+                    || file.strategy_success.len() > 128 || file.failure_patterns.len() > 128
+                    || file.candidate_rules.len() > 128
+                    || file.rule_success.iter().chain(file.strategy_success.iter()).any(|(key, _)|
+                        key.is_empty() || key.len() > 64
                         || !key.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')) {
                     return Err("native learning state schema or values are invalid".into());
                 }
                 file
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => LearningFile {
-                schema_version: 1, rule_success: BTreeMap::new(), revision_count: 0,
+                schema_version: 2, rule_success: BTreeMap::new(), strategy_success: BTreeMap::new(),
+                failure_patterns: BTreeMap::new(), candidate_rules: BTreeMap::new(), revision_count: 0,
             },
             Err(_) => return Err("cannot inspect native learning state".into()),
         };
-        Ok(Self { rule_success: stored.rule_success, revision_count: stored.revision_count, path })
+        Ok(Self { rule_success: stored.rule_success, strategy_success: stored.strategy_success,
+            failure_patterns: stored.failure_patterns, candidate_rules: stored.candidate_rules,
+            revision_count: stored.revision_count, path })
     }
 
     pub fn persist(&self) -> Result<(), String> {
-        if self.path.as_os_str().is_empty() || self.rule_success.len() > 256 {
+        if self.path.as_os_str().is_empty() || self.rule_success.len() > 256
+            || self.strategy_success.len() > 128 || self.failure_patterns.len() > 128
+            || self.candidate_rules.len() > 128 {
             return Err("native learning state path or capacity is invalid".into());
         }
-        let file = LearningFile { schema_version: 1, rule_success: self.rule_success.clone(), revision_count: self.revision_count };
+        let file = LearningFile { schema_version: 2, rule_success: self.rule_success.clone(),
+            strategy_success: self.strategy_success.clone(), failure_patterns: self.failure_patterns.clone(),
+            candidate_rules: self.candidate_rules.clone(), revision_count: self.revision_count };
         let bytes = serde_json::to_vec(&file).map_err(|_| "cannot serialize native learning state")?;
-        if bytes.len() > 64 * 1024 { return Err("native learning state exceeds size limit".into()); }
+        if bytes.len() > 128 * 1024 { return Err("native learning state exceeds size limit".into()); }
         let temp = self.path.with_extension("tmp");
         std::fs::write(&temp, bytes).map_err(|_| "cannot write native learning state")?;
         std::fs::rename(&temp, &self.path).map_err(|_| "cannot commit native learning state")
     }
 
     pub fn observe(&mut self, rule: &str, accepted: bool) {
-        if rule.is_empty() || rule.len() > 64 || !rule.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-') { return; }
-        if !self.rule_success.contains_key(rule) && self.rule_success.len() >= 256 { return; }
-        let entry = self.rule_success.entry(rule.to_owned()).or_insert((0, 0));
-        if accepted { entry.0 = entry.0.saturating_add(1); }
-        else { entry.1 = entry.1.saturating_add(1); }
+        update_counter(&mut self.rule_success, rule, accepted, 256);
         self.revision_count = self.revision_count.saturating_add(1);
     }
 
-    pub fn reliability(&self, rule: &str) -> f32 {
-        match self.rule_success.get(rule) {
-            Some((good, bad)) if good.saturating_add(*bad) > 0 =>
-                (*good as f32 + 1.0) / (*good as f32 + *bad as f32 + 2.0),
-            _ => 0.5,
+    pub fn observe_strategy(&mut self, strategy: &str, accepted: bool) {
+        update_counter(&mut self.strategy_success, strategy, accepted, 128);
+        self.revision_count = self.revision_count.saturating_add(1);
+    }
+
+    pub fn record_failure(&mut self, strategy: &str, failure_kind: &str) {
+        if !valid_learning_key(strategy) || !valid_learning_key(failure_kind) { return; }
+        let key = format!("{strategy}:{failure_kind}");
+        if !self.failure_patterns.contains_key(&key) && self.failure_patterns.len() >= 128 { return; }
+        let count = self.failure_patterns.entry(key.clone()).or_insert(0);
+        *count = count.saturating_add(1);
+        let id = format!("revise_{:016x}", stable_learning_hash(&key));
+        if !self.candidate_rules.contains_key(&id) && self.candidate_rules.len() < 128 {
+            self.candidate_rules.insert(id.clone(), RuleHypothesis {
+                id, rationale: format!("Repeated failure pattern: {key}"),
+                supporting_observations: 0, failed_observations: 1, status: CandidateStatus::Proposed,
+            });
+        } else if let Some(candidate) = self.candidate_rules.get_mut(&id) {
+            candidate.failed_observations = candidate.failed_observations.saturating_add(1);
+            if candidate.failed_observations >= 3 { candidate.status = CandidateStatus::Rejected; }
+        }
+        self.revision_count = self.revision_count.saturating_add(1);
+    }
+
+    pub fn validate_candidate(&mut self, id: &str, test_passed: bool) {
+        if let Some(candidate) = self.candidate_rules.get_mut(id) {
+            if test_passed {
+                candidate.supporting_observations = candidate.supporting_observations.saturating_add(1);
+                if candidate.supporting_observations >= 3 && candidate.failed_observations == 0 {
+                    candidate.status = CandidateStatus::Validated;
+                }
+            } else {
+                candidate.failed_observations = candidate.failed_observations.saturating_add(1);
+                candidate.status = CandidateStatus::Rejected;
+            }
+            self.revision_count = self.revision_count.saturating_add(1);
         }
     }
+
+    pub fn reliability(&self, rule: &str) -> f32 {
+        self.strategy_success.get(rule).or_else(|| self.rule_success.get(rule)).map(|(good, bad)| {
+            (*good as f32 + 1.0) / (*good as f32 + *bad as f32 + 2.0)
+        }).unwrap_or(0.5)
+    }
+}
+
+fn valid_learning_key(key: &str) -> bool {
+    !key.is_empty() && key.len() <= 64
+        && key.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+}
+
+fn update_counter(map: &mut BTreeMap<String, (u32, u32)>, key: &str, accepted: bool, max: usize) {
+    if !valid_learning_key(key) || (!map.contains_key(key) && map.len() >= max) { return; }
+    let entry = map.entry(key.to_owned()).or_insert((0, 0));
+    if accepted { entry.0 = entry.0.saturating_add(1); }
+    else { entry.1 = entry.1.saturating_add(1); }
+}
+
+fn stable_learning_hash(value: &str) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in value.as_bytes() { hash ^= *byte as u64; hash = hash.wrapping_mul(0x100000001b3); }
+    hash
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -781,7 +865,7 @@ pub fn analyze(input: &str, history: &[String], learning: &LearningState) -> Cog
     let history_score = if history.is_empty() { 0.0 } else { 0.1 };
     let calibration_strength = (learning.revision_count as f32 / 5.0).clamp(0.0, 1.0);
     let confidence = (0.25 + token_coverage * 0.25 + structure_score + history_score
-        + (learning.reliability("response_quality") - 0.5) * calibration_strength * 0.2)
+        + (learning.reliability("response_composition") - 0.5) * calibration_strength * 0.2)
         .clamp(0.0, 0.9);
     let response = generate_response(&parsed, &knowledge, &inferred_facts, plan.as_ref(), confidence);
     CognitiveResult { parsed, concepts, knowledge, inferred_facts, contradictions, plan, confidence, response }
@@ -1007,11 +1091,11 @@ mod tests {
             std::process::id(), std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let mut state = LearningState::open_file(&path).unwrap();
-        state.observe("response_quality", true);
+        state.observe_strategy("response_composition", true);
         state.persist().unwrap();
         let restored = LearningState::open_file(&path).unwrap();
         assert_eq!(restored.revision_count, 1);
-        assert!(restored.reliability("response_quality") > 0.5);
+        assert!(restored.reliability("response_composition") > 0.5);
         std::fs::remove_file(path).unwrap();
     }
 
