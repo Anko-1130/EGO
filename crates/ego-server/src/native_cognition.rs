@@ -705,13 +705,8 @@ fn parse_atom(atom: &str) -> (String, String, String) {
             return (subject, relation, object);
         }
     }
-    if let Some((subject, predicate)) = atom.split_once("は") {
-        return (subject.trim().to_owned(), "is".to_owned(),
-            if predicate.trim().is_empty() { "true".to_owned() } else { predicate.trim().to_owned() });
-    }
-    if let Some((subject, predicate)) = atom.split_once("が") {
-        return (subject.trim().to_owned(), "state".to_owned(),
-            if predicate.trim().is_empty() { "true".to_owned() } else { predicate.trim().to_owned() });
+    if let (Some(subject), Some(relation), Some(object)) = extract_japanese_triplet(atom) {
+        return (subject, relation, object);
     }
     (atom.to_owned(), "is".to_owned(), "true".to_owned())
 }
@@ -1007,6 +1002,17 @@ mod tests {
         assert_eq!(parsed.intent, Intent::Request);
         assert!(parsed.constraints.iter().any(|c| c == "禁止"));
         assert!(!parsed.clauses.is_empty());
+    }
+
+    #[test]
+    fn english_syntax_and_reference_resolution_use_conversation_context() {
+        let parsed = parse_with_context("It is stable.", &["assistant: The engine is efficient.".into()]);
+        assert_eq!(parsed.language, Language::English);
+        assert_eq!(parsed.references.len(), 1);
+        assert_eq!(parsed.references[0].antecedent, "efficient");
+        let english = parse("The engine is efficient.");
+        assert_eq!(english.clauses[0].subject.as_deref(), Some("The engine"));
+        assert_eq!(english.clauses[0].object.as_deref(), Some("efficient."));
     }
 
     #[test]
