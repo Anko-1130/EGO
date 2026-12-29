@@ -460,7 +460,8 @@ pub fn analyze(input: &str, history: &[String], learning: &LearningState) -> Cog
     let structure_score = if parsed.clauses.iter().any(|c| c.subject.is_some()) { 0.35 } else { 0.0 };
     let history_score = if history.is_empty() { 0.0 } else { 0.1 };
     let confidence = (0.25 + token_coverage * 0.25 + structure_score + history_score
-        + (learning.reliability("response_quality") - 0.5) * 0.2).clamp(0.0, 0.9);
+        + (learning.reliability("response_quality") - 0.5) * 0.2
+        + (learning.revision_count.min(20) as f32 * 0.0025)).clamp(0.0, 0.9);
     let response = generate_response(&parsed, &knowledge, &inferred_facts, plan.as_ref(), confidence);
     CognitiveResult { parsed, concepts, knowledge, inferred_facts, plan, confidence, response }
 }
