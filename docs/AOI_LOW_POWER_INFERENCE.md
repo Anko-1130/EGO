@@ -33,7 +33,7 @@ The current projection kernel converts INT8 values to FP32 during accumulation. 
 
 ## Correctness gates
 
-The test suite compares quantized incremental logits with FP32 full-forward logits on a deterministic small model, bounds maximum absolute drift, checks all-zero matrices, checks reduced weight-snapshot storage, and exercises KV-cache context rollover.
+The test suite compares quantized incremental logits with FP32 full-forward logits on a deterministic small model, bounds maximum absolute drift, checks all-zero matrices, checks reduced weight-snapshot storage, exercises KV-cache context rollover, and compares FP32/Q8 held-out cross entropy on a deterministic corpus. The `aoi-train evaluate-q8` command runs this metric against a user-supplied validation corpus.
 
 These tests establish code-path invariants for the test model. They do not establish language quality, held-out perplexity preservation on a trained model, device-specific performance, or AGI-level reasoning.
 
@@ -50,7 +50,7 @@ Record:
 - Energy: joules per generated token or measured battery/board-power delta under a fixed workload. Wall-clock latency is not a substitute for energy measurement.
 - Stability: long-context behavior, repeated requests, concurrency, OOM behavior, and deterministic regression cases.
 
-Run benchmarks on at least one desktop reference and the intended Android target. Keep thermal state, screen state, background load, power mode, and prompt/output lengths controlled. Publish raw measurements and hardware/software versions with results.
+Run benchmarks on at least one desktop reference and the intended Android target. Keep thermal state, screen state, background load, power mode, and prompt/output lengths controlled. Publish raw measurements and hardware/software versions with results. The `aoi-bench` command accepts either FP32 or AOIQ8V01 checkpoints, loads the persistent INT8 inference model, and reports checkpoint size, logical quantized-weight payload size, load latency, token throughput and p50/p95 request latency. It explicitly labels power and energy as not measured; it does not estimate watts from runtime.
 
 A candidate is accepted only if it meets the project's predeclared quality floor and improves at least one target resource metric without unacceptable regression in the others. Do not infer a win from parameter size alone.
 
