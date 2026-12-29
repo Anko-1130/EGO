@@ -311,9 +311,7 @@ Candidate hypotheses (descriptive associations only; not causal laws):
     Ok((prompt, complexes, reasoning_control))
 }
 
-fn social_evidence_from_signals(
-    signals: &DialogueSignals,
-) -> Option<SocialAffectEvidence> {
+fn social_evidence_from_signals(signals: &DialogueSignals) -> Option<SocialAffectEvidence> {
     let confidence = signals.social_evidence_confidence;
     let relevance = signals.interaction_relevance;
     let has_social_signal = signals.observed_distress > 0.0
