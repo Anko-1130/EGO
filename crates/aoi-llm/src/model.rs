@@ -976,6 +976,7 @@ mod tests {
                 &GenerationConfig {
                     max_new_tokens: 3,
                     temperature: 0.0,
+                    stop_at_eos: false,
                     ..GenerationConfig::default()
                 },
             )
