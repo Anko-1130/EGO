@@ -150,8 +150,7 @@ impl KnowledgeStore {
 
                 if existing.negated != input.negated {
                     existing.status = EpistemicStatus::Disputed;
-                    existing.contradiction_count =
-                        existing.contradiction_count.saturating_add(1);
+                    existing.contradiction_count = existing.contradiction_count.saturating_add(1);
                     existing.confidence = (existing.confidence * 0.75).clamp(0.0, 1.0);
                     existing.updated_at_ms = observed_at_ms;
                     push_bounded_evidence(&mut existing.evidence, evidence);
@@ -450,14 +449,20 @@ mod tests {
             evidence: "AOI does not use an external API".into(),
             derived: false,
         };
-        store.integrate(std::slice::from_ref(&base), "same-turn", 1).unwrap();
-        store.integrate(std::slice::from_ref(&base), "same-turn", 2).unwrap();
+        store
+            .integrate(std::slice::from_ref(&base), "same-turn", 1)
+            .unwrap();
+        store
+            .integrate(std::slice::from_ref(&base), "same-turn", 2)
+            .unwrap();
         let counter = KnowledgeInput {
             negated: false,
             evidence: "AOI uses an external API".into(),
             ..base
         };
-        store.integrate(std::slice::from_ref(&counter), "same-turn", 3).unwrap();
+        store
+            .integrate(std::slice::from_ref(&counter), "same-turn", 3)
+            .unwrap();
         store.integrate(&[counter], "same-turn", 4).unwrap();
 
         let record = store.records.values().next().unwrap();
@@ -469,10 +474,8 @@ mod tests {
 
     #[test]
     fn schema_v1_records_remain_readable_without_inventing_polarity() {
-        let path = std::env::temp_dir().join(format!(
-            "aoi-knowledge-v1-{}.json",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("aoi-knowledge-v1-{}.json", std::process::id()));
         let _ = fs::remove_file(&path);
         let legacy = r#"{
             "schema":1,
@@ -502,5 +505,4 @@ mod tests {
         assert_eq!(evidence.proposition_negated, None);
         fs::remove_file(path).unwrap();
     }
-
 }
