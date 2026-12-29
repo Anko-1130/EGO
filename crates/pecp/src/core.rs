@@ -295,6 +295,28 @@ mod tests {
     }
 
     #[test]
+    fn recalled_emotional_pattern_primes_a_later_related_episode() {
+        let mut pecp = PecpCore::in_memory(100).unwrap();
+        let mut first = experience("memory-first", 1_000);
+        first.domain_tags = vec!["shared-topic".into()];
+        first.event.novelty = 1.0;
+        first.event.information_gain = 1.0;
+        pecp.process_experience(first).unwrap();
+
+        let mut second = experience("memory-second", 2_000);
+        second.domain_tags = vec!["shared-topic".into()];
+        second.event.novelty = 0.0;
+        second.event.information_gain = 0.0;
+        second.context.information_gap = 0.0;
+        second.context.learnability = 0.0;
+        pecp.process_experience(second).unwrap();
+
+        let memory_record = pecp.memory_records().nth(1).unwrap();
+        assert!(memory_record.memory_stats().matched_records > 0);
+        assert!(pecp.snapshot().state.episode.curiosity > 0.0);
+    }
+
+    #[test]
     fn duplicate_experience_does_not_change_memory_or_affect() {
         let mut pecp = PecpCore::in_memory(100).unwrap();
         pecp.process_experience(experience("same", 1_000)).unwrap();
