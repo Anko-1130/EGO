@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::inference::{InferenceError, LocalLanguageModel};
+use pecp::{MemoryAccessAction, MemoryAccessPermit};
+
+pub(crate) const MEMORY_OWNER_ID: &str = "aoi-local-owner";
 
 const SCHEMA_VERSION: u16 = 2;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
@@ -287,7 +290,58 @@ impl LearningMemoryStore {
         self.entries.len()
     }
 
-    pub fn remember(
+    pub fn remember_authorized(
+        &mut self,
+        permit: &MemoryAccessPermit,
+        now_ms: u64,
+        candidates: &[MemoryCandidate],
+        source_message_id: &str,
+        source_message: &str,
+    ) -> Result<usize, String> {
+        permit
+            .validate(MEMORY_OWNER_ID, MemoryAccessAction::Learn, now_ms)
+            .map_err(|_| "PECP denied persistent memory learning".to_owned())?;
+        self.remember(candidates, source_message_id, source_message)
+    }
+
+    pub fn record_feedback_authorized(
+        &mut self,
+        permit: &MemoryAccessPermit,
+        now_ms: u64,
+        source_message_id: &str,
+        rating: i8,
+    ) -> Result<usize, String> {
+        permit
+            .validate(MEMORY_OWNER_ID, MemoryAccessAction::Feedback, now_ms)
+            .map_err(|_| "PECP denied persistent memory feedback".to_owned())?;
+        self.record_feedback(source_message_id, rating)
+    }
+
+    pub fn extraction_context_authorized(
+        &self,
+        permit: &MemoryAccessPermit,
+        now_ms: u64,
+    ) -> Result<String, String> {
+        permit
+            .validate(MEMORY_OWNER_ID, MemoryAccessAction::Recall, now_ms)
+            .map_err(|_| "PECP denied persistent memory recall".to_owned())?;
+        Ok(self.extraction_context())
+    }
+
+    pub fn context_for_authorized(
+        &self,
+        permit: &MemoryAccessPermit,
+        now_ms: u64,
+        query: &str,
+        query_tags: &[String],
+    ) -> Result<String, String> {
+        permit
+            .validate(MEMORY_OWNER_ID, MemoryAccessAction::Recall, now_ms)
+            .map_err(|_| "PECP denied persistent memory recall".to_owned())?;
+        Ok(self.context_for(query, query_tags))
+    }
+
+    fn remember(
         &mut self,
         candidates: &[MemoryCandidate],
         source_message_id: &str,
@@ -393,7 +447,7 @@ impl LearningMemoryStore {
         Ok(changed)
     }
 
-    pub fn record_feedback(
+    fn record_feedback(
         &mut self,
         source_message_id: &str,
         rating: i8,
@@ -431,7 +485,7 @@ impl LearningMemoryStore {
         Ok(changed)
     }
 
-    pub fn extraction_context(&self) -> String {
+    fn extraction_context(&self) -> String {
         if self.entries.is_empty() {
             return String::new();
         }
@@ -460,7 +514,7 @@ impl LearningMemoryStore {
         output
     }
 
-    pub fn context_for(&self, query: &str, query_tags: &[String]) -> String {
+    fn context_for(&self, query: &str, query_tags: &[String]) -> String {
         if self.entries.is_empty() {
             return String::new();
         }
