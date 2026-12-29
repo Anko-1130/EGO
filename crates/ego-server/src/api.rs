@@ -282,6 +282,7 @@ pub(crate) async fn chat(
         .iter()
         .rev()
         .take(32)
+        .rev()
         .map(|m| {
             format!(
                 "{}: {}",
