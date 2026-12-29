@@ -221,12 +221,6 @@ impl BpeTokenizer {
         Ok(())
     }
 
-    pub(crate) fn merge_pairs(&self) -> BTreeMap<(u32, u32), u32> {
-        self.merges
-            .iter()
-            .map(|merge| ((merge.left, merge.right), merge.result))
-            .collect()
-    }
 }
 
 #[cfg(test)]
