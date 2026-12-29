@@ -329,7 +329,10 @@ pub(crate) async fn chat(
             memory
                 .context_for_authorized(&recall_permit, now_ms, message, &learning.domain_tags)
                 .map_err(|_| {
-                    api_error(StatusCode::FORBIDDEN, "PECPが長期記憶の参照を拒否しました。")
+                    api_error(
+                        StatusCode::FORBIDDEN,
+                        "PECPが長期記憶の参照を拒否しました。",
+                    )
                 })?
         } else {
             String::new()
@@ -495,7 +498,10 @@ pub(crate) async fn update_memory_consent(
     })?;
     let expires_at = if request.enabled {
         let challenge_id = request.challenge_id.as_deref().ok_or_else(|| {
-            api_error(StatusCode::BAD_REQUEST, "有効化には最新の確認IDが必要です。")
+            api_error(
+                StatusCode::BAD_REQUEST,
+                "有効化には最新の確認IDが必要です。",
+            )
         })?;
         access
             .grant(
