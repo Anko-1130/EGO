@@ -410,3 +410,73 @@ fn _assert_bounded() {
     debug_assert!(MAX_CONCEPTS <= 512);
     debug_assert!(MAX_RULES <= 256);
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokenizer_preserves_japanese_and_bounds_output() {
+        let tokens = tokenize("AOIは独自に推論する。");
+        assert!(tokens.iter().any(|t| t.surface == "AOI"));
+        assert!(tokens.iter().any(|t| t.surface == "推論する"));
+        assert!(tokenize(&"あ".repeat(MAX_INPUT_CHARS + 20)).len() <= MAX_TOKENS);
+    }
+
+    #[test]
+    fn parser_extracts_intent_constraints_and_clause_roles() {
+        let parsed = parse("AOIは独自実装です。外部APIは禁止。実装を進めてください。");
+        assert_eq!(parsed.intent, Intent::Request);
+        assert!(parsed.constraints.iter().any(|c| c == "禁止"));
+        assert!(!parsed.clauses.is_empty());
+    }
+
+    #[test]
+    fn concepts_keep_evidence_and_semantic_edges() {
+        let parsed = parse("PATHOSは認知制御機構です。");
+        let graph = form_concepts(&parsed);
+        assert!(!graph.concepts.is_empty());
+        assert!(graph.concepts.values().any(|c| !c.evidence.is_empty()));
+        assert!(!graph.relations.is_empty());
+    }
+
+    #[test]
+    fn forward_chaining_derives_only_matching_conclusions() {
+        let kb = KnowledgeBase {
+            facts: vec![Proposition {
+                subject: "rain".into(), relation: "is".into(), object: "true".into(),
+                negated: false, evidence: "observed".into(),
+            }],
+            rules: vec![Implication {
+                premise_subject: "rain".into(), premise_relation: "is".into(),
+                premise_object: "true".into(), conclusion_subject: "ground".into(),
+                conclusion_relation: "becomes".into(), conclusion_object: "wet".into(),
+            }],
+        };
+        let inferred = forward_chain(&kb, 8);
+        assert_eq!(inferred.len(), 1);
+        assert_eq!(inferred[0].object, "wet");
+    }
+
+    #[test]
+    fn planner_builds_acyclic_dependencies() {
+        let plan = build_plan("調査して設計し実装し検証する", &["外部API禁止".into()]);
+        assert!(plan.valid);
+        assert!(plan.steps.len() >= 3);
+        for step in &plan.steps {
+            assert!(step.depends_on.iter().all(|dependency| *dependency < step.id));
+        }
+    }
+
+    #[test]
+    fn learning_reliability_responds_to_observed_feedback() {
+        let mut state = LearningState::default();
+        assert_eq!(state.reliability("response"), 0.5);
+        state.observe("response", true);
+        state.observe("response", true);
+        state.observe("response", false);
+        assert!(state.reliability("response") > 0.5);
+        assert_eq!(state.revision_count, 3);
+    }
+}
