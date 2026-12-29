@@ -220,7 +220,36 @@ impl NativeTransformer {
 
     /// Train only selected target positions while retaining the full causal context.
     pub fn loss_and_backward_masked(
-        &self, input_ids: &[u32], target_ids: &[u32], mask: &[bool],
+        &self,
+        input_ids: &[u32],
+        target_ids: &[u32],
+        mask: &[bool],
+    ) -> Result<f32, ModelError> {
+        self.validate_training_sequence(input_ids, target_ids)?;
+        if mask.len() != target_ids.len() || !mask.iter().any(|active| *active) {
+            return Err(ModelError::InvalidInput(
+                "supervision mask must match targets and select at least one token".into(),
+            ));
+        }
+        let logits = self.forward(input_ids)?;
+        let targets: Vec<usize> = target_ids.iter().map(|id| *id as usize).collect();
+        let loss = Tensor::masked_cross_entropy(&logits, &targets, mask)?;
+        let value = loss.data()[0];
+        if !value.is_finite() {
+            return Err(ModelError::Tensor(
+                "masked training loss is not finite".into(),
+            ));
+        }
+        loss.backward()?;
+        Ok(value)
+    }
+
+    /// Evaluate selected target positions without changing weights.
+    pub fn loss_masked(
+        &self,
+        input_ids: &[u32],
+        target_ids: &[u32],
+        mask: &[bool],
     ) -> Result<f32, ModelError> {
         self.validate_training_sequence(input_ids, target_ids)?;
         if mask.len() != target_ids.len() || !mask.iter().any(|active| *active) {
@@ -228,30 +257,32 @@ impl NativeTransformer {
         }
         let logits = self.forward(input_ids)?;
         let targets: Vec<usize> = target_ids.iter().map(|id| *id as usize).collect();
-        let loss = Tensor::masked_cross_entropy(&logits, &targets, mask)?;
-        let value = loss.data()[0];
-        if !value.is_finite() { return Err(ModelError::Tensor("masked training loss is not finite".into())); }
-        loss.backward()?;
-        Ok(value)
-    }
-
-    /// Evaluate selected target positions without changing weights.
-    pub fn loss_masked(&self, input_ids: &[u32], target_ids: &[u32], mask: &[bool]) -> Result<f32, ModelError> {
-        self.validate_training_sequence(input_ids, target_ids)?;
-        if mask.len() != target_ids.len() || !mask.iter().any(|active| *active) {
-            return Err(ModelError::InvalidInput("supervision mask must match targets and select at least one token".into()));
-        }
-        let logits = self.forward(input_ids)?;
-        let targets: Vec<usize> = target_ids.iter().map(|id| *id as usize).collect();
         let value = Tensor::masked_cross_entropy(&logits, &targets, mask)?.data()[0];
-        if !value.is_finite() { return Err(ModelError::Tensor("masked evaluation loss is not finite".into())); }
+        if !value.is_finite() {
+            return Err(ModelError::Tensor(
+                "masked evaluation loss is not finite".into(),
+            ));
+        }
         Ok(value)
     }
 
-    fn validate_training_sequence(&self, input_ids: &[u32], target_ids: &[u32]) -> Result<(), ModelError> {
-        if input_ids.is_empty() || input_ids.len() != target_ids.len() || input_ids.len() > self.config.max_seq_len
-            || input_ids.iter().chain(target_ids.iter()).any(|id| *id as usize >= self.config.vocab_size) {
-            return Err(ModelError::InvalidInput("training sequence is empty, mismatched or outside the model context/vocabulary".into()));
+    fn validate_training_sequence(
+        &self,
+        input_ids: &[u32],
+        target_ids: &[u32],
+    ) -> Result<(), ModelError> {
+        if input_ids.is_empty()
+            || input_ids.len() != target_ids.len()
+            || input_ids.len() > self.config.max_seq_len
+            || input_ids
+                .iter()
+                .chain(target_ids.iter())
+                .any(|id| *id as usize >= self.config.vocab_size)
+        {
+            return Err(ModelError::InvalidInput(
+                "training sequence is empty, mismatched or outside the model context/vocabulary"
+                    .into(),
+            ));
         }
         Ok(())
     }
@@ -568,7 +599,10 @@ mod tests {
         let mut logits = vec![0.0; 258];
         logits[BOS_ID as usize] = 1000.0;
         logits[7] = 1.0;
-        let config = GenerationConfig { temperature: 0.0, ..GenerationConfig::default() };
+        let config = GenerationConfig {
+            temperature: 0.0,
+            ..GenerationConfig::default()
+        };
         let mut rng = DeterministicRng(91);
         assert_eq!(sample_next(&logits, &[], &config, &mut rng), 7);
     }
@@ -579,7 +613,12 @@ mod tests {
         logits[5] = 8.0;
         let mut once = DeterministicRng(1);
         let mut repeated = DeterministicRng(1);
-        let config = GenerationConfig { temperature: 1.0, top_k: 258, top_p: 1.0, ..GenerationConfig::default() };
+        let config = GenerationConfig {
+            temperature: 1.0,
+            top_k: 258,
+            top_p: 1.0,
+            ..GenerationConfig::default()
+        };
         let first = sample_next(&logits, &[5], &config, &mut once);
         let second = sample_next(&logits, &[5, 5, 5, 5], &config, &mut repeated);
         assert_eq!(first, second);
