@@ -13,7 +13,17 @@ Two distinctions are foundational:
 - Emotion is not permission. Curiosity can create an exploration goal, but it cannot grant access to a resource or authorize a side effect.
 - Personality is not mood. A temporary emotional episode must not rewrite long-term disposition.
 
-## 2. Six concurrent affect channels
+## 2. Brain-inspired prediction and regulation
+
+PATHOS separates three computational ideas that are often collapsed into a single emotion score:
+
+1. **Prediction error**: mismatch between the event/model prediction and incoming evidence. Its effect is weighted by evidence reliability.
+2. **Reward prediction error**: signed difference between predicted outcome valence and observed outcome valence. It is delivered only after the outcome is known; it must not be fabricated from a forecast alone. Positive error produces a bounded satisfaction response, while negative error produces a bounded frustration response.
+3. **Homeostatic regulation**: slowly changing estimates of cognitive load, unresolved uncertainty, exploration need, and stability need. These variables affect appraisal gain and Drive generation, then relax toward nonzero resting values during inactivity.
+
+Three gain controls regulate subsequent inputs: reward-learning sensitivity, alerting gain, and attention precision. Their names are inspired by neuromodulatory functions but do not claim a one-to-one mapping to neurotransmitter concentrations or specific brain nuclei. The system uses bounded deterministic equations rather than biological simulation.
+
+## 3. Six concurrent affect channels
 
 Each channel is represented by a bounded intensity and a public appraisal breakdown. More than one channel may be active at once.
 
@@ -73,7 +83,7 @@ Anticipation is explicitly decomposed into:
 
 Expected outcome valence and forecast confidence are separate inputs. Uncertainty is not automatically negative, and negative anticipation is not automatically an alarm.
 
-## 3. Context is explicit
+## 4. Context is explicit
 
 An AffectEvent describes observed evidence. AppraisalContext adds forecast and learning information that cannot safely be inferred from an event alone:
 
@@ -89,7 +99,7 @@ The compatibility ingest(event) path derives conservative defaults. Integrations
 
 All context and trait values are validated before the engine mutates state. Invalid input cannot partially advance the affect timeline.
 
-## 4. Personality is a separate, slow layer
+## 5. Personality is a separate, slow layer
 
 PersonalityProfile currently exposes six functional dispositions:
 
@@ -108,7 +118,7 @@ Ordinary events do not alter personality. A PECP-assessed estimate can be suppli
 
 This separation avoids a common failure mode: a transient event or a strong emotional episode permanently changing the system's identity.
 
-## 5. Exploration boundary: curiosity is not authority
+## 6. Exploration boundary: curiosity is not authority
 
 ExplorationPolicy evaluates an intended operation independently of emotional intensity.
 
@@ -124,7 +134,7 @@ Public reading is permitted. Unknown ownership is denied. Private user or third-
 
 PATHOS retains the affect-side distinction between desire and authority. The authoritative execution gate now lives in the separate PECP crate: it classifies resources through a trusted authority, requires matching authenticated consent where applicable, checks expiry and explicit confirmation, and passes an opaque authorization capability to the executor. PATHOS itself does not access files, accounts, devices, or external services.
 
-## 6. Interaction and temporal behavior
+## 7. Interaction and temporal behavior
 
 The six channels are allowed to coexist. Interactions adjust intensity without collapsing the state into one winner:
 
@@ -136,7 +146,7 @@ The six channels are allowed to coexist. Interactions adjust intensity without c
 
 The existing phasic / episode / mood-baseline model remains in place. Short-lived reactions, sustained episodes, and slow background tendencies are separate. Long-term personality is separate from all three.
 
-## 7. Stable API surface
+## 8. Stable API surface
 
 The Rust crate exposes:
 
@@ -147,7 +157,7 @@ The Rust crate exposes:
 
 The last accepted appraisal breakdown and the current personality profile are included in AffectSnapshot for inspection and debugging.
 
-## 8. Verification requirements and limits
+## 9. Verification requirements and limits
 
 Tests cover input validation, positive/negative/uncertain anticipation, curiosity and learnability, risk attenuation, simultaneous emotions, personality modulation, slow personality consolidation, invalid-context non-mutation, public-read behavior, consent matching, expiration, explicit confirmation, and sandboxed execution.
 

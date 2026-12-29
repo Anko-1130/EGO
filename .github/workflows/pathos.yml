@@ -2,9 +2,9 @@ name: PATHOS
 
 on:
   push:
-    branches: [main, "feat/pathos-foundation", "feat/pathos-drive-arbitration", "feat/pathos-human-affect-personality", "feat/pecp-memory-reflection-execution"]
+    branches: [main, "feat/pathos-foundation", "feat/pathos-drive-arbitration", "feat/pathos-human-affect-personality", "feat/pecp-memory-reflection-execution", "feat/neuro-affect-homeostasis", "feat/hippocampal-metacognitive-cognition"]
   pull_request:
-    branches: [main, "feat/pathos-drive-arbitration", "feat/pathos-human-affect-personality"]
+    branches: [main, "feat/pathos-drive-arbitration", "feat/pathos-human-affect-personality", "feat/pecp-memory-reflection-execution", "feat/neuro-affect-homeostasis"]
 
 concurrency:
   group: pathos-${{ github.ref }}

@@ -72,6 +72,7 @@ impl AffectDynamics {
                     .episode
                     .approach(state.mood_baseline, 1.0 - episode_factor);
                 state.dimensions.decay_towards_rest(1.0 - dimensions_factor);
+                state.neuro.advance(elapsed);
             }
         }
 

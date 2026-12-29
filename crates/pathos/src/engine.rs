@@ -6,7 +6,8 @@ use crate::context::{AppraisalContext, ContextValidationError};
 use crate::drive::{Drive, DriveEvidence, DriveGenerator};
 use crate::dynamics::{AffectDynamics, DynamicsConfig, DynamicsError};
 use crate::event::{AffectEvent, EventValidationError};
-use crate::model::AffectState;
+use crate::model::{AffectState, EmotionChannels};
+use crate::neuro::OutcomeFeedback;
 use crate::personality::{PersonalityError, PersonalityProfile, PersonalityTraits};
 
 #[derive(Debug, Clone, Copy)]
@@ -54,6 +55,7 @@ pub enum EngineError {
     InvalidContext(ContextValidationError),
     InvalidPersonality(PersonalityError),
     InvalidMemoryFeedback(&'static str),
+    InvalidOutcomeFeedback(&'static str),
     Dynamics(DynamicsError),
 }
 
@@ -65,6 +67,9 @@ impl std::fmt::Display for EngineError {
             Self::InvalidPersonality(error) => write!(formatter, "{error}"),
             Self::InvalidMemoryFeedback(field) => {
                 write!(formatter, "invalid memory feedback field '{field}'")
+            }
+            Self::InvalidOutcomeFeedback(field) => {
+                write!(formatter, "invalid outcome feedback field '{field}'")
             }
             Self::Dynamics(error) => write!(formatter, "{error}"),
         }
@@ -223,18 +228,22 @@ impl AffectEngine {
             });
         }
 
-        let appraisal =
+        let raw_appraisal =
             self.appraisal
                 .evaluate_with_context(&event, &context, self.personality.traits())?;
 
         self.dynamics
             .advance_to(&mut self.state, event.occurred_at_ms)?;
+        let appraisal = self.state.neuro.modulate_appraisal(raw_appraisal);
         let evidence = DriveEvidence {
             event_id: event.event_id.clone(),
             impulses: appraisal.impulses,
             reason_codes: appraisal.reasons.into_iter().flatten().collect(),
         };
         self.dynamics.apply(&mut self.state, appraisal);
+        self.state
+            .neuro
+            .observe_appraisal(&event, &context, &appraisal);
         self.last_appraisal = Some(appraisal.breakdown);
 
         self.remember_event(event.event_id);
@@ -244,6 +253,37 @@ impl AffectEngine {
         }
 
         Ok(IngestResult::Applied(Box::new(self.snapshot())))
+    }
+
+    /// Feed an observed outcome back into the affective system. PECP calls
+    /// this after an outcome is known; a forecast alone is not reward feedback.
+    pub fn observe_outcome(&mut self, feedback: OutcomeFeedback) -> Result<f32, EngineError> {
+        feedback
+            .validate()
+            .map_err(EngineError::InvalidOutcomeFeedback)?;
+        let prediction_error = self.state.neuro.observe_outcome(feedback);
+        if prediction_error > 0.0 {
+            self.state.phasic.add_scaled(
+                EmotionChannels {
+                    satisfaction: prediction_error * 0.22,
+                    ..EmotionChannels::ZERO
+                },
+                1.0,
+            );
+        } else if prediction_error < 0.0 {
+            self.state.phasic.add_scaled(
+                EmotionChannels {
+                    frustration: -prediction_error * 0.18,
+                    ..EmotionChannels::ZERO
+                },
+                1.0,
+            );
+        }
+        self.state.dimensions.valence =
+            (self.state.dimensions.valence + prediction_error * 0.12).clamp(-1.0, 1.0);
+        self.state.dimensions.arousal =
+            (self.state.dimensions.arousal + prediction_error.abs() * 0.08).clamp(0.0, 1.0);
+        Ok(prediction_error)
     }
 
     /// Prime the sustained affect episode from a bounded associative-memory
@@ -499,6 +539,48 @@ mod tests {
         assert!((after.alarm - 0.06).abs() < 0.0001);
         assert_eq!(engine.snapshot().state.phasic.curiosity, 0.0);
         assert_eq!(engine.snapshot().state.mood_baseline.curiosity, 0.0);
+    }
+
+    #[test]
+    fn outcome_feedback_changes_phasic_affect_by_signed_prediction_error() {
+        let mut positive = AffectEngine::default();
+        let positive_error = positive
+            .observe_outcome(OutcomeFeedback {
+                predicted_valence: -0.5,
+                actual_valence: 0.8,
+                confidence: 1.0,
+            })
+            .unwrap();
+        assert!(positive_error > 0.0);
+        assert!(positive.state().phasic.satisfaction > 0.0);
+        assert!(positive.state().phasic.frustration == 0.0);
+
+        let mut negative = AffectEngine::default();
+        let negative_error = negative
+            .observe_outcome(OutcomeFeedback {
+                predicted_valence: 0.8,
+                actual_valence: -0.5,
+                confidence: 1.0,
+            })
+            .unwrap();
+        assert!(negative_error < 0.0);
+        assert!(negative.state().phasic.frustration > 0.0);
+        assert!(negative.state().phasic.satisfaction == 0.0);
+    }
+
+    #[test]
+    fn invalid_outcome_feedback_does_not_mutate_engine_state() {
+        let mut engine = AffectEngine::default();
+        let before = engine.snapshot();
+        assert!(matches!(
+            engine.observe_outcome(OutcomeFeedback {
+                predicted_valence: 0.0,
+                actual_valence: f32::NAN,
+                confidence: 1.0,
+            }),
+            Err(EngineError::InvalidOutcomeFeedback("actual_valence"))
+        ));
+        assert_eq!(engine.snapshot(), before);
     }
 
     #[test]

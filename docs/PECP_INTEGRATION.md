@@ -18,10 +18,16 @@ PECP associative recall
 Memory-adjusted appraisal context
        |
        v
-PATHOS: appraisal -> affect -> drives
+PATHOS: prediction-weighted appraisal -> affect -> drives
        |
        v
-PECP records affect + forecast + observed outcome
+Observed outcome -> signed reward prediction error
+       |
+       v
+PATHOS: satisfaction / frustration + learning-gain update
+       |
+       v
+PECP records regulated affect + forecast + observed outcome
        |
        v
 Self-reflection over recent experience
@@ -74,7 +80,7 @@ Each experience stores:
 - Predicted and observed outcome valence.
 - Predicted and observed risk.
 - Whether the experience involved exploration, verification, persistence, or replanning.
-- The affect vector at the time of the experience.
+- The affect vector after outcome-based prediction-error feedback.
 - The recalled affect vector that was primed into PATHOS before appraisal.
 - A compact summary of memory matches that influenced the appraisal.
 
@@ -104,7 +110,7 @@ The top eight matches are used. Their outcomes, calibration, information gain, a
 
 Memory does not replace current evidence. Its influence on forecast valence and forecast confidence is capped; it can modestly reduce the estimated information gap and increase learnability when related experiences were surprising. Unrelated memories are not imported merely because they have high emotional similarity.
 
-This creates a two-way interaction: affect helps select relevant memories, and relevant memories modestly change the context that PATHOS appraises. The recalled affect vector also primes PATHOS's sustained episode layer by at most 12% multiplied by recall confidence. It does not directly create a phasic reaction or alter the mood baseline. The exact vector and recall confidence are stored in each experience so startup replay reproduces the same affective priming rather than rerunning a potentially changed recall algorithm.
+This creates a two-way interaction: affect helps select relevant memories, and relevant memories modestly change the context that PATHOS appraises. The recalled affect vector also primes PATHOS's sustained episode layer by at most 12% multiplied by recall confidence. It does not directly create a phasic reaction or alter the mood baseline. After the current event is appraised, PECP sends the observed outcome back as a signed reward prediction error: positive error adds a bounded satisfaction response; negative error adds a bounded frustration response. The error is confidence-weighted, and the learning-gain state is updated separately from the affect baseline. The exact vector and recall confidence are stored in each experience so startup replay reproduces the same affective priming rather than rerunning a potentially changed recall algorithm.
 
 ## 4. Self-evaluation and personality formation
 
@@ -131,9 +137,24 @@ PECP clones the current PATHOS engine and stages event ingestion, memory adjustm
 
 Therefore, invalid input or a ledger append failure does not advance the live affect state while omitting the corresponding experience record.
 
-At startup, PECP replays the verified ledger using the stored effective appraisal context and the exact stored memory-affect vector. This reconstructs the affect timeline, memory-influenced appraisal, affective episode priming, and slow reflection updates. The record stores the original context separately for audit.
+At startup, PECP replays the verified ledger using the stored effective appraisal context and the exact stored memory-affect vector, then applies the same confidence-weighted outcome feedback from stored event reliability, outcome confidence, and actual outcome valence. This reconstructs the affect timeline, memory-influenced appraisal, regulatory state, outcome learning, affective episode priming, and slow reflection updates. The record stores the original context separately for audit.
 
-## 6. Mandatory execution gateway
+## 6. Brain-inspired regulation in PATHOS
+
+PATHOS now maintains a bounded internal regulation state alongside its affect channels:
+
+- Cognitive load: a software estimate of active reasoning demand.
+- Uncertainty pressure: unresolved uncertainty weighted by forecast confidence.
+- Exploration need: relevant information gap and stagnation that remain learnable.
+- Stability need: a combination of risk and unresolved uncertainty.
+
+Three gain-control variables adjust subsequent appraisals: reward-learning sensitivity, alerting gain, and attention precision. They are loosely inspired by functions associated with dopamine, noradrenaline, and acetylcholine, but are not chemical concentrations or neural simulations. They are updated slowly and relax toward neutral operating values when the system is idle.
+
+Cognitive load increases the relative value of replanning and consolidation; uncertainty raises verification pressure; stability need can strengthen protection; exploration need can increase exploration drive without granting permission. This is a computational approximation of allostatic/interoceptive regulation and predictive learning, not a complete brain model.
+
+Outcome feedback is accepted only after an outcome is observed. It is normalized to [-1, 1] and multiplied by evidence confidence. Invalid values are rejected before mutation. Positive and negative prediction errors have different affective consequences. Access control remains exclusively in PECP's execution gateway.
+
+## 7. Mandatory execution gateway
 
 The public PECP runtime exposes the owned executor only through `ExecutionGateway`.
 
@@ -163,7 +184,7 @@ The operation idempotency set is currently process-local, not a durable executio
 
 If an executor reports that an operation completed but PECP cannot validate or persist the resulting experience, the caller still receives the execution result together with a separate learning error. PECP does not misreport the external operation as undone.
 
-## 7. API entry points
+## 8. API entry points
 
 - `PecpCore::in_memory` — tests and non-persistent sessions.
 - `PecpCore::open_file` — persistent hash-chained experience memory.
@@ -171,7 +192,7 @@ If an executor reports that an operation completed but PECP cannot validate or p
 - `PecpRuntime::execute_and_learn` — authorize, execute, and turn verified executor feedback into an experience.
 - `PecpCore::verify_memory` — verify the in-memory ledger chain.
 
-## 8. Verification
+## 9. Verification
 
 The crate tests cover ledger append/reopen/hash validation, duplicate and time-order rejection, truncated tails, single-writer locking, associative recall, bounded context influence, minimum evidence for personality formation, replay of affect and personality state, transactional state staging, autonomous mutation denial, private-resource consent, explicit confirmation, sandbox enforcement, authenticator verification, idempotency, and end-to-end execution-to-memory feedback.
 
@@ -183,6 +204,6 @@ cargo test --workspace --all-targets
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-## 9. What this does not claim
+## 10. What this does not claim
 
 The current implementation is a functional memory, affect-feedback, self-evaluation, and policy-gated execution system. It does not establish subjective feeling, consciousness, full autobiographical selfhood, cryptographic identity by itself, or a complete platform security boundary. Those depend on trusted production adapters, deployment controls, empirical validation, and further development.

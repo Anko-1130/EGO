@@ -1,7 +1,9 @@
 use std::collections::VecDeque;
 use std::path::Path;
 
-use pathos::{AffectEngine, AffectSnapshot, EmotionChannels, EngineError, IngestResult};
+use pathos::{
+    AffectEngine, AffectSnapshot, EmotionChannels, EngineError, IngestResult, OutcomeFeedback,
+};
 
 use crate::ledger::{
     AffectVector, ExperienceInput, ExperienceLedger, ExperienceRecord, LedgerError,
@@ -58,12 +60,19 @@ impl PecpCore {
                 record.memory_affect().to_channels(),
                 record.memory_stats().confidence,
             )?;
-            match affect.ingest_with_context(record.event(), record.effective_context())? {
+            let event = record.event();
+            let effective_context = record.effective_context();
+            match affect.ingest_with_context(event.clone(), effective_context)? {
                 IngestResult::Applied(_) => {}
                 IngestResult::Duplicate { event_id } => {
                     return Err(CoreError::ReplayDuplicate(event_id));
                 }
             }
+            affect.observe_outcome(OutcomeFeedback {
+                predicted_valence: effective_context.expected_outcome_valence,
+                actual_valence: record.actual_outcome_valence(),
+                confidence: event.reliability * event.outcome_confidence,
+            })?;
             history_window.push_back(record.clone());
             while history_window.len() > reflection.window_size {
                 history_window.pop_front();
@@ -107,16 +116,21 @@ impl PecpCore {
         let effective_context = recall.influence_context(input.context);
         staged_affect.prime_from_memory(recall.remembered_affect(), recall.summary.confidence)?;
 
-        let before_reflection =
-            match staged_affect.ingest_with_context(input.event.clone(), effective_context)? {
-                IngestResult::Applied(snapshot) => snapshot,
-                IngestResult::Duplicate { event_id } => {
-                    return Ok(ExperienceProcessResult::Duplicate { event_id });
-                }
-            };
+        match staged_affect.ingest_with_context(input.event.clone(), effective_context)? {
+            IngestResult::Applied(_) => {}
+            IngestResult::Duplicate { event_id } => {
+                return Ok(ExperienceProcessResult::Duplicate { event_id });
+            }
+        }
+        staged_affect.observe_outcome(OutcomeFeedback {
+            predicted_valence: effective_context.expected_outcome_valence,
+            actual_valence: input.actual_outcome_valence,
+            confidence: input.event.reliability * input.event.outcome_confidence,
+        })?;
 
         let memory_stats = recall.summary;
-        let affect = AffectVector::from_channels(before_reflection.state.effective_channels());
+        let affect =
+            AffectVector::from_channels(staged_affect.snapshot().state.effective_channels());
         let memory_affect = AffectVector::from_channels(recall.remembered_affect());
         let record = ExperienceRecord::from_input(
             &input,
@@ -298,6 +312,25 @@ mod tests {
         assert_eq!(pecp.record_count(), 1);
         assert_ne!(pecp.ledger_head_hash(), "0".repeat(64));
         assert!(pecp.verify_memory().is_ok());
+    }
+
+    #[test]
+    fn observed_outcome_updates_signed_reward_prediction_error() {
+        let mut positive = PecpCore::in_memory(20).unwrap();
+        let mut better_than_expected = experience("positive-rpe", 1_000);
+        better_than_expected.context.expected_outcome_valence = -0.8;
+        better_than_expected.actual_outcome_valence = 0.8;
+        positive.process_experience(better_than_expected).unwrap();
+        assert!(positive.snapshot().state.neuro.reward_prediction_error > 0.0);
+        assert!(positive.snapshot().state.phasic.satisfaction > 0.0);
+
+        let mut negative = PecpCore::in_memory(20).unwrap();
+        let mut worse_than_expected = experience("negative-rpe", 1_000);
+        worse_than_expected.context.expected_outcome_valence = 0.8;
+        worse_than_expected.actual_outcome_valence = -0.8;
+        negative.process_experience(worse_than_expected).unwrap();
+        assert!(negative.snapshot().state.neuro.reward_prediction_error < 0.0);
+        assert!(negative.snapshot().state.phasic.frustration > 0.0);
     }
 
     #[test]
