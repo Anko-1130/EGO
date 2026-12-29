@@ -455,7 +455,7 @@
       if (!response.ok) throw new Error("health endpoint unavailable");
       const data = await response.json();
       if (!data || data.status !== "ok") throw new Error("core not ready");
-      if (data.provider_configured === false) {
+      if (data.inference_mode !== "native_local") {
         updateConnection("offline", "推論モデル未設定");
         return false;
       }
