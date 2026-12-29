@@ -11,7 +11,9 @@ mod training;
 
 pub use aoi_quantum::{AnnealingConfig, IsingModel, QuboError, QuboModel, QuboSolution, QuboTerm};
 pub use checkpoint::{load_checkpoint, save_checkpoint, CheckpointError};
-pub use model::{GenerationConfig, ModelConfig, ModelError, NativeTransformer, QuantizedNativeTransformer};
+pub use model::{
+    GenerationConfig, ModelConfig, ModelError, NativeTransformer, QuantizedNativeTransformer,
+};
 pub use reasoning::{
     analysis_prompt, assess_task, planning_prompt, review_prompt, synthesis_prompt, ReasoningMode,
     TaskAssessment, TaskClass,
