@@ -1,10 +1,10 @@
 use std::sync::{Arc, Mutex};
 
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use pathos::{AffectObservation, AffectObserver, AffectiveComplexes};
-use pecp::PecpCore;
+use pecp::{MemoryAccessAction, MemoryAccessController, PecpCore};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
@@ -21,6 +21,8 @@ pub struct AppState {
     pub cognitive: Mutex<PecpCore>,
     pub affect_observer: Mutex<AffectObserver>,
     pub learning_memory: Mutex<LearningMemoryStore>,
+    pub memory_access: Mutex<MemoryAccessController>,
+    pub runtime_started_at: std::time::Instant,
     pub sessions: SessionStore,
 }
 
@@ -131,6 +133,26 @@ pub(crate) struct HealthResponse {
     ledger_records: usize,
     persistent_memories: usize,
     affect_observation_samples: usize,
+    memory_access_enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryConsentRequest {
+    pub enabled: bool,
+    pub challenge_id: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct MemoryConsentResponse {
+    enabled: bool,
+    expires_in_ms: u64,
+}
+
+#[derive(Serialize)]
+pub struct MemoryConsentChallengeResponse {
+    challenge_id: String,
+    expires_in_ms: u64,
 }
 
 #[derive(Serialize)]
@@ -159,11 +181,21 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<HealthRes
         .lock()
         .map(|observer| observer.sample_count())
         .unwrap_or(0);
-    let persistent_memories = state
-        .learning_memory
+    let now_ms = monotonic_now_ms(&state);
+    let memory_access_enabled = state
+        .memory_access
         .lock()
-        .map(|memory| memory.len())
-        .unwrap_or(0);
+        .map(|access| access.is_enabled(now_ms))
+        .unwrap_or(false);
+    let persistent_memories = if memory_access_enabled {
+        state
+            .learning_memory
+            .lock()
+            .map(|memory| memory.len())
+            .unwrap_or(0)
+    } else {
+        0
+    };
 
     Json(HealthResponse {
         status: "ok",
@@ -174,8 +206,10 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<HealthRes
         ledger_records,
         persistent_memories,
         affect_observation_samples,
+        memory_access_enabled,
     })
 }
+
 
 pub(crate) async fn chat(
     State(state): State<Arc<AppState>>,
@@ -358,6 +392,102 @@ pub(crate) async fn chat(
         affect_observation,
         reasoning: reasoning_telemetry,
     }))
+}
+
+pub(crate) async fn memory_consent_challenge(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> ApiResult<MemoryConsentChallengeResponse> {
+    require_local_same_origin(&headers)?;
+    let challenge_id = Uuid::new_v4().to_string();
+    let now_ms = monotonic_now_ms(&state);
+    let challenge = state
+        .memory_access
+        .lock()
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "PECP同意ゲートのロックに失敗しました。"))?
+        .issue_challenge(
+            challenge_id,
+            learning::MEMORY_OWNER_ID,
+            now_ms,
+            60_000,
+        )
+        .map_err(|_| api_error(StatusCode::FORBIDDEN, "PECPが記憶アクセスの確認要求を拒否しました。"))?;
+    Ok(Json(MemoryConsentChallengeResponse {
+        challenge_id: challenge.challenge_id().to_owned(),
+        expires_in_ms: challenge.expires_by_ms().saturating_sub(now_ms),
+    }))
+}
+
+pub(crate) async fn update_memory_consent(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<MemoryConsentRequest>,
+) -> ApiResult<MemoryConsentResponse> {
+    require_local_same_origin(&headers)?;
+    let now_ms = monotonic_now_ms(&state);
+    let mut access = state
+        .memory_access
+        .lock()
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "PECP同意ゲートのロックに失敗しました。"))?;
+    let expires_at = if request.enabled {
+        let challenge_id = request.challenge_id.as_deref().ok_or_else(|| {
+            api_error(StatusCode::BAD_REQUEST, "有効化には最新の確認IDが必要です。")
+        })?;
+        access
+            .grant(
+                challenge_id,
+                learning::MEMORY_OWNER_ID,
+                now_ms,
+                8 * 60 * 60 * 1_000,
+                true,
+            )
+            .map_err(|_| api_error(StatusCode::FORBIDDEN, "PECPが記憶アクセス許可を拒否しました。"))?
+    } else {
+        access.revoke();
+        now_ms
+    };
+    Ok(Json(MemoryConsentResponse {
+        enabled: access.is_enabled(now_ms),
+        expires_in_ms: expires_at.saturating_sub(now_ms),
+    }))
+}
+
+fn monotonic_now_ms(state: &AppState) -> u64 {
+    state
+        .runtime_started_at
+        .elapsed()
+        .as_millis()
+        .min(u64::MAX as u128) as u64
+}
+
+fn require_local_same_origin(headers: &HeaderMap) -> Result<(), (StatusCode, Json<ApiError>)> {
+    let origin = headers
+        .get("origin")
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "同一オリジンの明示的操作だけを受け付けます。"))?;
+    let host = headers
+        .get("host")
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "接続元ホストを検証できません。"))?;
+    let authority = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+        .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "Originが不正です。"))?;
+    let loopback_host = host.eq_ignore_ascii_case("localhost")
+        || host.to_ascii_lowercase().starts_with("localhost:")
+        || host == "127.0.0.1"
+        || host.starts_with("127.0.0.1:")
+        || host == "[::1]"
+        || host.starts_with("[::1]:");
+    if !authority.eq_ignore_ascii_case(host) || !loopback_host {
+        return Err(api_error(StatusCode::FORBIDDEN, "ローカル同一オリジン以外からの操作は拒否されました。"));
+    }
+    if let Some(fetch_site) = headers.get("sec-fetch-site").and_then(|value| value.to_str().ok()) {
+        if fetch_site != "same-origin" {
+            return Err(api_error(StatusCode::FORBIDDEN, "同一オリジン以外のブラウザー要求は拒否されました。"));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn feedback(
