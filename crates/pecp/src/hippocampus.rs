@@ -584,6 +584,12 @@ mod tests {
         assert_eq!(snapshot.working_traces, WORKING_CAPACITY);
         assert_eq!(snapshot.episodic_traces, EPISODIC_CAPACITY);
         assert_eq!(snapshot.semantic_concepts, 1);
+        assert!(snapshot.mean_reliability > 0.9);
+    }
+
+    #[test]
+    fn empty_memory_has_zero_reliability_confidence() {
+        assert_eq!(HippocampalSnapshot::default().mean_reliability, 0.0);
     }
 
     #[test]
