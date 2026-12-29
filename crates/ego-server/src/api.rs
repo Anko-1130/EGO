@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::cognition::{build_system_prompt, record_explicit_feedback, record_user_observation};
 use crate::learning::{self, LearningMemoryStore};
+use crate::native_cognition::LearningState;
 use crate::reasoning::{self, ReasoningPolicy, ReasoningTelemetry};
 use crate::sessions::{SessionError, SessionStore, StoredMessage};
 
@@ -18,6 +19,7 @@ pub struct AppState {
     pub reasoning_policy: ReasoningPolicy,
     pub cognitive: Mutex<PecpCore>,
     pub learning_memory: Mutex<LearningMemoryStore>,
+    pub native_learning: Mutex<LearningState>,
     pub sessions: SessionStore,
 }
 
@@ -207,12 +209,16 @@ pub(crate) async fn chat(
         system_prompt.push_str(&memory_context);
     }
 
+    let learning_state = state.native_learning.lock().map_err(|_| {
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "推論学習状態のロックに失敗しました。")
+    })?.clone();
     let (reply, mut reasoning_telemetry) = reasoning::generate(
         state.reasoning_policy,
         &system_prompt,
         &conversation.messages,
         message,
         reasoning_control,
+        &learning_state,
     );
     reasoning_telemetry.learning_extraction_calls = 1;
     reasoning_telemetry.learning_extraction_succeeded = true;
@@ -332,6 +338,16 @@ pub(crate) async fn feedback(
         })?;
     }
 
+    {
+        let mut learning = state.native_learning.lock().map_err(|_| {
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "推論学習状態のロックに失敗しました。")
+        })?;
+        learning.observe("response_quality", request.rating > 0);
+        learning.persist().map_err(|_| {
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "推論学習状態を保存できませんでした。")
+        })?;
+    }
+
     if let Some(source_message_id) = source_user_message_id {
         state
             .learning_memory
@@ -408,6 +424,7 @@ mod tests {
             reasoning_policy: ReasoningPolicy::Auto,
             cognitive: Mutex::new(PecpCore::in_memory(10).unwrap()),
             learning_memory: Mutex::new(LearningMemoryStore::open_file(&memory_path).unwrap()),
+            native_learning: Mutex::new(LearningState::default()),
             sessions: SessionStore::load(root.join("conversations")).unwrap(),
         });
         let response = health(State(state)).await;
