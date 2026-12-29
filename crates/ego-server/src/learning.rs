@@ -341,18 +341,19 @@ impl LearningMemoryStore {
         Ok(changed)
     }
 
-    pub fn context_for(&self, query: &str) -> String {
+    pub fn context_for(&self, query: &str, query_tags: &[String]) -> String {
         if self.entries.is_empty() {
             return String::new();
         }
         let query = query.to_lowercase();
+        let query_tags = sanitize_tags(query_tags.to_vec(), 8);
         let mut ranked: Vec<(&MemoryEntry, f32)> = self
             .entries
             .iter()
             .filter_map(|entry| {
                 let mut score = entry.importance * 0.25;
                 for tag in &entry.tags {
-                    if query.contains(tag) {
+                    if query.contains(tag) || query_tags.iter().any(|query_tag| query_tag == tag) {
                         score += 2.0;
                     }
                 }
@@ -566,7 +567,7 @@ mod tests {
                 .unwrap(),
             1
         );
-        let context = store.context_for("AOIの認知アーキテクチャ");
+        let context = store.context_for("AOIの認知アーキテクチャ", &["認知".into()]);
         assert!(context.contains("情理を統合する"));
         let reopened = LearningMemoryStore::open_file(&path).unwrap();
         assert_eq!(reopened.len(), 1);
@@ -598,7 +599,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(store.len(), 1);
-        assert!(store.context_for("AOI").contains("AIの名称はAOI"));
+        assert!(store
+            .context_for("AOI", &["認知".into()])
+            .contains("AIの名称はAOI"));
         let _ = fs::remove_file(path);
     }
 
