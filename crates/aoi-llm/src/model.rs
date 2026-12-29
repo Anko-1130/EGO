@@ -146,8 +146,8 @@ pub struct NativeTransformer {
 /// Persistent inference-only model with symmetric per-channel INT8 weights.
 /// Training remains FP32; convert once at runtime load and reuse for all requests.
 pub struct QuantizedNativeTransformer {
-    config: ModelConfig,
-    weights: InferenceWeights,
+    pub(crate) config: ModelConfig,
+    pub(crate) weights: InferenceWeights,
 }
 impl NativeTransformer {
     pub fn new(config: ModelConfig, seed: u64) -> Result<Self, ModelError> {
@@ -441,11 +441,11 @@ struct LayerKvCache {
 
 /// Symmetric per-output-channel INT8 weights. Each output column has its
 /// own scale; zero-point is fixed at zero to keep the decode kernel simple.
-struct QuantizedMatrix {
-    rows: usize,
-    cols: usize,
-    values: Vec<i8>,
-    scales: Vec<f32>,
+pub(crate) struct QuantizedMatrix {
+    pub(crate) rows: usize,
+    pub(crate) cols: usize,
+    pub(crate) values: Vec<i8>,
+    pub(crate) scales: Vec<f32>,
 }
 
 impl QuantizedMatrix {
@@ -492,11 +492,11 @@ impl QuantizedMatrix {
 /// Token embeddings share the output projection matrix. Row-wise scales make
 /// each vocabulary vector independently quantizable and its output logit
 /// recoverable with the same scale.
-struct QuantizedEmbedding {
-    vocab_size: usize,
-    hidden_size: usize,
-    values: Vec<i8>,
-    row_scales: Vec<f32>,
+pub(crate) struct QuantizedEmbedding {
+    pub(crate) vocab_size: usize,
+    pub(crate) hidden_size: usize,
+    pub(crate) values: Vec<i8>,
+    pub(crate) row_scales: Vec<f32>,
 }
 
 impl QuantizedEmbedding {
@@ -574,22 +574,22 @@ impl QuantizedEmbedding {
     }
 }
 
-struct InferenceLayerWeights {
-    attention_norm: Vec<f32>,
-    query: QuantizedMatrix,
-    key: QuantizedMatrix,
-    value: QuantizedMatrix,
-    attention_output: QuantizedMatrix,
-    mlp_norm: Vec<f32>,
-    gate: QuantizedMatrix,
-    up: QuantizedMatrix,
-    down: QuantizedMatrix,
+pub(crate) struct InferenceLayerWeights {
+    pub(crate) attention_norm: Vec<f32>,
+    pub(crate) query: QuantizedMatrix,
+    pub(crate) key: QuantizedMatrix,
+    pub(crate) value: QuantizedMatrix,
+    pub(crate) attention_output: QuantizedMatrix,
+    pub(crate) mlp_norm: Vec<f32>,
+    pub(crate) gate: QuantizedMatrix,
+    pub(crate) up: QuantizedMatrix,
+    pub(crate) down: QuantizedMatrix,
 }
 
-struct InferenceWeights {
-    token_embedding: QuantizedEmbedding,
-    layers: Vec<InferenceLayerWeights>,
-    final_norm: Vec<f32>,
+pub(crate) struct InferenceWeights {
+    pub(crate) token_embedding: QuantizedEmbedding,
+    pub(crate) layers: Vec<InferenceLayerWeights>,
+    pub(crate) final_norm: Vec<f32>,
 }
 
 impl InferenceWeights {
