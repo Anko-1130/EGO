@@ -87,9 +87,9 @@ impl AffectObserver {
             .unwrap_or_default()
             .as_millis()
             .min(u64::MAX as u128) as u64;
-        let observed_at_ms = self
-            .previous
-            .map_or(wall_clock_ms, |(previous_at, _, _)| wall_clock_ms.max(previous_at.saturating_add(1)));
+        let observed_at_ms = self.previous.map_or(wall_clock_ms, |(previous_at, _, _)| {
+            wall_clock_ms.max(previous_at.saturating_add(1))
+        });
         self.observe(observed_at_ms, snapshot)
     }
 
@@ -123,7 +123,10 @@ impl AffectObserver {
         {
             return Err(ObservationError::NonFiniteState);
         }
-        if self.previous.is_some_and(|(previous_at, _, _)| observed_at_ms <= previous_at) {
+        if self
+            .previous
+            .is_some_and(|(previous_at, _, _)| observed_at_ms <= previous_at)
+        {
             return Err(ObservationError::NonMonotonicTimestamp);
         }
 
@@ -137,7 +140,11 @@ impl AffectObserver {
             .sum::<f32>()
             / values.len() as f32;
         let state_change = self.previous.map_or(0.0, |(_, previous, _)| {
-            values.iter().zip(previous.iter()).map(|(a, b)| (a - b).abs()).sum::<f32>()
+            values
+                .iter()
+                .zip(previous.iter())
+                .map(|(a, b)| (a - b).abs())
+                .sum::<f32>()
                 / values.len() as f32
         });
 
@@ -233,26 +240,28 @@ mod tests {
     #[test]
     fn observer_tracks_temporal_persistence_and_monotonicity() {
         let mut engine = AffectEngine::default();
-        engine.ingest(AffectEvent {
-            event_id: "novel".into(),
-            source: "test".into(),
-            occurred_at_ms: 10,
-            reliability: 1.0,
-            novelty: 1.0,
-            prediction_error: 0.0,
-            goal_relevance: 1.0,
-            information_gain: 1.0,
-            threat_estimate: 0.0,
-            potential_impact: 0.0,
-            urgency: 0.0,
-            controllability: 0.8,
-            progress: 0.0,
-            obstruction: 0.0,
-            uncertainty: 0.2,
-            repetition: 0.0,
-            repeated_failure: 0.0,
-            outcome_confidence: 0.5,
-        }).unwrap();
+        engine
+            .ingest(AffectEvent {
+                event_id: "novel".into(),
+                source: "test".into(),
+                occurred_at_ms: 10,
+                reliability: 1.0,
+                novelty: 1.0,
+                prediction_error: 0.0,
+                goal_relevance: 1.0,
+                information_gain: 1.0,
+                threat_estimate: 0.0,
+                potential_impact: 0.0,
+                urgency: 0.0,
+                controllability: 0.8,
+                progress: 0.0,
+                obstruction: 0.0,
+                uncertainty: 0.2,
+                repetition: 0.0,
+                repeated_failure: 0.0,
+                outcome_confidence: 0.5,
+            })
+            .unwrap();
         let snapshot = engine.snapshot();
         let mut observer = AffectObserver::default();
         let first = observer.observe(20, &snapshot).unwrap();
