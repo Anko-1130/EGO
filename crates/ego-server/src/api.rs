@@ -602,22 +602,33 @@ pub(crate) async fn feedback(
     }
 
     if let Some(source_message_id) = source_user_message_id {
-        state
-            .learning_memory
-            .lock()
-            .map_err(|_| {
-                api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "長期記憶ストアのロックに失敗しました。",
-                )
-            })?
-            .record_feedback(&source_message_id, request.rating)
-            .map_err(|_| {
-                api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "長期記憶の有用性評価を保存できませんでした。",
-                )
-            })?;
+        let now_ms = monotonic_now_ms(&state);
+        let access = state.memory_access.lock().map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "PECP同意ゲートのロックに失敗しました。",
+            )
+        })?;
+        if let Ok(permit) =
+            access.authorize(learning::MEMORY_OWNER_ID, MemoryAccessAction::Feedback, now_ms)
+        {
+            state
+                .learning_memory
+                .lock()
+                .map_err(|_| {
+                    api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "長期記憶ストアのロックに失敗しました。",
+                    )
+                })?
+                .record_feedback_authorized(&permit, now_ms, &source_message_id, request.rating)
+                .map_err(|_| {
+                    api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "PECP許可済みの長期記憶評価を保存できませんでした。",
+                    )
+                })?;
+        }
     }
 
     let previous_updated_at_ms = conversation.updated_at_ms;
@@ -696,6 +707,8 @@ mod tests {
             cognitive: Mutex::new(PecpCore::in_memory(10).unwrap()),
             affect_observer: Mutex::new(AffectObserver::default()),
             learning_memory: Mutex::new(LearningMemoryStore::open_file(&memory_path).unwrap()),
+            memory_access: Mutex::new(MemoryAccessController::default()),
+            runtime_started_at: std::time::Instant::now(),
             sessions: SessionStore::load(root.join("conversations")).unwrap(),
         });
         let response = health(State(state)).await;
