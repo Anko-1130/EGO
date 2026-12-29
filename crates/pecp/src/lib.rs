@@ -6,6 +6,7 @@
 mod core;
 mod executor;
 mod hippocampus;
+mod knowledge;
 mod ledger;
 mod memory;
 mod reflection;
@@ -19,6 +20,10 @@ pub use executor::{
     ResourceScope, TrustedPermissionAuthority,
 };
 pub use hippocampus::{HippocampalMemory, HippocampalRecall, HippocampalSnapshot};
+pub use knowledge::{
+    HypothesisDirection, HypothesisStatus, KnowledgeHypothesis, KnowledgeRecommendation,
+    KnowledgeSnapshot, UnresolvedObservation,
+};
 pub use ledger::{
     AffectVector, ExperienceInput, ExperienceLedger, ExperienceRecord, LedgerError,
     MemoryRecallStats,
