@@ -3,9 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::sessions::StoredMessage;
-use aoi_llm::{
-    load_checkpoint, BpeTokenizer, GenerationConfig, NativeTransformer, QuantizedNativeTransformer,
-};
+use aoi_llm::{load_inference_checkpoint, BpeTokenizer, GenerationConfig, NativeTransformer, QuantizedNativeTransformer};
 
 const MAX_PROMPT_BYTES: usize = 48 * 1024;
 const MAX_HISTORY_MESSAGES: usize = 24;
@@ -34,19 +32,14 @@ impl LocalLanguageModel {
         let Some(path) = path else {
             return Ok(None);
         };
-        let (training_model, tokenizer) = load_checkpoint(&path)
-            .map_err(|error| format!("cannot load AOI native checkpoint: {error}"))?;
+        let (model, tokenizer) = load_inference_checkpoint(&path)
+            .map_err(|error| format!("cannot load AOI inference checkpoint: {error}"))?;
         let model_name = format!(
             "AOI Native Transformer INT8 ({} layers, {} hidden, {} vocab)",
-            training_model.config().num_layers,
-            training_model.config().hidden_size,
+            model.config().num_layers,
+            model.config().hidden_size,
             tokenizer.vocab_size(),
         );
-        // Convert once during startup. The FP32 training model is dropped after
-        // conversion; all subsequent requests share this immutable INT8 model.
-        let model = training_model
-            .quantized_inference()
-            .map_err(|error| format!("cannot quantize AOI inference weights: {error}"))?;
         Ok(Some(Self {
             model: Arc::new(model),
             tokenizer: Arc::new(tokenizer),
