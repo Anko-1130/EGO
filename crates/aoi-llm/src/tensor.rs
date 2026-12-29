@@ -28,6 +28,7 @@ enum Op {
     Silu,
     Rope { start_position: usize },
     CrossEntropy { targets: Vec<usize> },
+    MaskedCrossEntropy { targets: Vec<usize>, mask: Vec<bool>, active_rows: usize },
     Scale(f32),
 }
 
@@ -375,6 +376,37 @@ impl Tensor {
         )
     }
 
+    /// Cross entropy over selected sequence positions. Unselected prompt tokens
+    /// contribute neither to loss nor gradients, enabling assistant-only SFT.
+    pub fn masked_cross_entropy(
+        logits: &Tensor,
+        targets: &[usize],
+        mask: &[bool],
+    ) -> Result<Tensor, String> {
+        let (rows, vocab) = (logits.rows(), logits.cols());
+        if targets.len() != rows || mask.len() != rows || targets.iter().any(|target| *target >= vocab) {
+            return Err("masked cross entropy target or mask shape is invalid".into());
+        }
+        let active_rows = mask.iter().filter(|active| **active).count();
+        if active_rows == 0 {
+            return Err("masked cross entropy requires at least one supervised token".into());
+        }
+        let values = logits.data();
+        let mut loss = 0.0f32;
+        for row in 0..rows {
+            if !mask[row] { continue; }
+            let start = row * vocab;
+            let maximum = values[start..start + vocab].iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let sum = values[start..start + vocab].iter().map(|value| (*value - maximum).exp()).sum::<f32>();
+            loss += maximum + sum.ln() - values[start + targets[row]];
+        }
+        loss /= active_rows as f32;
+        Self::operation(
+            vec![loss], 1, 1, vec![logits.clone()],
+            Op::MaskedCrossEntropy { targets: targets.to_vec(), mask: mask.to_vec(), active_rows },
+        )
+    }
+
     fn ensure_same_shape(&self, other: &Tensor) -> Result<(), String> {
         if self.rows() != other.rows() || self.cols() != other.cols() {
             Err("tensor shape mismatch".into())
@@ -615,6 +647,26 @@ impl Tensor {
                 }
                 accumulate(&parents[0], &logits_grad);
             }
+            Op::MaskedCrossEntropy { targets, mask, active_rows } => {
+                let vocab = parents[0].cols();
+                let logits_rows = parents[0].rows();
+                let output_gradient = grad[0];
+                let logits = parents[0].data();
+                let mut logits_grad = vec![0.0; logits_rows * vocab];
+                for row in 0..logits_rows {
+                    if !mask[row] { continue; }
+                    let base = row * vocab;
+                    let maximum = logits[base..base + vocab].iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    let denominator = logits[base..base + vocab].iter().map(|value| (*value - maximum).exp()).sum::<f32>();
+                    for col in 0..vocab {
+                        let probability = (logits[base + col] - maximum).exp() / denominator;
+                        logits_grad[base + col] = output_gradient
+                            * (probability - if col == targets[row] { 1.0 } else { 0.0 })
+                            / active_rows as f32;
+                    }
+                }
+                accumulate(&parents[0], &logits_grad);
+            }
         }
         Ok(())
     }
@@ -631,6 +683,18 @@ fn accumulate(parent: &Tensor, gradient: &[f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn masked_cross_entropy_ignores_prompt_rows_and_gradients() {
+        let logits = Tensor::leaf(vec![2.0, 0.0, 0.0, 2.0], 2, 2).unwrap();
+        let loss = Tensor::masked_cross_entropy(&logits, &[0, 0], &[true, false]).unwrap();
+        loss.backward().unwrap();
+        let gradient = logits.grad();
+        assert!(gradient[0] < 0.0 && gradient[1] > 0.0);
+        assert_eq!(gradient[2], 0.0);
+        assert_eq!(gradient[3], 0.0);
+        assert!(Tensor::masked_cross_entropy(&logits, &[0, 0], &[false, false]).is_err());
+    }
 
     #[test]
     fn transpose_backward_maps_rectangular_matrix_gradients_correctly() {
