@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 use axum::Router;
+use pathos::AffectObserver;
 use pecp::PecpCore;
 use tokio::net::TcpListener;
 use tower_http::services::ServeDir;
@@ -49,6 +50,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         model,
         reasoning_policy,
         cognitive: Mutex::new(cognitive),
+        affect_observer: Mutex::new(AffectObserver::default()),
         learning_memory: Mutex::new(learning_memory),
         sessions,
     });
