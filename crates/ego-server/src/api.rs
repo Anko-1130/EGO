@@ -109,6 +109,21 @@ pub(crate) struct FeedbackResponse {
     rating: i8,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanOutcomeRequest {
+    pub plan_id: String,
+    pub step_id: usize,
+    pub succeeded: bool,
+    pub result: String,
+}
+
+#[derive(Serialize)]
+pub struct PlanOutcomeResponse {
+    recorded: bool,
+    status: &'static str,
+}
+
 #[derive(Serialize)]
 pub(crate) struct ApiError {
     error: &'static str,
@@ -438,6 +453,25 @@ pub(crate) async fn feedback(
     Ok(Json(FeedbackResponse {
         recorded: true,
         rating: request.rating,
+    }))
+}
+
+
+pub(crate) async fn plan_outcome(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<PlanOutcomeRequest>,
+) -> ApiResult<PlanOutcomeResponse> {
+    if request.plan_id.trim().is_empty() || request.plan_id.len() > 128 {
+        return Err(api_error(StatusCode::BAD_REQUEST, "計画IDが不正です。"));
+    }
+    let mut plans = state.plans.lock().map_err(|_| {
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "計画ストアのロックに失敗しました。")
+    })?;
+    plans.record_outcome(&request.plan_id, request.step_id, request.succeeded, &request.result)
+        .map_err(|_| api_error(StatusCode::CONFLICT, "計画ステップの依存条件または結果が不正です。"))?;
+    Ok(Json(PlanOutcomeResponse {
+        recorded: true,
+        status: if request.succeeded { "user_reported_success" } else { "user_reported_failure" },
     }))
 }
 
