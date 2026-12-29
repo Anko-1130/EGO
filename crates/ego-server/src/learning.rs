@@ -792,7 +792,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn usefulness_feedback_changes_memory_retrieval_order() {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
