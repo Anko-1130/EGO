@@ -435,8 +435,7 @@ impl LearningMemoryStore {
             .entries
             .iter()
             .filter_map(|entry| {
-                let mut score =
-                    entry.importance * 0.25 + entry.usefulness_feedback * 0.6;
+                let mut score = entry.importance * 0.25 + entry.usefulness_feedback * 0.6;
                 for tag in &entry.tags {
                     if query.contains(tag) || query_tags.iter().any(|query_tag| query_tag == tag) {
                         score += 2.0;
