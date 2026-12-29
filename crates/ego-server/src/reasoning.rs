@@ -323,7 +323,6 @@ mod tests {
         assert!(telemetry.mode.starts_with("native_"));
     }
 
-
     #[test]
     fn retrieved_user_memory_reaches_native_coreference_analysis() {
         let history = vec![];
