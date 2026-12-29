@@ -487,10 +487,8 @@ fn read_checkpoint_bytes(path: &Path) -> Result<Vec<u8>, CheckpointError> {
         ));
     }
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    File::open(path)
-        .map_err(io_error)?
-        .read_to_end(&mut bytes)
-        .map_err(io_error)?;
+    let mut file = File::open(path).map_err(io_error)?;
+    file.read_to_end(&mut bytes).map_err(io_error)?;
     Ok(bytes)
 }
 
