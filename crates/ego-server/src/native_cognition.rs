@@ -1573,6 +1573,11 @@ fn parse_atom(atom: &str) -> (String, String, String) {
     (atom.to_owned(), "is".to_owned(), "true".to_owned())
 }
 
+pub fn is_derived_fact(fact: &Proposition) -> bool {
+    fact.evidence.starts_with("導出規則:")
+        || fact.evidence.starts_with("複数前提の論理規則から導出")
+}
+
 pub fn forward_chain(kb: &KnowledgeBase, max_steps: usize) -> Vec<Proposition> {
     let mut known = kb.facts.clone();
     let mut queue: VecDeque<Proposition> = known.iter().cloned().collect();
@@ -2172,6 +2177,28 @@ mod tests {
             .dependencies
             .iter()
             .any(|arc| arc.role == DependencyRole::Coreference));
+    }
+
+    #[test]
+    fn derived_inference_provenance_is_not_confused_with_user_evidence() {
+        let derived = Proposition {
+            subject: "rain".into(),
+            relation: "causes".into(),
+            object: "wet_ground".into(),
+            negated: false,
+            evidence: "導出規則: rain is true -> ground wet".into(),
+        };
+        let conjunctive = Proposition {
+            evidence: "複数前提の論理規則から導出".into(),
+            ..derived.clone()
+        };
+        let user_statement = Proposition {
+            evidence: "雨が降ると地面が濡れる。".into(),
+            ..derived
+        };
+        assert!(is_derived_fact(&conjunctive));
+        assert!(is_derived_fact(&user_statement.clone().clone()) == false || !is_derived_fact(&user_statement));
+        assert!(!is_derived_fact(&user_statement));
     }
 
     #[test]
