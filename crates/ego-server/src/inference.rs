@@ -17,7 +17,6 @@ pub struct LocalLanguageModel {
 
 #[derive(Debug)]
 pub enum InferenceError {
-    Unavailable,
     Generation,
     InvalidResponse,
     Worker,
@@ -48,7 +47,8 @@ impl LocalLanguageModel {
         }))
     }
 
-    pub fn from_parts(model: NativeTransformer, tokenizer: BpeTokenizer) -> Result<Self, String> {
+    #[cfg(test)]
+    fn from_parts(model: NativeTransformer, tokenizer: BpeTokenizer) -> Result<Self, String> {
         if model.config().vocab_size != tokenizer.vocab_size() {
             return Err("AOI model and tokenizer vocabulary sizes do not match".into());
         }
