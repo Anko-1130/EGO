@@ -435,17 +435,26 @@ pub fn parse_with_context(input: &str, history: &[String]) -> ParsedUtterance {
     else { Intent::Assertion };
 
     let mut antecedent: Option<(String, String)> = None;
-    for prior in history.iter().take(8) {
-        let body = prior.split_once(": ").map(|(_, value)| value).unwrap_or(prior);
-        let (subject, _, object) = extract_japanese_triplet(body);
-        if let Some(value) = object.filter(|s| !s.is_empty()) {
-            antecedent = Some((value, "conversation_context".into()));
-            break;
+    // Prefer user-authored entities; assistant wording is a fallback.
+    for preferred_role in ["user", "assistant", ""] {
+        for prior in history.iter().take(8) {
+            let (role, body) = prior.split_once(": ").unwrap_or(("", prior));
+            if !preferred_role.is_empty() && role != preferred_role { continue; }
+            if !preferred_role.is_empty() && role.is_empty() { continue; }
+            let prior_language = if contains_japanese(body) { Language::Japanese }
+                else if body.chars().any(|c| c.is_ascii_alphabetic()) { Language::English }
+                else { Language::Unknown };
+            let (subject, _, object) = extract_triplet(body, prior_language);
+            if let Some(value) = subject.filter(|s| !s.is_empty()) {
+                antecedent = Some((value, "conversation_context".into()));
+                break;
+            }
+            if let Some(value) = object.filter(|s| !s.is_empty()) {
+                antecedent = Some((value, "conversation_context".into()));
+                break;
+            }
         }
-        if let Some(value) = subject.filter(|s| !s.is_empty()) {
-            antecedent = Some((value, "conversation_context".into()));
-            break;
-        }
+        if antecedent.is_some() { break; }
     }
 
     let mut clauses = Vec::new();
@@ -674,7 +683,7 @@ pub fn form_concepts(parsed: &ParsedUtterance) -> ConceptGraph {
                 else if predicate.contains("依存") || predicate == "depends_on" { RelationKind::DependsOn }
                 else if predicate.contains("一部") || predicate.contains("構成") || predicate == "part_of" { RelationKind::PartOf }
                 else if predicate.contains("属性") || predicate.contains("性質") || predicate == "has_property" || predicate == "is" { RelationKind::HasProperty }
-                else if predicate.contains("種類") || predicate.contains("分類") || predicate == "is_a" || predicate == "is" { RelationKind::IsA }
+                else if predicate.contains("種類") || predicate.contains("分類") || predicate == "is_a" { RelationKind::IsA }
                 else if predicate == "generates" { RelationKind::Generates }
                 else if predicate == "requires" { RelationKind::Requires }
                 else if predicate == "uses" { RelationKind::Uses }
