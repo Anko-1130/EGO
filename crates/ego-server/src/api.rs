@@ -411,7 +411,10 @@ pub(crate) async fn feedback(
     }))
 }
 
-fn authorize(state: &AppState, headers: &axum::http::HeaderMap) -> Result<(), (StatusCode, Json<ApiError>)> {
+fn authorize(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
     let Some(expected) = state.access_token.as_deref() else {
         return Ok(());
     };
@@ -422,7 +425,10 @@ fn authorize(state: &AppState, headers: &axum::http::HeaderMap) -> Result<(), (S
     if supplied.is_some_and(|value| constant_time_eq(value.as_bytes(), expected.as_bytes())) {
         Ok(())
     } else {
-        Err(api_error(StatusCode::UNAUTHORIZED, "アクセスキーが必要です。画面を再読み込みしてアクセスキーを入力してください。"))
+        Err(api_error(
+            StatusCode::UNAUTHORIZED,
+            "アクセスキーが必要です。画面からアクセスキーを入力してください。",
+        ))
     }
 }
 
