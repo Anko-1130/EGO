@@ -724,38 +724,42 @@ pub fn parse_with_context(input: &str, history: &[String]) -> ParsedUtterance {
         Intent::Assertion
     };
 
-    let mut antecedent: Option<(String, String)> = None;
-    // Prefer user-authored entities; assistant wording is a fallback.
-    for preferred_role in ["user", "assistant", ""] {
-        for prior in history.iter().take(8) {
-            let (role, body) = prior.split_once(": ").unwrap_or(("", prior));
-            if !preferred_role.is_empty() && role != preferred_role {
-                continue;
+    // Build a bounded discourse model from recent context, rather than selecting
+    // the first entity in the oldest message. Ambiguous references stay unresolved.
+    let mut antecedent_candidates: Vec<(String, f32)> = Vec::new();
+    for (distance, prior) in history.iter().rev().take(32).enumerate() {
+        let (role, body) = prior.split_once(": ").unwrap_or(("", prior));
+        let role_score = match role {
+            "user" => 100.0,
+            "assistant" => 80.0,
+            _ => 60.0,
+        };
+        let prior_language = if contains_japanese(body) {
+            Language::Japanese
+        } else if body.chars().any(|c| c.is_ascii_alphabetic()) {
+            Language::English
+        } else {
+            Language::Unknown
+        };
+        let (subject, _, object) = extract_triplet(body, prior_language);
+        for (entity, grammatical_score) in [(subject, 4.0_f32), (object, 2.0_f32)] {
+            if let Some(value) = entity.filter(|s| !s.trim().is_empty()) {
+                let score = role_score + grammatical_score - distance as f32 * 0.1;
+                if let Some(existing) = antecedent_candidates.iter_mut().find(|(name, _)| name == &value) {
+                    existing.1 = existing.1.max(score);
+                } else {
+                    antecedent_candidates.push((value, score));
+                }
             }
-            if !preferred_role.is_empty() && role.is_empty() {
-                continue;
-            }
-            let prior_language = if contains_japanese(body) {
-                Language::Japanese
-            } else if body.chars().any(|c| c.is_ascii_alphabetic()) {
-                Language::English
-            } else {
-                Language::Unknown
-            };
-            let (subject, _, object) = extract_triplet(body, prior_language);
-            if let Some(value) = subject.filter(|s| !s.is_empty()) {
-                antecedent = Some((value, "conversation_context".into()));
-                break;
-            }
-            if let Some(value) = object.filter(|s| !s.is_empty()) {
-                antecedent = Some((value, "conversation_context".into()));
-                break;
-            }
-        }
-        if antecedent.is_some() {
-            break;
         }
     }
+    antecedent_candidates.sort_by(|left, right| right.1.total_cmp(&left.1));
+    let mut antecedent: Option<(String, String)> = antecedent_candidates.first().and_then(|best| {
+        let ambiguous = antecedent_candidates
+            .get(1)
+            .is_some_and(|second| best.1 - second.1 < 1.0);
+        (!ambiguous).then(|| (best.0.clone(), "conversation_context".into()))
+    });
 
     let mut clauses = Vec::new();
     let mut references = Vec::new();
@@ -915,7 +919,7 @@ pub fn parse_with_context(input: &str, history: &[String]) -> ParsedUtterance {
 fn is_reference(value: &str) -> bool {
     [
         "それ", "これ", "あれ", "その", "この", "彼", "彼女", "they", "them", "it", "this", "that",
-        "he", "she",
+        "he", "she", "him", "her", "those", "these",
     ]
     .iter()
     .any(|pronoun| value.trim().eq_ignore_ascii_case(pronoun))
@@ -1843,6 +1847,26 @@ mod tests {
         );
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].object, "wet");
+    }
+
+    #[test]
+    fn japanese_long_distance_reference_searches_more_than_eight_turns() {
+        let mut history = vec!["user: 無関係な短い発話です。".to_owned(); 12];
+        history[0] = "user: AOIは独自の認知システムです。".into();
+        let parsed = parse_with_context("それは学習します。", &history);
+        assert_eq!(parsed.references.len(), 1);
+        assert_eq!(parsed.references[0].antecedent, "AOI");
+    }
+
+    #[test]
+    fn ambiguous_discourse_candidates_are_not_forced_into_a_guess() {
+        let history = vec![
+            "user: PATHOSは認知制御機構です。".to_owned(),
+            "user: PECPは権限制御機構です。".to_owned(),
+        ];
+        let parsed = parse_with_context("それは重要です。", &history);
+        assert!(parsed.references.is_empty());
+        assert_eq!(parsed.clauses[0].subject.as_deref(), Some("それ"));
     }
 
     #[test]
