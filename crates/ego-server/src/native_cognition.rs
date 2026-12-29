@@ -146,9 +146,11 @@ pub struct Implication {
     pub premise_subject: String,
     pub premise_relation: String,
     pub premise_object: String,
+    pub premise_negated: bool,
     pub conclusion_subject: String,
     pub conclusion_relation: String,
     pub conclusion_object: String,
+    pub conclusion_negated: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1002,6 +1004,16 @@ fn extract_english_triplet(text: &str) -> (Option<String>, Option<String>, Optio
                 break;
             }
             let subject = words[..i].join(" ");
+            let object_start = if lower.get(i + 1).map(|next| next == "not").unwrap_or(false)
+                && lower.get(i + 2).map(|next| next != "only").unwrap_or(false)
+            {
+                i + 2
+            } else {
+                i + 1
+            };
+            if object_start >= words.len() {
+                break;
+            }
             let relation = match word.as_str() {
                 "causes" | "caused" => "causes",
                 "depends" => "depends_on",
@@ -1015,7 +1027,7 @@ fn extract_english_triplet(text: &str) -> (Option<String>, Option<String>, Optio
             return (
                 Some(clean_english_phrase(&subject)),
                 Some(relation.into()),
-                Some(clean_english_phrase(words[i + 1..].join(" "))),
+                Some(clean_english_phrase(words[object_start..].join(" "))),
             );
         }
     }
@@ -1288,12 +1300,13 @@ pub fn extract_knowledge(parsed: &ParsedUtterance) -> KnowledgeBase {
                             subject,
                             relation,
                             object,
-                            negated: false,
+                            negated: atom_negated(part),
                             evidence: clause.text.clone(),
                         });
                     }
                 }
                 let (subject, relation, object) = parse_atom(conclusion);
+                let conclusion_negated = atom_negated(conclusion);
                 if !subject.is_empty() && !atoms.is_empty() {
                     if atoms.len() == 1 {
                         let premise = atoms.remove(0);
@@ -1301,9 +1314,11 @@ pub fn extract_knowledge(parsed: &ParsedUtterance) -> KnowledgeBase {
                             premise_subject: premise.subject,
                             premise_relation: premise.relation,
                             premise_object: premise.object,
+                            premise_negated: premise.negated,
                             conclusion_subject: subject,
                             conclusion_relation: relation,
                             conclusion_object: object,
+                            conclusion_negated,
                         });
                     } else {
                         kb.conjunctive_rules.push(LogicRule {
@@ -1312,7 +1327,7 @@ pub fn extract_knowledge(parsed: &ParsedUtterance) -> KnowledgeBase {
                                 subject,
                                 relation,
                                 object,
-                                negated: false,
+                                negated: conclusion_negated,
                                 evidence: clause.text.clone(),
                             },
                         });
@@ -1350,6 +1365,14 @@ pub fn extract_knowledge(parsed: &ParsedUtterance) -> KnowledgeBase {
     kb
 }
 
+fn atom_negated(atom: &str) -> bool {
+    parse(atom)
+        .clauses
+        .first()
+        .map(|clause| clause.negated)
+        .unwrap_or(false)
+}
+
 fn parse_atom(atom: &str) -> (String, String, String) {
     let atom = atom.trim().trim_start_matches("もし").trim();
     if contains_japanese(atom) {
@@ -1375,6 +1398,10 @@ pub fn forward_chain(kb: &KnowledgeBase, max_steps: usize) -> Vec<Proposition> {
             break;
         }
         for rule in rules.clone() {
+            // A positive rule premise must not fire on a negative fact (or vice versa).
+            if fact.negated != rule.premise_negated {
+                continue;
+            }
             let mut bindings = BTreeMap::new();
             if !unify_term(&rule.premise_subject, &fact.subject, &mut bindings)
                 || !unify_term(&rule.premise_relation, &fact.relation, &mut bindings)
@@ -1386,7 +1413,7 @@ pub fn forward_chain(kb: &KnowledgeBase, max_steps: usize) -> Vec<Proposition> {
                 subject: substitute_term(&rule.conclusion_subject, &bindings),
                 relation: substitute_term(&rule.conclusion_relation, &bindings),
                 object: substitute_term(&rule.conclusion_object, &bindings),
-                negated: false,
+                negated: rule.conclusion_negated,
                 evidence: format!(
                     "導出規則: {} {} {}",
                     rule.premise_subject, rule.premise_relation, rule.premise_object
@@ -1957,15 +1984,60 @@ mod tests {
                 premise_subject: "rain".into(),
                 premise_relation: "is".into(),
                 premise_object: "true".into(),
+                premise_negated: false,
                 conclusion_subject: "ground".into(),
                 conclusion_relation: "becomes".into(),
                 conclusion_object: "wet".into(),
+                conclusion_negated: false,
             }],
             conjunctive_rules: Vec::new(),
         };
         let inferred = forward_chain(&kb, 8);
         assert_eq!(inferred.len(), 1);
         assert_eq!(inferred[0].object, "wet");
+    }
+
+
+    #[test]
+    fn forward_chaining_respects_negative_premise_and_conclusion_polarity() {
+        let parsed = parse("If rain is not true then ground is not wet.");
+        let extracted = extract_knowledge(&parsed);
+        assert_eq!(extracted.rules.len(), 1);
+        let rule = &extracted.rules[0];
+        assert!(rule.premise_negated);
+        assert!(rule.conclusion_negated);
+
+        let positive_fact = Proposition {
+            subject: "rain".into(),
+            relation: "is".into(),
+            object: "true".into(),
+            negated: false,
+            evidence: "Rain is true.".into(),
+        };
+        let positive_kb = KnowledgeBase {
+            facts: vec![positive_fact],
+            rules: extracted.rules.clone(),
+            conjunctive_rules: Vec::new(),
+        };
+        assert!(forward_chain(&positive_kb, 8).is_empty());
+
+        let negative_fact = Proposition {
+            subject: "rain".into(),
+            relation: "is".into(),
+            object: "true".into(),
+            negated: true,
+            evidence: "Rain is not true.".into(),
+        };
+        let negative_kb = KnowledgeBase {
+            facts: vec![negative_fact],
+            rules: extracted.rules,
+            conjunctive_rules: Vec::new(),
+        };
+        let inferred = forward_chain(&negative_kb, 8);
+        assert_eq!(inferred.len(), 1);
+        assert_eq!(inferred[0].subject, "ground");
+        assert_eq!(inferred[0].object, "wet");
+        assert!(inferred[0].negated);
     }
 
     #[test]
@@ -1992,9 +2064,11 @@ mod tests {
                 premise_subject: "$person".into(),
                 premise_relation: "is_a".into(),
                 premise_object: "human".into(),
+                premise_negated: false,
                 conclusion_subject: "$person".into(),
                 conclusion_relation: "is_a".into(),
                 conclusion_object: "mortal".into(),
+                conclusion_negated: false,
             }],
             conjunctive_rules: Vec::new(),
         };
