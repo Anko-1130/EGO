@@ -14,6 +14,7 @@ mod dynamics;
 mod engine;
 mod event;
 mod model;
+mod neuro;
 mod personality;
 
 pub use appraisal::{
@@ -35,4 +36,5 @@ pub use dynamics::{AffectDynamics, DynamicsConfig, DynamicsError};
 pub use engine::{AffectEngine, AffectSnapshot, EngineConfig, EngineError, IngestResult};
 pub use event::{AffectEvent, EventValidationError};
 pub use model::{AffectDimensions, AffectState, EmotionChannels, ReasonCode};
+pub use neuro::{HomeostaticState, NeuroState, NeuromodulatorState, OutcomeFeedback};
 pub use personality::{PersonalityError, PersonalityProfile, PersonalityTraits};

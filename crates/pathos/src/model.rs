@@ -160,6 +160,8 @@ pub enum ReasonCode {
 /// Full internal affect state, split into transient, episode, and baseline layers.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AffectState {
+    /// Brain-inspired regulatory and gain-control state used by appraisal and drives.
+    pub neuro: crate::NeuroState,
     pub dimensions: AffectDimensions,
     /// Fast event response. Decays quickly when no new evidence arrives.
     pub phasic: EmotionChannels,
@@ -176,6 +178,7 @@ pub struct AffectState {
 impl Default for AffectState {
     fn default() -> Self {
         Self {
+            neuro: crate::NeuroState::default(),
             dimensions: AffectDimensions::resting(),
             phasic: EmotionChannels::ZERO,
             episode: EmotionChannels::ZERO,
