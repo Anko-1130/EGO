@@ -270,7 +270,10 @@ impl LearningMemoryStore {
                 || candidate.content.len() > MAX_CONTENT_BYTES
                 || candidate.key.trim().is_empty()
                 || candidate.key.len() > 96
-                || candidate.key.chars().any(|ch| !(ch.is_alphanumeric() || "._-".contains(ch)))
+                || candidate
+                    .key
+                    .chars()
+                    .any(|ch| !(ch.is_alphanumeric() || "._-".contains(ch)))
                 || candidate.content.chars().any(char::is_control)
                 || contains_sensitive_material(&candidate.content)
             {
@@ -468,15 +471,19 @@ fn sanitize_tags(tags: Vec<String>, limit: usize) -> Vec<String> {
 fn valid_entry(entry: &MemoryEntry) -> bool {
     !entry.key.is_empty()
         && entry.key.len() <= 96
-        && entry.key.chars().all(|ch| ch.is_alphanumeric() || "._-".contains(ch))
+        && entry
+            .key
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || "._-".contains(ch))
         && !entry.content.trim().is_empty()
         && entry.content.len() <= MAX_CONTENT_BYTES
         && !entry.content.chars().any(char::is_control)
         && !contains_sensitive_material(&entry.content)
         && entry.tags.len() <= 8
-        && entry.tags.iter().all(|tag| {
-            !tag.is_empty() && tag.len() <= 64 && !tag.chars().any(char::is_control)
-        })
+        && entry
+            .tags
+            .iter()
+            .all(|tag| !tag.is_empty() && tag.len() <= 64 && !tag.chars().any(char::is_control))
         && entry.created_at_ms <= entry.updated_at_ms
         && entry.confidence.is_finite()
         && (0.0..=1.0).contains(&entry.confidence)
@@ -488,22 +495,23 @@ fn valid_entry(entry: &MemoryEntry) -> bool {
 
 fn contains_sensitive_material(value: &str) -> bool {
     let value = value.to_lowercase();
-    value.contains('@') || [
-        "password",
-        "api key",
-        "apikey",
-        "secret",
-        "private key",
-        "パスワード",
-        "apiキー",
-        "秘密鍵",
-        "認証コード",
-        "クレジットカード",
-        "電話番号",
-        "住所",
-    ]
-    .iter()
-    .any(|marker| value.contains(marker))
+    value.contains('@')
+        || [
+            "password",
+            "api key",
+            "apikey",
+            "secret",
+            "private key",
+            "パスワード",
+            "apiキー",
+            "秘密鍵",
+            "認証コード",
+            "クレジットカード",
+            "電話番号",
+            "住所",
+        ]
+        .iter()
+        .any(|marker| value.contains(marker))
 }
 
 fn memory_priority(entry: &MemoryEntry, now: u64) -> f32 {
@@ -548,7 +556,11 @@ mod tests {
         assert_eq!(
             store
                 .remember(
-                    &[candidate("project.aoi", "AOIは情理を統合する知能システム", MemoryKind::Project)],
+                    &[candidate(
+                        "project.aoi",
+                        "AOIは情理を統合する知能システム",
+                        MemoryKind::Project
+                    )],
                     "message-1"
                 )
                 .unwrap(),
@@ -577,7 +589,11 @@ mod tests {
             .unwrap();
         store
             .remember(
-                &[candidate("aoi.name", "AIの名称はAOI", MemoryKind::Correction)],
+                &[candidate(
+                    "aoi.name",
+                    "AIの名称はAOI",
+                    MemoryKind::Correction
+                )],
                 "message-2",
             )
             .unwrap();
@@ -597,7 +613,10 @@ mod tests {
         let mut inferred = candidate("x", "推測された好み", MemoryKind::Preference);
         inferred.explicitly_stated = false;
         let sensitive = candidate("credential", "APIキーはsecret-value", MemoryKind::Fact);
-        assert_eq!(store.remember(&[inferred, sensitive], "message-1").unwrap(), 0);
+        assert_eq!(
+            store.remember(&[inferred, sensitive], "message-1").unwrap(),
+            0
+        );
         assert!(store.is_empty());
         let _ = fs::remove_file(path);
     }
