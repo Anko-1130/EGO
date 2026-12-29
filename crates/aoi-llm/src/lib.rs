@@ -9,6 +9,7 @@ mod tensor;
 mod tokenizer;
 mod training;
 
+pub use aoi_quantum::{AnnealingConfig, IsingModel, QuboError, QuboModel, QuboSolution, QuboTerm};
 pub use checkpoint::{load_checkpoint, save_checkpoint, CheckpointError};
 pub use model::{GenerationConfig, ModelConfig, ModelError, NativeTransformer};
 pub use reasoning::{
