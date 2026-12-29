@@ -48,6 +48,11 @@ pub struct ReasoningTelemetry {
     pub prediction_error_pressure: f32,
     pub memory_confidence: f32,
     pub self_model_error: f32,
+    pub curiosity_pressure: f32,
+    pub alarm_pressure: f32,
+    pub cognitive_tension_pressure: f32,
+    pub cognitive_load: f32,
+    pub attention_precision: f32,
     pub plan_valid: bool,
     pub parse_confidence: f32,
     pub concept_count: u16,
@@ -72,10 +77,11 @@ pub struct ReasoningTelemetry {
 
 pub fn generate(
     policy: ReasoningPolicy,
-    _system_context: &str,
     history: &[StoredMessage],
     user_message: &str,
     memory_context: &str,
+    knowledge_context: &str,
+    plan_context: &str,
     control: ReasoningControl,
     learning: &LearningState,
 ) -> (String, ReasoningTelemetry) {
@@ -133,13 +139,18 @@ pub fn generate(
         .saturating_add(result.parsed.constraints.len() * 2)
         .saturating_add(concept_count.min(2))
         .min(10) as u8;
-    let drive_triggered = control.verification >= 0.55
+    let drive_triggered = control.exploration >= 0.55
+        || control.verification >= 0.55
         || control.protection >= 0.62
         || control.replanning >= 0.58
+        || control.curiosity >= 0.60
+        || control.alarm >= 0.62
+        || control.cognitive_tension >= 0.58
         || control.epistemic_pressure >= 0.48
         || control.self_monitoring_need >= 0.62
         || control.prediction_error >= 0.48
-        || control.self_model_error >= 0.48;
+        || control.self_model_error >= 0.48
+        || (control.alarm >= 0.45 && control.attention_precision >= 0.75);
     let deliberate = match policy {
         ReasoningPolicy::Direct => false,
         ReasoningPolicy::Deep => true,
@@ -212,6 +223,24 @@ pub fn generate(
     if !has_context && result.confidence < 0.35 {
         reply.push_str(" 入力文だけでは文脈が不足しているため、確定的な解釈は避けています。");
     }
+
+    append_context_section(
+        &mut reply,
+        "関連する保存知識候補（未検証・反対証拠を含む）",
+        knowledge_context,
+        8,
+        2_400,
+    );
+    let plan_body = plan_context
+        .strip_prefix("PLAN STATE (proposed; no steps are marked completed):\\n")
+        .unwrap_or(plan_context);
+    append_context_section(
+        &mut reply,
+        "実行計画案（提案・未実行）",
+        plan_body,
+        32,
+        6_000,
+    );
     let telemetry = ReasoningTelemetry {
         mode: if deliberate {
             "native_symbolic_deliberation"
@@ -233,6 +262,11 @@ pub fn generate(
         prediction_error_pressure: bounded(control.prediction_error),
         memory_confidence: bounded(control.memory_confidence),
         self_model_error: bounded(control.self_model_error),
+        curiosity_pressure: bounded(control.curiosity),
+        alarm_pressure: bounded(control.alarm),
+        cognitive_tension_pressure: bounded(control.cognitive_tension),
+        cognitive_load: bounded(control.cognitive_load),
+        attention_precision: bounded(control.attention_precision),
         plan_valid: result.plan.as_ref().map(|p| p.valid).unwrap_or(false),
         parse_confidence: result.confidence,
         concept_count: concept_count.min(u16::MAX as usize) as u16,
@@ -264,6 +298,41 @@ pub fn generate(
         review_status: "native_symbolic_pipeline_unverified",
     };
     (reply, telemetry)
+}
+
+
+fn append_context_section(
+    reply: &mut String,
+    heading: &str,
+    context: &str,
+    max_lines: usize,
+    max_chars: usize,
+) {
+    let mut section = String::new();
+    for line in context.lines().take(max_lines) {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        for character in line.chars() {
+            if section.chars().count() >= max_chars {
+                break;
+            }
+            if !character.is_control() || character == '\\t' {
+                section.push(character);
+            }
+        }
+        if section.chars().count() >= max_chars {
+            break;
+        }
+        section.push('\\n');
+    }
+    if !section.trim().is_empty() {
+        reply.push_str("\\n\\n");
+        reply.push_str(heading);
+        reply.push_str(":\\n");
+        reply.push_str(section.trim_end());
+    }
 }
 
 fn extract_recalled_memory_items(memory_context: &str) -> Vec<String> {
@@ -311,9 +380,10 @@ mod tests {
     fn native_path_never_calls_a_provider() {
         let (_, telemetry) = generate(
             ReasoningPolicy::Auto,
-            "",
             &[],
             "こんにちは",
+            "",
+            "",
             "",
             control(),
             &LearningState::default(),
@@ -328,14 +398,70 @@ mod tests {
         let memory = "PERSISTENT USER MEMORY\n- [project] AOIは独自の認知システムです。 (confidence 0.90, reinforced 2, source quote: AOIは独自の認知システムです。)\n";
         let (_, telemetry) = generate(
             ReasoningPolicy::Direct,
-            "",
             &history,
             "それは学習します。",
             memory,
+            "",
+            "",
             control(),
             &LearningState::default(),
         );
         assert_eq!(telemetry.reference_count, 1);
+    }
+
+
+    #[test]
+    fn retrieved_knowledge_is_labelled_and_proposed_plan_is_exposed() {
+        let (reply, _) = generate(
+            ReasoningPolicy::Direct,
+            &[],
+            "計画を作ってください。",
+            "",
+            "AOI uses local inference [status=Disputed, confidence=0.35, evidence=2, support=1, counter=1, legacy_unknown=0]",
+            "PLAN STATE (proposed; no steps are marked completed):\\n1. [Pending] Verify the repository state | dependencies=[] | preconditions=[]",
+            control(),
+            &LearningState::default(),
+        );
+        assert!(reply.contains("保存知識候補（未検証"));
+        assert!(reply.contains("status=Disputed"));
+        assert!(reply.contains("実行計画案（提案・未実行）"));
+        assert!(reply.contains("1. [Pending] Verify the repository state"));
+    }
+
+    #[test]
+    fn exploration_and_affect_signals_can_trigger_auto_deliberation() {
+        for control in [
+            ReasoningControl {
+                exploration: 0.8,
+                ..ReasoningControl::default()
+            },
+            ReasoningControl {
+                curiosity: 0.8,
+                ..ReasoningControl::default()
+            },
+            ReasoningControl {
+                cognitive_tension: 0.8,
+                ..ReasoningControl::default()
+            },
+            ReasoningControl {
+                alarm: 0.8,
+                attention_precision: 0.8,
+                ..ReasoningControl::default()
+            },
+        ] {
+            let (_, telemetry) = generate(
+                ReasoningPolicy::Auto,
+                &[],
+                "少し複雑な課題を検討します。",
+                "",
+                "",
+                "",
+                control,
+                &LearningState::default(),
+            );
+            assert!(telemetry.drive_triggered_deliberation);
+            assert!(telemetry.mode.contains("deliberation"));
+        }
     }
 
     #[test]
@@ -346,9 +472,10 @@ mod tests {
         };
         let (_, telemetry) = generate(
             ReasoningPolicy::Auto,
-            "",
             &[],
             "計画を検証してください",
+            "",
+            "",
             "",
             c,
             &LearningState::default(),
