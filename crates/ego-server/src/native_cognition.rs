@@ -1345,13 +1345,14 @@ pub fn extract_knowledge(parsed: &ParsedUtterance) -> KnowledgeBase {
 
 fn parse_atom(atom: &str) -> (String, String, String) {
     let atom = atom.trim().trim_start_matches("もし").trim();
-    if atom.chars().any(|c| c.is_ascii_alphabetic()) {
+    if contains_japanese(atom) {
+        if let (Some(subject), Some(relation), Some(object)) = extract_japanese_triplet(atom) {
+            return (subject, relation, object);
+        }
+    } else if atom.chars().any(|c| c.is_ascii_alphabetic()) {
         if let (Some(subject), Some(relation), Some(object)) = extract_english_triplet(atom) {
             return (subject, relation, object);
         }
-    }
-    if let (Some(subject), Some(relation), Some(object)) = extract_japanese_triplet(atom) {
-        return (subject, relation, object);
     }
     (atom.to_owned(), "is".to_owned(), "true".to_owned())
 }
