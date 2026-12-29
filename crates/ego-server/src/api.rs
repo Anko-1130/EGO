@@ -297,7 +297,7 @@ pub(crate) async fn chat(
                 learning_state.reliability("plan_execution"),
             );
             let id = plan.id.clone();
-            let valid = plan.valid;
+            let valid = planner::validate_plan(&plan);
             let rendered = format!(
                 "PLAN STATE (proposed; no steps are marked completed):\n{}",
                 plan.steps
