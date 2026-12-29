@@ -359,7 +359,7 @@ mod tests {
             evidence: "Earth is round".into(),
             derived: false,
         };
-        assert_eq!(store.integrate(&[fact.clone()], "source-a", 1).unwrap(), 1);
+        assert_eq!(store.integrate(std::slice::from_ref(&fact), "source-a", 1).unwrap(), 1);
         let opposite = KnowledgeInput {
             negated: true,
             evidence: "contrary claim".into(),
