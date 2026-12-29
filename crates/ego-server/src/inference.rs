@@ -100,7 +100,7 @@ impl LocalLanguageModel {
     /// same AOI-owned weights and tokenizer; there are no external model calls.
     pub async fn complete_with_model(
         &self,
-        _internal_role: &str,
+        internal_role: &str,
         system_prompt: &str,
         history: &[StoredMessage],
         user_message: &str,
@@ -112,6 +112,7 @@ impl LocalLanguageModel {
         let system_prompt = system_prompt.to_owned();
         let history = history.to_vec();
         let user_message = user_message.to_owned();
+        let internal_role = internal_role.to_owned();
         tokio::task::spawn_blocking(move || {
             let prompt = build_prompt(&system_prompt, &history, &user_message);
             if prompt.len() > MAX_PROMPT_BYTES {
@@ -132,6 +133,7 @@ impl LocalLanguageModel {
             if input_ids.len() > context_limit {
                 input_ids.truncate(context_limit);
             }
+            let seed = generation_seed(&internal_role, &prompt);
             let generation = GenerationConfig {
                 max_new_tokens: generation_budget,
                 temperature: if temperature.is_finite() {
@@ -143,7 +145,7 @@ impl LocalLanguageModel {
                 top_p: 0.92,
                 repetition_penalty: 1.08,
                 repetition_window: 96,
-                seed: 0xA01_2026,
+                seed,
                 stop_at_eos: true,
             };
             let output = model.generate(&input_ids, &generation)
@@ -160,6 +162,15 @@ impl LocalLanguageModel {
         .await
         .map_err(|_| InferenceError::Worker)?
     }
+}
+
+fn generation_seed(role: &str, prompt: &str) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in role.bytes().chain(prompt.bytes()) {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash.max(1)
 }
 
 fn build_prompt(system: &str, history: &[StoredMessage], user: &str) -> String {
