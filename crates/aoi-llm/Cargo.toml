@@ -9,3 +9,7 @@ description = "Self-contained native language model, tokenizer, training and rea
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[[bin]]
+name = "aoi-train"
+path = "src/bin/aoi-train.rs"
