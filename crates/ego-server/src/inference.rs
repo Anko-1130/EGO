@@ -201,20 +201,10 @@ fn build_prompt_tokens(
     let mut user_body = tokenizer.encode(user);
     let marker_budget = user_header.len().saturating_add(user_footer.len());
     if marker_budget >= content_budget {
-        user_body.truncate(0);
-        let mut ids = vec![aoi_llm::BOS_ID];
         let fallback = tokenizer.encode(user);
-        ids.extend(
-            fallback
-                .into_iter()
-                .skip_while(|_| false)
-                .skip(0)
-                .rev()
-                .take(content_budget)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev(),
-        );
+        let keep_from = fallback.len().saturating_sub(content_budget);
+        let mut ids = vec![aoi_llm::BOS_ID];
+        ids.extend_from_slice(&fallback[keep_from..]);
         return ids;
     }
 
