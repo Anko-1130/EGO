@@ -1,0 +1,310 @@
+use std::collections::{HashSet, VecDeque};
+
+use crate::appraisal::AppraisalEngine;
+use crate::drive::{Drive, DriveEvidence, DriveGenerator};
+use crate::dynamics::{AffectDynamics, DynamicsConfig, DynamicsError};
+use crate::event::{AffectEvent, EventValidationError};
+use crate::model::AffectState;
+
+#[derive(Debug, Clone, Copy)]
+pub struct EngineConfig {
+    pub dynamics: DynamicsConfig,
+    pub seen_event_capacity: usize,
+    pub recent_event_capacity: usize,
+    pub drive_generator: DriveGenerator,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            dynamics: DynamicsConfig::default(),
+            seen_event_capacity: 4_096,
+            recent_event_capacity: 8,
+            drive_generator: DriveGenerator::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AffectSnapshot {
+    pub state: AffectState,
+    pub drives: Vec<Drive>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum IngestResult {
+    Applied(AffectSnapshot),
+    Duplicate { event_id: String },
+}
+
+#[derive(Debug)]
+pub enum EngineError {
+    InvalidEvent(EventValidationError),
+    Dynamics(DynamicsError),
+}
+
+impl std::fmt::Display for EngineError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidEvent(error) => write!(formatter, "{error}"),
+            Self::Dynamics(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for EngineError {}
+
+impl From<EventValidationError> for EngineError {
+    fn from(error: EventValidationError) -> Self {
+        Self::InvalidEvent(error)
+    }
+}
+
+impl From<DynamicsError> for EngineError {
+    fn from(error: DynamicsError) -> Self {
+        Self::Dynamics(error)
+    }
+}
+
+/// Stateful PATHOS pipeline. The engine is deterministic for a fixed event
+/// sequence, configuration, and initial state.
+pub struct AffectEngine {
+    state: AffectState,
+    appraisal: AppraisalEngine,
+    dynamics: AffectDynamics,
+    drive_generator: DriveGenerator,
+    seen_event_ids: HashSet<String>,
+    seen_event_order: VecDeque<String>,
+    recent_evidence: VecDeque<DriveEvidence>,
+    seen_capacity: usize,
+    recent_capacity: usize,
+}
+
+impl Default for AffectEngine {
+    fn default() -> Self {
+        Self::new(EngineConfig::default())
+    }
+}
+
+impl AffectEngine {
+    pub fn new(config: EngineConfig) -> Self {
+        // Prevent an accidental or untrusted configuration from reserving
+        // unbounded memory for event de-duplication and provenance.
+        let seen_capacity = config.seen_event_capacity.clamp(1, 65_536);
+        let recent_capacity = config.recent_event_capacity.clamp(1, 1_024);
+        Self {
+            state: AffectState::default(),
+            appraisal: AppraisalEngine,
+            dynamics: AffectDynamics::new(config.dynamics),
+            drive_generator: config.drive_generator,
+            seen_event_ids: HashSet::with_capacity(seen_capacity),
+            seen_event_order: VecDeque::with_capacity(seen_capacity),
+            recent_evidence: VecDeque::with_capacity(recent_capacity),
+            seen_capacity,
+            recent_capacity,
+        }
+    }
+
+    pub fn state(&self) -> &AffectState {
+        &self.state
+    }
+
+    pub fn snapshot(&self) -> AffectSnapshot {
+        let now_ms = self.state.last_updated_at_ms.unwrap_or(0);
+        let evidence: Vec<DriveEvidence> = self.recent_evidence.iter().cloned().collect();
+        AffectSnapshot {
+            state: self.state.clone(),
+            drives: self
+                .drive_generator
+                .generate(&self.state, now_ms, &evidence),
+        }
+    }
+
+    pub fn ingest(&mut self, event: AffectEvent) -> Result<IngestResult, EngineError> {
+        event.validate()?;
+
+        if self.seen_event_ids.contains(&event.event_id) {
+            return Ok(IngestResult::Duplicate {
+                event_id: event.event_id,
+            });
+        }
+
+        self.dynamics
+            .advance_to(&mut self.state, event.occurred_at_ms)?;
+        let appraisal = self.appraisal.evaluate(&event)?;
+        let evidence = DriveEvidence {
+            event_id: event.event_id.clone(),
+            impulses: appraisal.impulses,
+            reason_codes: appraisal.reasons.into_iter().flatten().collect(),
+        };
+        self.dynamics.apply(&mut self.state, appraisal);
+
+        self.remember_event(event.event_id);
+        self.recent_evidence.push_back(evidence);
+        while self.recent_evidence.len() > self.recent_capacity {
+            self.recent_evidence.pop_front();
+        }
+
+        Ok(IngestResult::Applied(self.snapshot()))
+    }
+
+    /// Advance affect decay without injecting a new event.
+    pub fn advance_to(&mut self, now_ms: u64) -> Result<AffectSnapshot, EngineError> {
+        self.dynamics.advance_to(&mut self.state, now_ms)?;
+        Ok(self.snapshot())
+    }
+
+    /// Explicit feedback path for PECP-validated long-term consolidation.
+    pub fn consolidate_baseline(
+        &mut self,
+        evaluated: crate::EmotionChannels,
+        evidence_weight: f32,
+    ) {
+        self.state.consolidate_baseline(evaluated, evidence_weight);
+    }
+
+    fn remember_event(&mut self, event_id: String) {
+        self.seen_event_ids.insert(event_id.clone());
+        self.seen_event_order.push_back(event_id);
+
+        while self.seen_event_order.len() > self.seen_capacity {
+            if let Some(expired) = self.seen_event_order.pop_front() {
+                self.seen_event_ids.remove(&expired);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drive::DriveKind;
+
+    fn event(id: &str, at: u64) -> AffectEvent {
+        AffectEvent {
+            event_id: id.into(),
+            source: "unit-test".into(),
+            occurred_at_ms: at,
+            reliability: 1.0,
+            novelty: 1.0,
+            prediction_error: 0.1,
+            goal_relevance: 1.0,
+            information_gain: 1.0,
+            threat_estimate: 0.0,
+            potential_impact: 0.0,
+            urgency: 0.0,
+            controllability: 0.8,
+            progress: 0.0,
+            obstruction: 0.0,
+            uncertainty: 0.2,
+            repetition: 0.0,
+            repeated_failure: 0.0,
+            outcome_confidence: 0.0,
+        }
+    }
+
+    #[test]
+    fn same_event_sequence_produces_same_state() {
+        let mut first = AffectEngine::default();
+        let mut second = AffectEngine::default();
+
+        first.ingest(event("a", 100)).unwrap();
+        first.ingest(event("b", 200)).unwrap();
+        second.ingest(event("a", 100)).unwrap();
+        second.ingest(event("b", 200)).unwrap();
+
+        assert_eq!(first.snapshot(), second.snapshot());
+    }
+
+    #[test]
+    fn duplicate_event_does_not_amplify_affect() {
+        let mut engine = AffectEngine::default();
+        engine.ingest(event("same", 100)).unwrap();
+        let before = engine.snapshot();
+
+        let result = engine.ingest(event("same", 100)).unwrap();
+        assert_eq!(
+            result,
+            IngestResult::Duplicate {
+                event_id: "same".into()
+            }
+        );
+        assert_eq!(engine.snapshot(), before);
+    }
+
+    #[test]
+    fn older_event_is_rejected_without_state_corruption() {
+        let mut engine = AffectEngine::default();
+        engine.ingest(event("new", 200)).unwrap();
+        let before = engine.snapshot();
+
+        assert!(engine.ingest(event("old", 100)).is_err());
+        assert_eq!(engine.snapshot(), before);
+    }
+
+    #[test]
+    fn curiosity_event_generates_explore_drive() {
+        let mut engine = AffectEngine::default();
+        let snapshot = match engine.ingest(event("curious", 100)).unwrap() {
+            IngestResult::Applied(snapshot) => snapshot,
+            IngestResult::Duplicate { .. } => panic!("unexpected duplicate"),
+        };
+
+        assert!(snapshot
+            .drives
+            .iter()
+            .any(|drive| drive.kind == DriveKind::Explore));
+    }
+
+    #[test]
+    fn drive_provenance_tracks_only_matching_event_contributions() {
+        let mut engine = AffectEngine::default();
+        engine.ingest(event("curiosity-source", 100)).unwrap();
+
+        let mut progress = event("progress-source", 200);
+        progress.novelty = 0.0;
+        progress.information_gain = 0.0;
+        progress.progress = 1.0;
+        progress.outcome_confidence = 1.0;
+        engine.ingest(progress).unwrap();
+
+        let snapshot = engine.snapshot();
+        let explore = snapshot
+            .drives
+            .iter()
+            .find(|drive| drive.kind == DriveKind::Explore)
+            .unwrap();
+        let continue_drive = snapshot
+            .drives
+            .iter()
+            .find(|drive| drive.kind == DriveKind::Continue)
+            .unwrap();
+
+        assert_eq!(explore.origin_event_ids, vec!["curiosity-source"]);
+        assert_eq!(continue_drive.origin_event_ids, vec!["progress-source"]);
+        assert!(explore
+            .reason_codes
+            .contains(&crate::ReasonCode::NovelInformation));
+        assert!(continue_drive
+            .reason_codes
+            .contains(&crate::ReasonCode::GoalProgress));
+    }
+
+    #[test]
+    fn event_memory_is_bounded() {
+        let config = EngineConfig {
+            seen_event_capacity: 2,
+            ..EngineConfig::default()
+        };
+        let mut engine = AffectEngine::new(config);
+        engine.ingest(event("1", 1)).unwrap();
+        engine.ingest(event("2", 2)).unwrap();
+        engine.ingest(event("3", 3)).unwrap();
+
+        // The bounded deduplication window intentionally forgets the oldest ID.
+        assert!(matches!(
+            engine.ingest(event("1", 4)).unwrap(),
+            IngestResult::Applied(_)
+        ));
+    }
+}
