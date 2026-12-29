@@ -409,6 +409,13 @@ impl HippocampalMemory {
             semantic_concepts: self.semantic.len(),
             last_replay_count: self.last_replay_count,
             mean_salience: self.mean_salience.clamp(0.0, 1.0),
+            mean_reliability: if self.episodic.is_empty() {
+                0.0
+            } else {
+                (self.episodic.iter().map(|trace| trace.reliability).sum::<f32>()
+                    / self.episodic.len() as f32)
+                    .clamp(0.0, 1.0)
+            },
             reconsolidation_error: self.reconsolidation_error.clamp(0.0, 1.0),
         }
     }
