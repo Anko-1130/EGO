@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::provider::{OpenAiCompatibleProvider, ProviderError};
 
-const SCHEMA_VERSION: u16 = 1;
+const SCHEMA_VERSION: u16 = 2;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_ENTRIES: usize = 256;
 const MAX_CANDIDATES_PER_TURN: usize = 8;
@@ -203,6 +203,8 @@ struct MemoryEntry {
     confidence: f32,
     importance: f32,
     source_message_id: String,
+    evidence_quote: String,
+    usefulness_feedback: f32,
     created_at_ms: u64,
     updated_at_ms: u64,
     reinforcement_count: u32,
@@ -299,6 +301,7 @@ impl LearningMemoryStore {
                     existing.importance = existing.importance.max(importance);
                     existing.updated_at_ms = now;
                     existing.source_message_id = source_message_id.to_owned();
+                    existing.evidence_quote = candidate.evidence_quote.trim().to_owned();
                     if !tags.is_empty() {
                         existing.tags = tags;
                     }
@@ -310,6 +313,7 @@ impl LearningMemoryStore {
                     existing.importance = importance;
                     existing.updated_at_ms = now;
                     existing.source_message_id = source_message_id.to_owned();
+                    existing.evidence_quote = candidate.evidence_quote.trim().to_owned();
                     existing.reinforcement_count = existing.reinforcement_count.saturating_add(1);
                 }
                 changed += 1;
@@ -324,6 +328,8 @@ impl LearningMemoryStore {
                 confidence,
                 importance,
                 source_message_id: source_message_id.to_owned(),
+                evidence_quote: candidate.evidence_quote.trim().to_owned(),
+                usefulness_feedback: 0.0,
                 created_at_ms: now,
                 updated_at_ms: now,
                 reinforcement_count: 1,
@@ -336,6 +342,41 @@ impl LearningMemoryStore {
                 memory_priority(right, now).total_cmp(&memory_priority(left, now))
             });
             self.entries.truncate(MAX_ENTRIES);
+        }
+
+        if changed > 0 {
+            if let Err(error) = self.persist() {
+                self.entries = previous;
+                return Err(error);
+            }
+        }
+        Ok(changed)
+    }
+
+    pub fn record_feedback(
+        &mut self,
+        source_message_id: &str,
+        rating: i8,
+    ) -> Result<usize, String> {
+        if source_message_id.is_empty() || source_message_id.len() > 64 {
+            return Err("invalid source message id".into());
+        }
+        if rating != -1 && rating != 1 {
+            return Err("invalid feedback rating".into());
+        }
+
+        let previous = self.entries.clone();
+        let adjustment = if rating > 0 { 0.08 } else { -0.12 };
+        let mut changed = 0usize;
+        for entry in self
+            .entries
+            .iter_mut()
+            .filter(|entry| entry.source_message_id == source_message_id)
+        {
+            entry.usefulness_feedback =
+                (entry.usefulness_feedback + adjustment).clamp(-0.5, 0.5);
+            entry.updated_at_ms = now_ms();
+            changed += 1;
         }
 
         if changed > 0 {
@@ -362,10 +403,11 @@ impl LearningMemoryStore {
         );
         for entry in entries {
             let line = format!(
-                "- key={} kind={} content={}\n",
+                "- key={} kind={} content={} source_quote={}\n",
                 entry.key,
                 entry.kind.label(),
-                entry.content
+                entry.content,
+                entry.evidence_quote
             );
             if output.len().saturating_add(line.len()) > MAX_EXTRACTION_INDEX_BYTES {
                 break;
@@ -415,11 +457,12 @@ impl LearningMemoryStore {
         );
         for (entry, _) in ranked.into_iter().take(12) {
             let line = format!(
-                "- [{}] {} (confidence {:.2}, reinforced {})\n",
+                "- [{}] {} (confidence {:.2}, reinforced {}, source quote: {})\n",
                 entry.kind.label(),
                 entry.content,
                 entry.confidence,
-                entry.reinforcement_count
+                entry.reinforcement_count,
+                entry.evidence_quote
             );
             if output.len().saturating_add(line.len()) > MAX_CONTEXT_BYTES {
                 break;
@@ -574,6 +617,12 @@ fn valid_entry(entry: &MemoryEntry) -> bool {
         && (0.0..=1.0).contains(&entry.importance)
         && !entry.source_message_id.is_empty()
         && entry.source_message_id.len() <= 64
+        && !entry.evidence_quote.trim().is_empty()
+        && entry.evidence_quote.len() <= 240
+        && !entry.evidence_quote.chars().any(char::is_control)
+        && !contains_sensitive_material(&entry.evidence_quote)
+        && entry.usefulness_feedback.is_finite()
+        && (-0.5..=0.5).contains(&entry.usefulness_feedback)
 }
 
 fn contains_sensitive_material(value: &str) -> bool {
@@ -599,7 +648,10 @@ fn contains_sensitive_material(value: &str) -> bool {
 
 fn memory_priority(entry: &MemoryEntry, now: u64) -> f32 {
     let age_days = now.saturating_sub(entry.updated_at_ms) as f32 / 86_400_000.0;
-    entry.importance * 2.0 + entry.confidence + (entry.kind.always_consider() as u8 as f32) * 0.5
+    entry.importance * 2.0
+        + entry.confidence
+        + (entry.kind.always_consider() as u8 as f32) * 0.5
+        + entry.usefulness_feedback
         - (age_days / 365.0).min(1.0)
 }
 
@@ -653,6 +705,7 @@ mod tests {
         );
         let context = store.context_for("AOIの認知アーキテクチャ", &["認知".into()]);
         assert!(context.contains("情理を統合する"));
+        assert!(context.contains("source quote"));
         let extraction_context = store.extraction_context();
         assert!(extraction_context.contains("key=project.aoi"));
         let reopened = LearningMemoryStore::open_file(&path).unwrap();
@@ -694,6 +747,36 @@ mod tests {
         assert!(reopened
             .context_for("AOI", &["認知".into()])
             .contains("AIの名称はAOI"));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn explicit_feedback_changes_memory_retrieval_priority_without_changing_confidence() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("aoi-learning-feedback-{unique}.json"));
+        let mut store = LearningMemoryStore::open_file(&path).unwrap();
+        store
+            .remember(
+                &[candidate(
+                    "project.aoi",
+                    "AOIは情理を統合する知能システム",
+                    MemoryKind::Project,
+                )],
+                "message-1",
+                "AOIは情理を統合する知能システム"
+            )
+            .unwrap();
+        let confidence = store.entries[0].confidence;
+        assert_eq!(store.record_feedback("message-1", -1).unwrap(), 1);
+        assert_eq!(store.entries[0].confidence, confidence);
+        assert!(store.entries[0].usefulness_feedback < 0.0);
+        assert_eq!(store.record_feedback("message-1", 1).unwrap(), 1);
+        assert!(store.entries[0].usefulness_feedback < 0.0);
+        let reopened = LearningMemoryStore::open_file(&path).unwrap();
+        assert!(reopened.entries[0].usefulness_feedback < 0.0);
         let _ = fs::remove_file(path);
     }
 
