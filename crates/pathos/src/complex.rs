@@ -120,8 +120,7 @@ impl AffectiveComplexes {
         let evidence_confidence = finite_unit(state.evidence_confidence);
         let cognitive_load = finite_unit(state.neuro.homeostasis.cognitive_load);
         let hierarchy_error = finite_unit(state.neuro.predictive.mean_absolute_error);
-        let calibration_error =
-            finite_unit(state.neuro.metacognition.confidence_calibration_error);
+        let calibration_error = finite_unit(state.neuro.metacognition.confidence_calibration_error);
         let learning_capacity = 1.0 - 0.35 * cognitive_load;
         let positive_valence = state.dimensions.valence.clamp(0.0, 1.0);
         let arousal = finite_unit(state.dimensions.arousal);
@@ -165,11 +164,9 @@ impl AffectiveComplexes {
                 let vulnerability = finite_unit(evidence.vulnerability);
                 let severity = finite_unit(evidence.consequence_severity);
                 let distress = finite_unit(evidence.observed_distress);
-                let social_salience =
-                    distress * (0.4 + 0.6 * vulnerability) * severity * relevance;
+                let social_salience = distress * (0.4 + 0.6 * vulnerability) * severity * relevance;
                 let resonance = finite_unit(social_salience * confidence);
-                let care =
-                    finite_unit(resonance * (0.45 + 0.55 * agency) * learning_capacity);
+                let care = finite_unit(resonance * (0.45 + 0.55 * agency) * learning_capacity);
                 let caution = finite_unit(
                     vulnerability * severity * relevance * (0.35 + 0.65 * (1.0 - confidence)),
                 );
@@ -194,9 +191,7 @@ impl AffectiveComplexes {
                 * (0.5 + 0.5 * state.neuro.predictive.hierarchy_confidence),
         );
         let disappointment = finite_unit(
-            channels.frustration
-                * negative_prediction_error
-                * (0.4 + 0.6 * evidence_confidence),
+            channels.frustration * negative_prediction_error * (0.4 + 0.6 * evidence_confidence),
         );
         let concern = finite_unit(
             channels.alarm
@@ -204,14 +199,9 @@ impl AffectiveComplexes {
                 * (0.5 + 0.5 * finite_unit(personality.caution)),
         );
         let serenity = finite_unit(
-            positive_valence
-                * safety
-                * coherence
-                * (1.0 - arousal)
-                * (1.0 - channels.alarm),
+            positive_valence * safety * coherence * (1.0 - arousal) * (1.0 - channels.alarm),
         );
-        let compassion =
-            finite_unit(empathic_resonance * (0.5 + 0.5 * care_motivation));
+        let compassion = finite_unit(empathic_resonance * (0.5 + 0.5 * care_motivation));
 
         Ok(Self {
             wonder,
