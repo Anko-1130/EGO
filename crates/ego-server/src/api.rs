@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::cognition::{build_system_prompt, record_explicit_feedback, record_user_observation};
+use crate::cognition::{build_reasoning_control, record_explicit_feedback, record_user_observation};
 use crate::knowledge::{KnowledgeInput, KnowledgeStore};
 use crate::learning::{self, LearningMemoryStore};
 use crate::native_cognition::{self, LearningState};
