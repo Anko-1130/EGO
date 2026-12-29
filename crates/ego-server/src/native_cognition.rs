@@ -346,14 +346,16 @@ pub fn form_concepts(parsed: &ParsedUtterance) -> ConceptGraph {
 pub fn extract_knowledge(parsed: &ParsedUtterance) -> KnowledgeBase {
     let mut kb = KnowledgeBase::default();
     for clause in &parsed.clauses {
-        if let Some((premise, conclusion)) = clause.text.split_once("なら") {
-            let (premise_subject, premise_relation, premise_object) = parse_atom(premise);
-            let (conclusion_subject, conclusion_relation, conclusion_object) = parse_atom(conclusion);
-            if !premise_subject.is_empty() && !conclusion_subject.is_empty() {
-                kb.rules.push(Implication {
-                    premise_subject, premise_relation, premise_object,
-                    conclusion_subject, conclusion_relation, conclusion_object,
-                });
+        if clause.conditional {
+            if let Some((premise, conclusion)) = clause.text.split_once("なら") {
+                let (premise_subject, premise_relation, premise_object) = parse_atom(premise);
+                let (conclusion_subject, conclusion_relation, conclusion_object) = parse_atom(conclusion);
+                if !premise_subject.is_empty() && !conclusion_subject.is_empty() {
+                    kb.rules.push(Implication {
+                        premise_subject, premise_relation, premise_object,
+                        conclusion_subject, conclusion_relation, conclusion_object,
+                    });
+                }
             }
             continue;
         }
