@@ -412,7 +412,11 @@ impl HippocampalMemory {
             mean_reliability: if self.episodic.is_empty() {
                 0.0
             } else {
-                (self.episodic.iter().map(|trace| trace.reliability).sum::<f32>()
+                (self
+                    .episodic
+                    .iter()
+                    .map(|trace| trace.reliability)
+                    .sum::<f32>()
                     / self.episodic.len() as f32)
                     .clamp(0.0, 1.0)
             },
