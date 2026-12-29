@@ -91,11 +91,11 @@ impl HierarchicalPredictionState {
                 .clamp(0.0, 1.0),
             ((context.expected_outcome_valence + 1.0) * 0.5).clamp(0.0, 1.0),
         ];
-        self.last_forecast_confidence = finite_unit(context.forecast_confidence);
         let confidence = (event.reliability * (1.0 - event.uncertainty * 0.5)).clamp(0.0, 1.0);
         if confidence <= 0.0 {
             return 0.0;
         }
+        self.last_forecast_confidence = finite_unit(context.forecast_confidence);
 
         // Top-down priors are formed before any level consumes this event.
         let priors = [
@@ -347,7 +347,8 @@ mod tests {
         assert_eq!(state.self_model.prediction, before);
 
         state.observe_outcome(0.9, -0.9, 1.0);
-        assert!(state.self_model.prediction < before);
+        assert!(state.self_model.prediction > before);
+        assert!(state.self_model.prediction < context.forecast_confidence);
         assert!(state.self_model.absolute_error > 0.0);
     }
 
