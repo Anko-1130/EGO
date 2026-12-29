@@ -149,13 +149,6 @@ impl PlanStore {
         Ok(())
     }
 
-    pub fn latest_context(&self) -> String {
-        self.plans
-            .values()
-            .next_back()
-            .map(render_plan)
-            .unwrap_or_default()
-    }
 
     fn persist(&self) -> Result<(), String> {
         let file = PlanFile {
@@ -170,10 +163,6 @@ impl PlanStore {
         fs::write(&temp, bytes).map_err(|_| "cannot write plan store")?;
         fs::rename(&temp, &self.path).map_err(|_| "cannot commit plan store".to_owned())
     }
-}
-
-pub fn decompose(goal: &str, constraints: &[String], context: &[String], now_ms: u64) -> TaskPlan {
-    decompose_adaptive(goal, constraints, context, now_ms, 0.5)
 }
 
 pub fn decompose_adaptive(
@@ -364,37 +353,6 @@ fn refresh_ready(plan: &mut TaskPlan) {
     }
 }
 
-fn render_plan(plan: &TaskPlan) -> String {
-    let lines = plan
-        .steps
-        .iter()
-        .map(|step| {
-            format!(
-                "{}. [{}] {}{}",
-                step.id + 1,
-                match step.status {
-                    StepStatus::Ready => "ready",
-                    StepStatus::Blocked => "blocked",
-                    StepStatus::InProgress => "in_progress",
-                    StepStatus::Succeeded => "succeeded",
-                    StepStatus::Failed => "failed",
-                    StepStatus::Skipped => "skipped",
-                },
-                step.description,
-                step.result
-                    .as_ref()
-                    .map(|r| format!(
-                        " — 報告結果: {r}（source={}）",
-                        step.result_source.as_deref().unwrap_or("unknown")
-                    ))
-                    .unwrap_or_default()
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    format!("計画ID: {}\n目標: {}\n{}", plan.id, plan.goal, lines)
-}
-
 fn stable_hash(value: &str) -> String {
     let mut hash = 0xcbf29ce484222325u64;
     for byte in value.as_bytes() {
@@ -410,7 +368,7 @@ mod tests {
 
     #[test]
     fn plan_is_dag_and_only_unblocks_after_success() {
-        let mut plan = decompose("調査して設計して実装して検証する", &[], &[], 1);
+        let mut plan = decompose_adaptive("調査して設計して実装して検証する", &[], &[], 1, 0.5);
         assert!(validate_plan(&plan));
         assert_eq!(plan.steps[0].status, StepStatus::Ready);
         assert_eq!(plan.steps[1].status, StepStatus::Blocked);
@@ -430,7 +388,7 @@ mod tests {
                 .as_nanos()
         ));
         let mut store = PlanStore::open(&path).unwrap();
-        let plan = decompose("research design implement verify", &[], &[], 42);
+        let plan = decompose_adaptive("research design implement verify", &[], &[], 42, 0.5);
         let id = plan.id.clone();
         store.upsert(plan).unwrap();
         assert!(store.record_outcome(&id, 1, true, "premature").is_err());
@@ -452,7 +410,7 @@ mod tests {
 
     #[test]
     fn cyclic_plan_is_rejected() {
-        let mut plan = decompose("design", &[], &[], 1);
+        let mut plan = decompose_adaptive("design", &[], &[], 1, 0.5);
         plan.steps[0].depends_on = vec![0];
         assert!(!validate_plan(&plan));
     }
