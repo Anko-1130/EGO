@@ -1,6 +1,7 @@
 mod api;
 mod cognition;
 mod learning;
+mod native_cognition;
 mod reasoning;
 mod sessions;
 
