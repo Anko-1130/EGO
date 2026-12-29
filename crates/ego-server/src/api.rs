@@ -160,9 +160,23 @@ pub(crate) async fn chat(
     let mut conversation = session.lock().await;
     let user_message_id = Uuid::new_v4().to_string();
 
+    // Give the extractor the existing stable keys so corrections update
+    // the original memory rather than creating parallel duplicates.
+    let extraction_index = state
+        .learning_memory
+        .lock()
+        .map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "長期記憶ストアのロックに失敗しました。",
+            )
+        })?
+        .extraction_context();
+
     // One semantic pass supplies both PATHOS appraisal and durable memory
     // candidates. If it fails, the ordinary chat path remains available.
-    let extraction_result = learning::extract_dialogue_learning(provider, message).await;
+    let extraction_result =
+        learning::extract_dialogue_learning(provider, message, &extraction_index).await;
     let learning_extraction_succeeded = extraction_result.is_ok();
     let learning = extraction_result.unwrap_or_else(|_| DialogueLearning::fallback());
 
