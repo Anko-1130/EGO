@@ -466,12 +466,15 @@ pub fn review_result(result: &CognitiveResult) -> StructuralReview {
         "invalid_coreference_record",
     );
     record(
-        result.concepts.concepts.iter().all(|(key, concept)| {
-            key == &concept.id && !concept.label.trim().is_empty()
-        }) && result.concepts.relations.iter().all(|relation| {
-            result.concepts.concepts.contains_key(&relation.from)
-                && result.concepts.concepts.contains_key(&relation.to)
-        }),
+        result
+            .concepts
+            .concepts
+            .iter()
+            .all(|(key, concept)| key == &concept.id && !concept.label.trim().is_empty())
+            && result.concepts.relations.iter().all(|relation| {
+                result.concepts.concepts.contains_key(&relation.from)
+                    && result.concepts.concepts.contains_key(&relation.to)
+            }),
         "concept_graph_has_dangling_or_invalid_nodes",
     );
     record(
@@ -2169,12 +2172,8 @@ mod tests {
 
     #[test]
     fn structural_review_passes_for_a_consistent_native_result() {
-        let result = analyze_with_memory(
-            "AOIは自律知能です。",
-            &[],
-            &[],
-            &LearningState::default(),
-        );
+        let result =
+            analyze_with_memory("AOIは自律知能です。", &[], &[], &LearningState::default());
         let report = review_result(&result);
         assert_eq!(report.checks, 8);
         assert!(report.passed(), "review failures: {:?}", report.failures);
@@ -2182,12 +2181,8 @@ mod tests {
 
     #[test]
     fn structural_review_detects_an_unreproducible_inference() {
-        let mut result = analyze_with_memory(
-            "AOIは自律知能です。",
-            &[],
-            &[],
-            &LearningState::default(),
-        );
+        let mut result =
+            analyze_with_memory("AOIは自律知能です。", &[], &[], &LearningState::default());
         result.inferred_facts.push(Proposition {
             subject: "unsupported".into(),
             relation: "is".into(),
