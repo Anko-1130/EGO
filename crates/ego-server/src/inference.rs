@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::sessions::StoredMessage;
-use aoi_llm::{load_checkpoint, GenerationConfig, NativeTransformer, BpeTokenizer};
+use aoi_llm::{load_checkpoint, BpeTokenizer, GenerationConfig, NativeTransformer};
 
 const MAX_PROMPT_BYTES: usize = 48 * 1024;
 const MAX_HISTORY_MESSAGES: usize = 24;
@@ -94,7 +94,8 @@ impl LocalLanguageModel {
             user_message,
             max_tokens,
             temperature,
-        ).await
+        )
+        .await
     }
 
     /// Role names select internal reasoning prompts only. All roles use the
@@ -124,7 +125,9 @@ impl LocalLanguageModel {
                 return Err(InferenceError::Generation);
             }
             let requested = (max_tokens as usize).clamp(1, 4096);
-            let generation_budget = requested.min((context_limit / 3).max(1)).min(context_limit - 1);
+            let generation_budget = requested
+                .min((context_limit / 3).max(1))
+                .min(context_limit - 1);
             let prompt_budget = context_limit - generation_budget;
             let mut input_ids = tokenizer.encode(&prompt);
             if input_ids.len() > prompt_budget {
@@ -149,10 +152,12 @@ impl LocalLanguageModel {
                 seed,
                 stop_at_eos: true,
             };
-            let output = model.generate(&input_ids, &generation)
+            let output = model
+                .generate(&input_ids, &generation)
                 .map_err(|_| InferenceError::Generation)?;
             let new_tokens = &output[input_ids.len().min(output.len())..];
-            let text = tokenizer.decode(new_tokens)
+            let text = tokenizer
+                .decode(new_tokens)
                 .map_err(|_| InferenceError::Generation)?;
             let trimmed = text.trim();
             if trimmed.is_empty() {
@@ -175,7 +180,8 @@ fn generation_seed(role: &str, prompt: &str) -> u64 {
 }
 
 fn build_prompt(system: &str, history: &[StoredMessage], user: &str) -> String {
-    let mut output = String::with_capacity(system.len().saturating_add(user.len()).saturating_add(2048));
+    let mut output =
+        String::with_capacity(system.len().saturating_add(user.len()).saturating_add(2048));
     output.push_str("<|system|>\n");
     output.push_str(system);
     output.push('\n');
@@ -198,7 +204,11 @@ fn build_prompt(system: &str, history: &[StoredMessage], user: &str) -> String {
     }
     retained.reverse();
     for message in retained {
-        let role = if message.role == "assistant" { "assistant" } else { "user" };
+        let role = if message.role == "assistant" {
+            "assistant"
+        } else {
+            "user"
+        };
         output.push_str("<|");
         output.push_str(role);
         output.push_str("|>\n");
@@ -230,7 +240,8 @@ mod tests {
                 rms_norm_epsilon: 1.0e-5,
             },
             19,
-        ).unwrap();
+        )
+        .unwrap();
         LocalLanguageModel::from_parts(model, tokenizer).unwrap()
     }
 
@@ -244,12 +255,20 @@ mod tests {
     fn prompt_keeps_role_boundaries_and_recent_history() {
         let history = vec![
             StoredMessage {
-                id: "1".into(), role: "user".into(), content: "old".into(),
-                affect: None, feedback: None, reasoning: None,
+                id: "1".into(),
+                role: "user".into(),
+                content: "old".into(),
+                affect: None,
+                feedback: None,
+                reasoning: None,
             },
             StoredMessage {
-                id: "2".into(), role: "assistant".into(), content: "reply".into(),
-                affect: None, feedback: None, reasoning: None,
+                id: "2".into(),
+                role: "assistant".into(),
+                content: "reply".into(),
+                affect: None,
+                feedback: None,
+                reasoning: None,
             },
         ];
         let prompt = build_prompt("system", &history, "new");
