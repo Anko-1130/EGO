@@ -15,8 +15,11 @@ EGO（Emergent Generative Organism）は、情と理を不可分の中核とし�
 - phasic / episode / mood baselineの時間発展
 - 内発的Drive生成と競合調停（Explore / Continue / Prepare / SwitchTask / Verify / Protect / Replan / Consolidate）
 - 感情状態とは別に保持する、ゆっくり変化するPersonalityProfile
-- 好奇心とアクセス権限を分離するExplorationPolicy
-- 入力検証、重複排除、単調時刻、履歴上限、境界判定テスト
+- 好奇心とアクセス権限を分離するPECP ExecutionGateway
+- SHA-256連鎖付き追記型経験記憶（JSONL、重複・時刻逆行・破損検出）
+- 類似経験の検索と、予測・情報不足・学習可能性への限定的なフィードバック
+- 経験窓に基づく自己評価と、PECP評価後の緩やかな性格・気分基線の更新
+- Executor結果から経験記憶までの接続と、状態・記憶のステージング更新
 
 ## リポジトリ構成
 
@@ -24,25 +27,34 @@ EGO（Emergent Generative Organism）は、情と理を不可分の中核とし�
 .
 ├── Cargo.toml
 ├── crates/
-│   └── pathos/
+│   ├── pathos/
+│   │   ├── Cargo.toml
+│   │   └── src/
+│   │       ├── appraisal.rs
+│   │       ├── arbitration.rs
+│   │       ├── boundary.rs
+│   │       ├── context.rs
+│   │       ├── drive.rs
+│   │       ├── dynamics.rs
+│   │       ├── engine.rs
+│   │       ├── event.rs
+│   │       ├── model.rs
+│   │       ├── personality.rs
+│   │       └── lib.rs
+│   └── pecp/
 │       ├── Cargo.toml
-│       ├── src/
-│       │   ├── appraisal.rs
-│       │   ├── arbitration.rs
-│       │   ├── boundary.rs
-│       │   ├── context.rs
-│       │   ├── drive.rs
-│       │   ├── dynamics.rs
-│       │   ├── engine.rs
-│       │   ├── event.rs
-│       │   ├── model.rs
-│       │   ├── personality.rs
-│       │   └── lib.rs
-│       ├── examples/
-│       └── tests/
+│       └── src/
+│           ├── core.rs
+│           ├── executor.rs
+│           ├── ledger.rs
+│           ├── memory.rs
+│           ├── reflection.rs
+│           ├── runtime.rs
+│           └── lib.rs
 ├── docs/
 │   ├── PATHOS_FOUNDATION.md
-│   └── PATHOS_AFFECT_PERSONALITY.md
+│   ├── PATHOS_AFFECT_PERSONALITY.md
+│   └── PECP_INTEGRATION.md
 └── .github/
     └── workflows/
         └── pathos.yml
@@ -56,8 +68,10 @@ EGO（Emergent Generative Organism）は、情と理を不可分の中核とし�
 4. **Affect dynamics** — 短期反応・持続エピソード・気分基線を別々に時間発展させます。
 5. **Personality modulation** — 開放性、持続性、慎重さ、熟考性、欲求不満耐性、情動反応性で評価傾向を調整します。
 6. **Drive generation / arbitration** — 探索、継続、切替、検証、防衛、再計画、記憶整理の要求を生成し、主動機とGuardを調停します。
-7. **Exploration permission boundary** — 公開情報の観察、非公開データの読取・変更、削除、コード実行、外部作用を権限と同意に基づいて判定します。
-8. **PECP / Scheduler boundary** — 実際の計画・制約・計算資源割当・行動実行は統制側に委ねます。
+7. **PECP memory recall** — 関連する過去経験を検索し、予測や情報不足の評価へ限定的に反映します。
+8. **Self-reflection** — 経験窓から予測誤差・リスク校正・学習成果・行動傾向を評価し、十分な根拠がある場合だけ人格と気分基線を緩やかに更新します。
+9. **ExecutionGateway** — TrustedPermissionAuthorityによる対象分類、同意・確認の検証、実行環境のSandbox確認を通過した操作だけをExecutorへ渡します。
+10. **Execution feedback** — Executorの観測結果を経験記憶へ戻し、次の情動評価に接続します。
 
 ## 人格と感情の分離
 
@@ -75,12 +89,12 @@ cargo test --workspace --all-targets
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-PATHOSは現在、外部crateに依存せずRust標準ライブラリのみで構築しています。
+PATHOSは外部crateに依存しないRust標準ライブラリ中心の実装です。PECPは永続化とハッシュ連鎖にserde / serde_json / sha2を使用します。
 
 ## 現時点の重要な限界
 
 現在の実装は、説明可能で時間変化する機能的な情動制御モデルです。これだけで人間のような主観的感情体験や意識が成立したとは主張しません。
 
-また、ExplorationPolicyは実行側が利用する権限判定契約です。実際のファイル・アカウント・ツール操作を保護するには、将来のPECP / Executorアダプターがこの判定を必ず実行前に強制する必要があります。
+PECPのJSONL台帳は現時点で平文保存です。ファイル権限・暗号化・鍵管理・バックアップ・クラッシュ後のロック回復、および実OSの権限サービスや同意UIとの接続はデプロイ先のTrusted Adapterで実装・検証する必要があります。SHA-256連鎖は改ざん検出用であり、記録者の真正性を単独では保証しません。
 
-詳細仕様：[PATHOS_AFFECT_PERSONALITY.md](docs/PATHOS_AFFECT_PERSONALITY.md)
+詳細仕様：[PATHOS_AFFECT_PERSONALITY.md](docs/PATHOS_AFFECT_PERSONALITY.md) / [PECP_INTEGRATION.md](docs/PECP_INTEGRATION.md)
