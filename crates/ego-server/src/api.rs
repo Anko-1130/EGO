@@ -11,12 +11,10 @@ use uuid::Uuid;
 
 use crate::cognition::{build_system_prompt, record_explicit_feedback, record_user_observation};
 use crate::learning::{self, DialogueLearning, LearningMemoryStore};
-use crate::provider::{OpenAiCompatibleProvider, ProviderError};
 use crate::reasoning::{self, ReasoningPolicy, ReasoningTelemetry};
 use crate::sessions::{SessionError, SessionStore, StoredMessage};
 
 pub struct AppState {
-    pub provider: Option<OpenAiCompatibleProvider>,
     pub reasoning_policy: ReasoningPolicy,
     pub cognitive: Mutex<PecpCore>,
     pub learning_memory: Mutex<LearningMemoryStore>,
@@ -93,8 +91,7 @@ pub(crate) struct HealthResponse {
     status: &'static str,
     engine: &'static str,
     assistant: &'static str,
-    provider_configured: bool,
-    model: Option<String>,
+    inference_mode: &'static str,
     ledger_records: usize,
     persistent_memories: usize,
 }
@@ -113,28 +110,13 @@ pub(crate) struct ApiError {
 pub(crate) type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
 pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
-    let (ledger_records, model) = match state.cognitive.lock() {
-        Ok(core) => (
-            core.record_count(),
-            state
-                .provider
-                .as_ref()
-                .map(|provider| provider.model().to_owned()),
-        ),
-        Err(_) => (0, None),
-    };
-    let persistent_memories = state
-        .learning_memory
-        .lock()
-        .map(|memory| memory.len())
-        .unwrap_or(0);
-
+    let ledger_records = state.cognitive.lock().map(|core| core.record_count()).unwrap_or(0);
+    let persistent_memories = state.learning_memory.lock().map(|memory| memory.len()).unwrap_or(0);
     Json(HealthResponse {
         status: "ok",
         engine: "AOI",
         assistant: "AOI",
-        provider_configured: state.provider.is_some(),
-        model,
+        inference_mode: "native_local",
         ledger_records,
         persistent_memories,
     })
@@ -144,13 +126,6 @@ pub(crate) async fn chat(
     State(state): State<Arc<AppState>>,
     Json(request): Json<ChatRequest>,
 ) -> ApiResult<ChatResponse> {
-    let provider = state.provider.as_ref().ok_or_else(|| {
-        api_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "推論プロバイダーが未設定です。AOI_API_KEY と AOI_MODEL を設定してください。",
-        )
-    })?;
-
     let message = request.message.trim();
     if message.is_empty()
         || message.len() > 12_000
@@ -186,9 +161,8 @@ pub(crate) async fn chat(
     // One semantic pass supplies both PATHOS appraisal and durable memory
     // candidates. If it fails, the ordinary chat path remains available.
     let extraction_result =
-        learning::extract_dialogue_learning(provider, message, &extraction_index).await;
-    let learning_extraction_succeeded = extraction_result.is_ok();
-    let learning = extraction_result.unwrap_or_else(|_| DialogueLearning::fallback());
+        learning::extract_dialogue_learning(message, &extraction_index);
+    let learning = extraction_result;
 
     let memory_context = {
         let mut memory = state.learning_memory.lock().map_err(|_| {
@@ -234,19 +208,13 @@ pub(crate) async fn chat(
     }
 
     let (reply, mut reasoning_telemetry) = reasoning::generate(
-        provider,
         state.reasoning_policy,
         &system_prompt,
         &conversation.messages,
         message,
         reasoning_control,
-    )
-    .await
-    .map_err(provider_error)?;
-    // Count the semantic learning request as part of the actual provider work.
-    reasoning_telemetry.provider_calls = reasoning_telemetry.provider_calls.saturating_add(1);
-    reasoning_telemetry.learning_extraction_calls = 1;
-    reasoning_telemetry.learning_extraction_succeeded = learning_extraction_succeeded;
+    );
+    reasoning_telemetry.learning_extraction_succeeded = true;
 
     let user_message = StoredMessage {
         id: user_message_id,
@@ -426,46 +394,16 @@ fn session_error(error: SessionError) -> (StatusCode, Json<ApiError>) {
     }
 }
 
-fn provider_error(error: ProviderError) -> (StatusCode, Json<ApiError>) {
-    match error {
-        ProviderError::Transport => api_error(
-            StatusCode::BAD_GATEWAY,
-            "推論プロバイダーへ接続できませんでした。",
-        ),
-        ProviderError::HttpStatus(401 | 403) => api_error(
-            StatusCode::BAD_GATEWAY,
-            "推論プロバイダーが認証を拒否しました。APIキーと権限を確認してください。",
-        ),
-        ProviderError::HttpStatus(429) => api_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "推論プロバイダーの利用上限またはレート制限に達しました。",
-        ),
-        ProviderError::HttpStatus(_) => api_error(
-            StatusCode::BAD_GATEWAY,
-            "推論プロバイダーがエラーを返しました。",
-        ),
-        ProviderError::ResponseTooLarge => api_error(
-            StatusCode::BAD_GATEWAY,
-            "推論プロバイダーの応答が上限を超えました。",
-        ),
-        ProviderError::InvalidResponse => api_error(
-            StatusCode::BAD_GATEWAY,
-            "推論プロバイダーの応答形式が不正です。",
-        ),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::sessions::SessionStore;
 
     #[tokio::test]
-    async fn health_reports_memory_count_and_provider_readiness() {
+    async fn health_reports_memory_count_and_native_readiness() {
         let root = std::env::temp_dir().join(format!("aoi-health-{}", Uuid::new_v4()));
         let memory_path = root.join("learning-memory.json");
         let state = Arc::new(AppState {
-            provider: None,
             reasoning_policy: ReasoningPolicy::Auto,
             cognitive: Mutex::new(PecpCore::in_memory(10).unwrap()),
             learning_memory: Mutex::new(LearningMemoryStore::open_file(&memory_path).unwrap()),
@@ -473,7 +411,7 @@ mod tests {
         });
         let response = health(State(state)).await;
         assert_eq!(response.0.status, "ok");
-        assert!(!response.0.provider_configured);
+        assert_eq!(response.0.inference_mode, "native_local");
         assert_eq!(response.0.persistent_memories, 0);
         std::fs::remove_dir_all(root).unwrap();
     }
