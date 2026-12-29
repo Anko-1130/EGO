@@ -148,9 +148,9 @@ impl AssociativeMemory {
             let event = record.event();
             let prediction_error = ((record.effective_predicted_outcome_valence()
                 - record.actual_outcome_valence())
-                .abs()
+            .abs()
                 * 0.5)
-                    .clamp(0.0, 1.0);
+                .clamp(0.0, 1.0);
             let weight = similarity.max(0.001);
             total_weight += weight;
             weighted_outcome += record.actual_outcome_valence() * weight;
