@@ -825,15 +825,17 @@ fn parse_japanese_frame(sentence: &str, tokens: &[Morpheme]) -> Option<SemanticF
             "を" => Some(SemanticRole::Theme),
             "に" | "へ" => Some(SemanticRole::Goal),
             "から" => Some(SemanticRole::Source),
-            "で" => Some(if chunk.iter().any(|part| {
-                ["道具", "手段", "ツール", "方法", "ソフト", "装置"]
-                    .iter()
-                    .any(|term| part.surface.contains(term))
-            }) {
-                SemanticRole::Instrument
-            } else {
-                SemanticRole::Location
-            }),
+            "で" => Some(
+                if chunk.iter().any(|part| {
+                    ["道具", "手段", "ツール", "方法", "ソフト", "装置"]
+                        .iter()
+                        .any(|term| part.surface.contains(term))
+                }) {
+                    SemanticRole::Instrument
+                } else {
+                    SemanticRole::Location
+                },
+            ),
             "の" => Some(SemanticRole::Attribute),
             _ => None,
         };
@@ -948,8 +950,7 @@ fn parse_japanese_frame(sentence: &str, tokens: &[Morpheme]) -> Option<SemanticF
     ]
     .iter()
     .any(|term| sentence_flat.contains(term));
-    let modality = if sentence_flat.contains("かどうか不明")
-        || sentence_flat.contains("不確定")
+    let modality = if sentence_flat.contains("かどうか不明") || sentence_flat.contains("不確定")
     {
         Modality::Unknown
     } else if conditional {
@@ -1175,11 +1176,13 @@ fn detect_attachment_ambiguity(frames: &[SemanticFrame], output: &mut Vec<Ambigu
                 expression: frame.sentence.clone(),
                 alternatives: vec!["主節述語への付加".into(), "従属節述語への付加".into()],
                 score_gap: 0.4,
-                explanation: "同時進行・付帯状況を表す接続が複数述語へ係る可能性を保持する。".into(),
+                explanation: "同時進行・付帯状況を表す接続が複数述語へ係る可能性を保持する。"
+                    .into(),
             });
         }
         if ["または", "もしくは", "あるいは", " or "]
-            .iter().any(|marker| frame.sentence.contains(marker))
+            .iter()
+            .any(|marker| frame.sentence.contains(marker))
         {
             output.push(Ambiguity {
                 kind: AmbiguityKind::Coordination,
@@ -1568,15 +1571,24 @@ mod tests {
         let unknown = analyze("実行するかどうか不明です。", &[]);
         assert_eq!(unknown.frames[0].modality, Modality::Unknown);
         let attachment = analyze("考えながら実装する。", &[]);
-        assert!(attachment.ambiguities.iter().any(|item| item.kind == AmbiguityKind::PredicateAttachment));
+        assert!(attachment
+            .ambiguities
+            .iter()
+            .any(|item| item.kind == AmbiguityKind::PredicateAttachment));
         let coordination = analyze("AまたはBを選択する。", &[]);
-        assert!(coordination.ambiguities.iter().any(|item| item.kind == AmbiguityKind::Coordination));
+        assert!(coordination
+            .ambiguities
+            .iter()
+            .any(|item| item.kind == AmbiguityKind::Coordination));
     }
 
     #[test]
     fn japanese_tool_de_phrase_is_classified_as_instrument() {
         let result = analyze("開発者はツールで設計する。", &[]);
-        assert!(result.frames[0].arguments.iter().any(|arg| arg.role == SemanticRole::Instrument));
+        assert!(result.frames[0]
+            .arguments
+            .iter()
+            .any(|arg| arg.role == SemanticRole::Instrument));
     }
 
     #[test]
