@@ -308,7 +308,7 @@ impl LearningState {
         }
         let temp = self.path.with_extension("tmp");
         std::fs::write(&temp, bytes).map_err(|_| "cannot write native learning state")?;
-        std::fs::rename(&temp, &self.path).map_err(|_| "cannot commit native learning state")
+        std::fs::rename(&temp, &self.path).map_err(|_| "cannot commit native learning state".to_owned())
     }
 
     pub fn observe(&mut self, rule: &str, accepted: bool) {
