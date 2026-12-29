@@ -521,7 +521,7 @@
       if (!response.ok) {
         if (response.status === 401 && state.accessRequired) {
           sessionStorage.removeItem("aoi.access-token");
-          throw new Error("アクセスキーが一致しません。ページを再読み込みして再入力してください。");
+          throw new Error("アクセスキーが一致しません。もう一度送信して再入力してください。");
         }
         const reason = payload && typeof payload.error === "string" ? payload.error : "HTTP " + response.status;
         throw new Error(reason);
