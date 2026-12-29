@@ -11,10 +11,15 @@ mod training;
 
 pub use checkpoint::{load_checkpoint, save_checkpoint, CheckpointError};
 pub use model::{GenerationConfig, ModelConfig, ModelError, NativeTransformer};
-pub use reasoning::{analysis_prompt, assess_task, planning_prompt, review_prompt, synthesis_prompt, ReasoningMode, TaskAssessment, TaskClass};
+pub use reasoning::{
+    analysis_prompt, assess_task, planning_prompt, review_prompt, synthesis_prompt, ReasoningMode,
+    TaskAssessment, TaskClass,
+};
 pub use tensor::Tensor;
 pub use tokenizer::{BpeTokenizer, TokenizerError, BOS_ID, EOS_ID};
-pub use training::{evaluate_corpus, train_corpus, EvaluationReport, TrainingConfig, TrainingReport, TrainingError};
+pub use training::{
+    evaluate_corpus, train_corpus, EvaluationReport, TrainingConfig, TrainingError, TrainingReport,
+};
 
 pub const ENGINE_NAME: &str = "AOI Native Transformer";
 pub const CHECKPOINT_FORMAT_VERSION: u32 = 1;
