@@ -4,7 +4,8 @@ use std::io::Read;
 use std::path::Path;
 
 use aoi_llm::{
-    chat_corpus_text, evaluate_chat_corpus, evaluate_corpus, load_checkpoint,
+    chat_corpus_text, evaluate_chat_corpus, evaluate_corpus, evaluate_quantized_corpus,
+    load_checkpoint,
     load_quantized_checkpoint, save_checkpoint, save_quantized_checkpoint, train_chat_corpus,
     train_corpus, BpeTokenizer, ModelConfig, NativeTransformer, TrainingConfig,
 };
@@ -25,6 +26,7 @@ fn run() -> Result<(), String> {
         Some("train-chat") => train_command(&args[1..], true),
         Some("evaluate") => evaluate_command(&args[1..], false),
         Some("evaluate-chat") => evaluate_command(&args[1..], true),
+        Some("evaluate-q8") => evaluate_q8_command(&args[1..]),
         Some("inspect") => inspect_command(&args[1..]),
         Some("quantize") => quantize_command(&args[1..]),
         _ => {
@@ -150,6 +152,29 @@ fn evaluate_command(args: &[String], chat_mode: bool) -> Result<(), String> {
         "{}",
         serde_json::to_string_pretty(&report)
             .map_err(|error| format!("cannot serialize evaluation report: {error}"))?
+    );
+    Ok(())
+}
+
+fn evaluate_q8_command(args: &[String]) -> Result<(), String> {
+    if args.len() < 2 {
+        print_usage();
+        return Err("evaluate-q8 requires an INT8 checkpoint and held-out corpus".into());
+    }
+    let (model, tokenizer) = load_quantized_checkpoint(&args[0])
+        .map_err(|error| format!("cannot load Q8 checkpoint: {error}"))?;
+    let corpus = read_corpus(Path::new(&args[1]))?;
+    let sequence_length = args
+        .get(2)
+        .map(|value| parse_usize(value, "sequence length"))
+        .transpose()?
+        .unwrap_or(model.config().max_seq_len.min(128));
+    let report = evaluate_quantized_corpus(&model, &tokenizer, &corpus, sequence_length)
+        .map_err(|error| format!("Q8 evaluation failed: {error}"))?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&report)
+            .map_err(|error| format!("cannot serialize Q8 evaluation report: {error}"))?
     );
     Ok(())
 }
@@ -371,6 +396,7 @@ fn print_usage() {
          Train chat:  aoi-train train-chat <conversations.jsonl> <checkpoint.aoi> [options]\n\
          Evaluate:    aoi-train evaluate <checkpoint.aoi> <held-out.txt> [sequence-length]\n\
          Evaluate chat: aoi-train evaluate-chat <checkpoint.aoi> <held-out.jsonl> [sequence-length]\n\
+         Evaluate Q8: aoi-train evaluate-q8 <checkpoint.aoiq8> <held-out.txt> [sequence-length]\n\
          Inspect:  aoi-train inspect <checkpoint.aoi|checkpoint.aoiq8>\n\
          Quantize:  aoi-train quantize <checkpoint.aoi> <checkpoint.aoiq8>"
     );
