@@ -117,7 +117,7 @@ pub async fn generate(
     };
     let explorer_temperature = explorer_temperature(control);
     if !deliberate {
-        let answer = provider
+        let answer = model
             .complete_with_options(system_prompt, history, user_message, ANSWER_TOKENS, 0.35)
             .await?;
         return Ok((answer, direct_telemetry(score, control)));
@@ -126,7 +126,7 @@ pub async fn generate(
     let plan_prompt = format!("{system_prompt}\n\n{}",
         "AOI TASK PLANNER: Identify the user's outcome, constraints, dependencies, assumptions, and verifiable checks. Return only JSON with exactly these keys: summary (string), subproblems (2-7 concise strings), assumptions (0-5 strings), verification_checks (2-7 concrete strings). Do not solve the task yet. Do not invent sources, tools, or facts. Do not reveal private chain-of-thought."
     );
-    let raw_plan = provider
+    let raw_plan = model
         .complete_with_options(&plan_prompt, history, user_message, PLAN_TOKENS, 0.1)
         .await?;
     let parsed = parse_plan(&raw_plan);
@@ -197,7 +197,7 @@ pub async fn generate(
         bounded_text(&challenger, 10000),
         bounded_text(&explorer, 10000)
     );
-    let mut draft = provider
+    let mut draft = model
         .complete_with_options(
             &synthesis_prompt,
             history,
@@ -220,7 +220,7 @@ pub async fn generate(
         let review_input = format!("REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nCANDIDATE\n{draft}\n\nAudit this answer.");
         calls = calls.saturating_add(1);
         review_rounds = review_rounds.saturating_add(1);
-        let raw = match provider
+        let raw = match model
             .complete_with_model(
                 model.reviewer_model(),
                 &review_prompt,
@@ -286,7 +286,7 @@ pub async fn generate(
             fixes.join("\n- ")
         );
         calls = calls.saturating_add(1);
-        draft = provider
+        draft = model
             .complete_with_options(&repair_prompt, history, &repair_input, ANSWER_TOKENS, 0.2)
             .await?;
         revision_rounds = revision_rounds.saturating_add(1);
