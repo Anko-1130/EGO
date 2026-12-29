@@ -44,6 +44,8 @@ pub struct HippocampalSnapshot {
     pub semantic_concepts: usize,
     pub last_replay_count: usize,
     pub mean_salience: f32,
+    /// Mean source reliability of retained episodic traces.
+    pub mean_reliability: f32,
     pub reconsolidation_error: f32,
 }
 
@@ -55,6 +57,7 @@ impl Default for HippocampalSnapshot {
             semantic_concepts: 0,
             last_replay_count: 0,
             mean_salience: 0.0,
+            mean_reliability: 0.0,
             reconsolidation_error: 0.0,
         }
     }
