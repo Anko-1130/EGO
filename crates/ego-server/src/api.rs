@@ -204,6 +204,7 @@ pub(crate) async fn chat(
         object: fact.object.clone(),
         negated: fact.negated,
         evidence: fact.evidence.clone(),
+        derived: fact.evidence.starts_with("推論規則:") || fact.evidence.starts_with("複数前提"),
     }).collect();
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH).unwrap_or_default()
