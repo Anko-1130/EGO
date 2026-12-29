@@ -350,7 +350,7 @@ impl NativeTransformer {
 
         // Snapshot weights once and use an inference-only path. This avoids
         // allocating autograd nodes and recomputing the whole prefix per token.
-        let weights = InferenceWeights::from_model(self);
+        let weights = InferenceWeights::from_model(self)?;
         let max_context = self.config.max_seq_len;
         let start = output.len().saturating_sub(max_context);
         let mut context = output[start..].to_vec();
@@ -514,45 +514,200 @@ struct LayerKvCache {
     values: VecDeque<Vec<f32>>,
 }
 
+/// Symmetric per-output-channel INT8 weights. Each output column has its
+/// own scale; zero-point is fixed at zero to keep the decode kernel simple.
+struct QuantizedMatrix {
+    rows: usize,
+    cols: usize,
+    values: Vec<i8>,
+    scales: Vec<f32>,
+}
+
+impl QuantizedMatrix {
+    fn from_tensor(tensor: &Tensor) -> Result<Self, ModelError> {
+        let (rows, cols) = (tensor.rows(), tensor.cols());
+        let source = tensor.data();
+        if rows == 0 || cols == 0 || source.len() != rows.saturating_mul(cols) {
+            return Err(ModelError::InvalidConfig(
+                "cannot quantize an invalid matrix shape".into(),
+            ));
+        }
+        if source.iter().any(|value| !value.is_finite()) {
+            return Err(ModelError::Tensor(
+                "cannot quantize non-finite model weights".into(),
+            ));
+        }
+
+        let mut values = vec![0i8; source.len()];
+        let mut scales = vec![1.0f32; cols];
+        for column in 0..cols {
+            let maximum = (0..rows)
+                .map(|row| source[row * cols + column].abs())
+                .fold(0.0f32, f32::max);
+            let scale = if maximum == 0.0 { 1.0 } else { maximum / 127.0 };
+            scales[column] = scale;
+            for row in 0..rows {
+                let index = row * cols + column;
+                values[index] = (source[index] / scale).round().clamp(-127.0, 127.0) as i8;
+            }
+        }
+        Ok(Self {
+            rows,
+            cols,
+            values,
+            scales,
+        })
+    }
+
+    fn storage_bytes(&self) -> usize {
+        self.values.len() + self.scales.len() * std::mem::size_of::<f32>()
+    }
+}
+
+/// Token embeddings share the output projection matrix. Row-wise scales make
+/// each vocabulary vector independently quantizable and its output logit
+/// recoverable with the same scale.
+struct QuantizedEmbedding {
+    vocab_size: usize,
+    hidden_size: usize,
+    values: Vec<i8>,
+    row_scales: Vec<f32>,
+}
+
+impl QuantizedEmbedding {
+    fn from_tensor(tensor: &Tensor) -> Result<Self, ModelError> {
+        let (vocab_size, hidden_size) = (tensor.rows(), tensor.cols());
+        let source = tensor.data();
+        if vocab_size == 0
+            || hidden_size == 0
+            || source.len() != vocab_size.saturating_mul(hidden_size)
+            || source.iter().any(|value| !value.is_finite())
+        {
+            return Err(ModelError::InvalidConfig(
+                "cannot quantize invalid token embeddings".into(),
+            ));
+        }
+
+        let mut values = vec![0i8; source.len()];
+        let mut row_scales = vec![1.0f32; vocab_size];
+        for row in 0..vocab_size {
+            let start = row * hidden_size;
+            let end = start + hidden_size;
+            let maximum = source[start..end]
+                .iter()
+                .map(|value| value.abs())
+                .fold(0.0f32, f32::max);
+            let scale = if maximum == 0.0 { 1.0 } else { maximum / 127.0 };
+            row_scales[row] = scale;
+            for index in start..end {
+                values[index] = (source[index] / scale).round().clamp(-127.0, 127.0) as i8;
+            }
+        }
+        Ok(Self {
+            vocab_size,
+            hidden_size,
+            values,
+            row_scales,
+        })
+    }
+
+    fn embedding(&self, token_id: u32) -> Result<Vec<f32>, ModelError> {
+        let row = token_id as usize;
+        if row >= self.vocab_size {
+            return Err(ModelError::InvalidInput(
+                "token id is outside quantized embedding vocabulary".into(),
+            ));
+        }
+        let start = row * self.hidden_size;
+        let scale = self.row_scales[row];
+        Ok(self.values[start..start + self.hidden_size]
+            .iter()
+            .map(|value| *value as f32 * scale)
+            .collect())
+    }
+
+    fn project_logits(&self, hidden: &[f32]) -> Result<Vec<f32>, ModelError> {
+        if hidden.len() != self.hidden_size {
+            return Err(ModelError::InvalidInput(
+                "hidden state does not match quantized embedding width".into(),
+            ));
+        }
+        let mut logits = vec![0.0; self.vocab_size];
+        for (token, logit) in logits.iter_mut().enumerate() {
+            let start = token * self.hidden_size;
+            let mut sum = 0.0f32;
+            for (dimension, hidden_value) in hidden.iter().copied().enumerate() {
+                sum += hidden_value * self.values[start + dimension] as f32;
+            }
+            *logit = sum * self.row_scales[token];
+        }
+        Ok(logits)
+    }
+
+    fn storage_bytes(&self) -> usize {
+        self.values.len() + self.row_scales.len() * std::mem::size_of::<f32>()
+    }
+}
+
 struct InferenceLayerWeights {
     attention_norm: Vec<f32>,
-    query: Vec<f32>,
-    key: Vec<f32>,
-    value: Vec<f32>,
-    attention_output: Vec<f32>,
+    query: QuantizedMatrix,
+    key: QuantizedMatrix,
+    value: QuantizedMatrix,
+    attention_output: QuantizedMatrix,
     mlp_norm: Vec<f32>,
-    gate: Vec<f32>,
-    up: Vec<f32>,
-    down: Vec<f32>,
+    gate: QuantizedMatrix,
+    up: QuantizedMatrix,
+    down: QuantizedMatrix,
 }
 
 struct InferenceWeights {
-    token_embedding: Vec<f32>,
+    token_embedding: QuantizedEmbedding,
     layers: Vec<InferenceLayerWeights>,
     final_norm: Vec<f32>,
 }
 
 impl InferenceWeights {
-    fn from_model(model: &NativeTransformer) -> Self {
-        Self {
-            token_embedding: model.token_embedding.data(),
-            layers: model
-                .layers
-                .iter()
-                .map(|layer| InferenceLayerWeights {
+    fn from_model(model: &NativeTransformer) -> Result<Self, ModelError> {
+        let layers = model
+            .layers
+            .iter()
+            .map(|layer| {
+                Ok(InferenceLayerWeights {
                     attention_norm: layer.attention_norm.data(),
-                    query: layer.query.data(),
-                    key: layer.key.data(),
-                    value: layer.value.data(),
-                    attention_output: layer.attention_output.data(),
+                    query: QuantizedMatrix::from_tensor(&layer.query)?,
+                    key: QuantizedMatrix::from_tensor(&layer.key)?,
+                    value: QuantizedMatrix::from_tensor(&layer.value)?,
+                    attention_output: QuantizedMatrix::from_tensor(&layer.attention_output)?,
                     mlp_norm: layer.mlp_norm.data(),
-                    gate: layer.gate.data(),
-                    up: layer.up.data(),
-                    down: layer.down.data(),
+                    gate: QuantizedMatrix::from_tensor(&layer.gate)?,
+                    up: QuantizedMatrix::from_tensor(&layer.up)?,
+                    down: QuantizedMatrix::from_tensor(&layer.down)?,
                 })
-                .collect(),
+            })
+            .collect::<Result<Vec<_>, ModelError>>()?;
+        Ok(Self {
+            token_embedding: QuantizedEmbedding::from_tensor(&model.token_embedding)?,
+            layers,
             final_norm: model.final_norm.data(),
-        }
+        })
+    }
+
+    fn storage_bytes(&self) -> usize {
+        let layer_bytes = self.layers.iter().map(|layer| {
+            layer.attention_norm.len() * std::mem::size_of::<f32>()
+                + layer.query.storage_bytes()
+                + layer.key.storage_bytes()
+                + layer.value.storage_bytes()
+                + layer.attention_output.storage_bytes()
+                + layer.mlp_norm.len() * std::mem::size_of::<f32>()
+                + layer.gate.storage_bytes()
+                + layer.up.storage_bytes()
+                + layer.down.storage_bytes()
+        }).sum::<usize>();
+        self.token_embedding.storage_bytes()
+            + layer_bytes
+            + self.final_norm.len() * std::mem::size_of::<f32>()
     }
 }
 
@@ -560,17 +715,32 @@ fn empty_kv_caches(layer_count: usize) -> Vec<LayerKvCache> {
     (0..layer_count).map(|_| LayerKvCache::default()).collect()
 }
 
-fn linear(input: &[f32], weights: &[f32], input_width: usize, output_width: usize) -> Vec<f32> {
-    let mut output = vec![0.0; output_width];
+fn linear(input: &[f32], weights: &QuantizedMatrix) -> Result<Vec<f32>, ModelError> {
+    if input.len() != weights.rows
+        || weights.values.len() != weights.rows.saturating_mul(weights.cols)
+        || weights.scales.len() != weights.cols
+    {
+        return Err(ModelError::InvalidInput(
+            "quantized linear input or weight shape mismatch".into(),
+        ));
+    }
+    let mut output = vec![0.0; weights.cols];
     for (input_index, input_value) in input.iter().copied().enumerate() {
-        let row_start = input_index * output_width;
-        for output_index in 0..output_width {
-            output[output_index] += input_value * weights[row_start + output_index];
+        let row_start = input_index * weights.cols;
+        for output_index in 0..weights.cols {
+            output[output_index] += input_value
+                * weights.values[row_start + output_index] as f32;
         }
     }
-    debug_assert_eq!(input.len(), input_width);
-    debug_assert_eq!(weights.len(), input_width * output_width);
-    output
+    for (value, scale) in output.iter_mut().zip(weights.scales.iter()) {
+        *value *= scale;
+    }
+    if output.iter().any(|value| !value.is_finite()) {
+        return Err(ModelError::Tensor(
+            "quantized linear projection produced non-finite values".into(),
+        ));
+    }
+    Ok(output)
 }
 
 fn rms_norm_vector(input: &[f32], weight: &[f32], epsilon: f32) -> Vec<f32> {
@@ -615,16 +785,15 @@ fn incremental_forward(
     if token_id as usize >= vocab_size
         || caches.len() != weights.layers.len()
         || max_context == 0
-        || weights.token_embedding.len() != vocab_size * hidden_size
+        || weights.token_embedding.vocab_size != vocab_size
+        || weights.token_embedding.hidden_size != hidden_size
     {
         return Err(ModelError::InvalidInput(
             "incremental inference input or cache layout is invalid".into(),
         ));
     }
 
-    let embedding_start = token_id as usize * hidden_size;
-    let mut hidden =
-        weights.token_embedding[embedding_start..embedding_start + hidden_size].to_vec();
+    let mut hidden = weights.token_embedding.embedding(token_id)?;
     let head_dim = hidden_size / config.num_heads;
 
     for (layer_weights, cache) in weights.layers.iter().zip(caches.iter_mut()) {
@@ -633,9 +802,9 @@ fn incremental_forward(
             &layer_weights.attention_norm,
             config.rms_norm_epsilon,
         );
-        let mut query = linear(&normalized, &layer_weights.query, hidden_size, hidden_size);
-        let mut key = linear(&normalized, &layer_weights.key, hidden_size, hidden_size);
-        let value = linear(&normalized, &layer_weights.value, hidden_size, hidden_size);
+        let mut query = linear(&normalized, &layer_weights.query)?;
+        let mut key = linear(&normalized, &layer_weights.key)?;
+        let value = linear(&normalized, &layer_weights.value)?;
         apply_rope(&mut query, position, config.num_heads);
         apply_rope(&mut key, position, config.num_heads);
 
@@ -683,54 +852,28 @@ fn incremental_forward(
             }
         }
 
-        let attention_output = linear(
-            &attended,
-            &layer_weights.attention_output,
-            hidden_size,
-            hidden_size,
-        );
+        let attention_output = linear(&attended, &layer_weights.attention_output)?;
         for (value, residual) in hidden.iter_mut().zip(attention_output.iter()) {
             *value += residual;
         }
 
         let normalized = rms_norm_vector(&hidden, &layer_weights.mlp_norm, config.rms_norm_epsilon);
-        let mut gated = linear(
-            &normalized,
-            &layer_weights.gate,
-            hidden_size,
-            config.intermediate_size,
-        );
+        let mut gated = linear(&normalized, &layer_weights.gate)?;
         for value in &mut gated {
             *value *= 1.0 / (1.0 + (-*value).exp());
         }
-        let up = linear(
-            &normalized,
-            &layer_weights.up,
-            hidden_size,
-            config.intermediate_size,
-        );
+        let up = linear(&normalized, &layer_weights.up)?;
         for (gate, up_value) in gated.iter_mut().zip(up.iter()) {
             *gate *= up_value;
         }
-        let feed_forward = linear(
-            &gated,
-            &layer_weights.down,
-            config.intermediate_size,
-            hidden_size,
-        );
+        let feed_forward = linear(&gated, &layer_weights.down)?;
         for (value, residual) in hidden.iter_mut().zip(feed_forward.iter()) {
             *value += residual;
         }
     }
 
     let normalized = rms_norm_vector(&hidden, &weights.final_norm, config.rms_norm_epsilon);
-    let mut logits = vec![0.0; vocab_size];
-    for (token, logit) in logits.iter_mut().enumerate() {
-        let row_start = token * hidden_size;
-        for dimension in 0..hidden_size {
-            *logit += normalized[dimension] * weights.token_embedding[row_start + dimension];
-        }
-    }
+    let logits = weights.token_embedding.project_logits(&normalized)?;
     if logits.iter().any(|value| !value.is_finite()) {
         return Err(ModelError::Tensor(
             "incremental inference produced non-finite logits".into(),
@@ -930,9 +1073,9 @@ mod tests {
     }
 
     #[test]
-    fn incremental_kv_cache_matches_full_forward_logits() {
+    fn quantized_incremental_kv_cache_stays_close_to_fp32_logits() {
         let model = tiny_model();
-        let weights = InferenceWeights::from_model(&model);
+        let weights = InferenceWeights::from_model(&model).unwrap();
         let mut caches = empty_kv_caches(model.layers.len());
         let tokens = [1u32, 7, 23, 42, 99];
         for (position, token) in tokens.iter().copied().enumerate() {
@@ -949,13 +1092,37 @@ mod tests {
             let expected = &full_logits
                 [position * model.config.vocab_size..(position + 1) * model.config.vocab_size];
             assert_eq!(cached_logits.len(), expected.len());
-            for (actual, expected) in cached_logits.iter().zip(expected.iter()) {
-                assert!(
-                    (actual - expected).abs() < 1.0e-5,
-                    "cached={actual}, full={expected}, position={position}"
-                );
-            }
+            let maximum_error = cached_logits
+                .iter()
+                .zip(expected.iter())
+                .map(|(actual, expected)| (actual - expected).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                maximum_error < 0.05,
+                "quantized logits drift {maximum_error} at position {position}"
+            );
         }
+    }
+
+    #[test]
+    fn int8_inference_snapshot_uses_substantially_less_weight_storage() {
+        let model = tiny_model();
+        let quantized = InferenceWeights::from_model(&model).unwrap();
+        let original_bytes = model
+            .parameter_tensors()
+            .iter()
+            .map(|(_, tensor)| tensor.data().len() * std::mem::size_of::<f32>())
+            .sum::<usize>();
+        assert!(quantized.storage_bytes() * 5 < original_bytes * 3);
+    }
+
+    #[test]
+    fn int8_quantization_handles_zero_matrices() {
+        let zero = Tensor::leaf(vec![0.0; 12], 3, 4).unwrap();
+        let quantized = QuantizedMatrix::from_tensor(&zero).unwrap();
+        assert!(quantized.values.iter().all(|value| *value == 0));
+        assert!(quantized.scales.iter().all(|scale| *scale == 1.0));
+        assert_eq!(linear(&[1.0, -2.0, 3.0], &quantized).unwrap(), vec![0.0; 4]);
     }
 
     #[test]
