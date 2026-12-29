@@ -562,25 +562,74 @@ pub fn forward_chain(kb: &KnowledgeBase, max_steps: usize) -> Vec<Proposition> {
     let mut queue: VecDeque<Proposition> = known.iter().cloned().collect();
     let mut inferred = Vec::new();
     let limit = max_steps.min(256);
+    let rules = kb.rules.iter().take(MAX_RULES);
     while let Some(fact) = queue.pop_front() {
         if inferred.len() >= limit { break; }
-        for rule in kb.rules.iter().take(MAX_RULES) {
-            if fact.subject == rule.premise_subject && fact.relation == rule.premise_relation
-                && fact.object == rule.premise_object {
-                let next = Proposition {
-                    subject: rule.conclusion_subject.clone(), relation: rule.conclusion_relation.clone(),
-                    object: rule.conclusion_object.clone(), negated: false,
-                    evidence: format!("推論規則: {} {} {}", rule.premise_subject, rule.premise_relation, rule.premise_object),
-                };
-                if !known.contains(&next) {
-                    known.push(next.clone());
-                    inferred.push(next.clone());
-                    queue.push_back(next);
-                }
+        for rule in rules.clone() {
+            let mut bindings = BTreeMap::new();
+            if !unify_term(&rule.premise_subject, &fact.subject, &mut bindings)
+                || !unify_term(&rule.premise_relation, &fact.relation, &mut bindings)
+                || !unify_term(&rule.premise_object, &fact.object, &mut bindings) {
+                continue;
+            }
+            let next = Proposition {
+                subject: substitute_term(&rule.conclusion_subject, &bindings),
+                relation: substitute_term(&rule.conclusion_relation, &bindings),
+                object: substitute_term(&rule.conclusion_object, &bindings),
+                negated: false,
+                evidence: format!("導出規則: {} {} {}", rule.premise_subject,
+                    rule.premise_relation, rule.premise_object),
+            };
+            if !known.contains(&next) && next.subject.len() <= MAX_INPUT_CHARS
+                && next.object.len() <= MAX_INPUT_CHARS {
+                known.push(next.clone());
+                inferred.push(next.clone());
+                queue.push_back(next);
+                if inferred.len() >= limit { break; }
             }
         }
     }
     inferred
+}
+
+fn unify_term(pattern: &str, value: &str, bindings: &mut BTreeMap<String, String>) -> bool {
+    let variable = pattern.strip_prefix('$').or_else(|| pattern.strip_prefix('?'));
+    if let Some(name) = variable {
+        if name.is_empty() { return false; }
+        return match bindings.get(name) {
+            Some(existing) => existing == value,
+            None => { bindings.insert(name.to_owned(), value.to_owned()); true }
+        };
+    }
+    pattern == value
+}
+
+fn substitute_term(term: &str, bindings: &BTreeMap<String, String>) -> String {
+    let variable = term.strip_prefix('$').or_else(|| term.strip_prefix('?'));
+    variable.and_then(|name| bindings.get(name).cloned()).unwrap_or_else(|| term.to_owned())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Contradiction {
+    pub positive: Proposition,
+    pub negative: Proposition,
+}
+
+pub fn detect_contradictions(facts: &[Proposition]) -> Vec<Contradiction> {
+    let mut out = Vec::new();
+    for (index, left) in facts.iter().enumerate() {
+        for right in facts.iter().skip(index + 1) {
+            if left.subject == right.subject && left.relation == right.relation
+                && left.object == right.object && left.negated != right.negated {
+                let (positive, negative) = if left.negated {
+                    (right.clone(), left.clone())
+                } else { (left.clone(), right.clone()) };
+                out.push(Contradiction { positive, negative });
+                if out.len() >= 128 { return out; }
+            }
+        }
+    }
+    out
 }
 
 pub fn build_plan(goal: &str, constraints: &[String]) -> Plan {
@@ -721,6 +770,33 @@ mod tests {
         let inferred = forward_chain(&kb, 8);
         assert_eq!(inferred.len(), 1);
         assert!(inferred[0].object.contains("濡れる"));
+    }
+
+    #[test]
+    fn variable_rule_unifies_and_substitutes_across_multiple_facts() {
+        let kb = KnowledgeBase {
+            facts: vec![Proposition {
+                subject: "Socrates".into(), relation: "is_a".into(), object: "human".into(),
+                negated: false, evidence: "observed".into(),
+            }],
+            rules: vec![Implication {
+                premise_subject: "$person".into(), premise_relation: "is_a".into(),
+                premise_object: "human".into(), conclusion_subject: "$person".into(),
+                conclusion_relation: "is_a".into(), conclusion_object: "mortal".into(),
+            }],
+        };
+        let result = forward_chain(&kb, 8);
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].subject, "Socrates");
+        assert_eq!(result[0].object, "mortal");
+    }
+
+    #[test]
+    fn contradictory_polarities_are_detected() {
+        let positive = Proposition { subject: "A".into(), relation: "is".into(),
+            object: "B".into(), negated: false, evidence: "yes".into() };
+        let negative = Proposition { negated: true, evidence: "no".into(), ..positive.clone() };
+        assert_eq!(detect_contradictions(&[positive, negative]).len(), 1);
     }
 
     #[test]
