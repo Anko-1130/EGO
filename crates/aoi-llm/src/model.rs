@@ -821,6 +821,75 @@ impl QuantizedNativeTransformer {
         self.weights.storage_bytes()
     }
 
+    pub fn forward_logits(&self, input_ids: &[u32]) -> Result<Vec<f32>, ModelError> {
+        if input_ids.is_empty()
+            || input_ids.len() > self.config.max_seq_len
+            || input_ids
+                .iter()
+                .any(|id| *id as usize >= self.config.vocab_size)
+        {
+            return Err(ModelError::InvalidInput(
+                "quantized evaluation sequence is empty or outside context/vocabulary".into(),
+            ));
+        }
+        let output_size = input_ids
+            .len()
+            .checked_mul(self.config.vocab_size)
+            .ok_or_else(|| ModelError::InvalidInput("logit output size overflow".into()))?;
+        let mut logits = Vec::with_capacity(output_size);
+        let mut caches = empty_kv_caches(self.weights.layers.len());
+        for (position, token_id) in input_ids.iter().copied().enumerate() {
+            let row = incremental_forward(
+                &self.config,
+                &self.weights,
+                &mut caches,
+                token_id,
+                position,
+                self.config.max_seq_len,
+            )?;
+            logits.extend(row);
+        }
+        Ok(logits)
+    }
+
+    pub fn loss(&self, input_ids: &[u32], target_ids: &[u32]) -> Result<f32, ModelError> {
+        if input_ids.is_empty()
+            || input_ids.len() != target_ids.len()
+            || input_ids
+                .iter()
+                .chain(target_ids.iter())
+                .any(|id| *id as usize >= self.config.vocab_size)
+        {
+            return Err(ModelError::InvalidInput(
+                "quantized loss inputs are empty, mismatched or outside vocabulary".into(),
+            ));
+        }
+        if input_ids.len() > self.config.max_seq_len {
+            return Err(ModelError::InvalidInput(
+                "quantized loss sequence exceeds model context".into(),
+            ));
+        }
+        let logits = self.forward_logits(input_ids)?;
+        let vocab = self.config.vocab_size;
+        let mut loss = 0.0f32;
+        for (row, target) in logits.chunks_exact(vocab).zip(target_ids.iter()) {
+            let maximum = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let sum = row
+                .iter()
+                .map(|value| (*value - maximum).exp())
+                .sum::<f32>();
+            let log_partition = maximum + sum.ln();
+            loss += log_partition - row[*target as usize];
+        }
+        let mean = loss / input_ids.len() as f32;
+        if !mean.is_finite() {
+            return Err(ModelError::Tensor(
+                "quantized evaluation loss is not finite".into(),
+            ));
+        }
+        Ok(mean)
+    }
+
     pub fn generate(
         &self,
         prompt_ids: &[u32],
