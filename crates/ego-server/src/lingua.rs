@@ -1359,12 +1359,12 @@ fn resolve_references(
         .into_iter()
         .map(|(name, (score, source))| (name, score, source))
         .collect();
-    ranked.extend(
-        memory_candidates
-            .into_iter()
-            .filter(|(name, _)| !ranked.iter().any(|(candidate, _, _)| candidate == name))
-            .map(|(name, score)| (name, score, "persistent_user_memory")),
-    );
+    let memory_only: Vec<(String, f32, &'static str)> = memory_candidates
+        .into_iter()
+        .filter(|(name, _)| !ranked.iter().any(|(candidate, _, _)| candidate == name))
+        .map(|(name, score)| (name, score, "persistent_user_memory"))
+        .collect();
+    ranked.extend(memory_only);
     ranked.sort_by(|left, right| right.1.total_cmp(&left.1));
     ranked.truncate(MAX_CANDIDATES);
     let source_frames = frames.to_vec();
