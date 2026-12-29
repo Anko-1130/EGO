@@ -88,7 +88,7 @@ impl SelfReflection {
             let event = record.event();
             let prediction_error = ((record.effective_predicted_outcome_valence()
                 - record.actual_outcome_valence())
-                .abs()
+            .abs()
                 * 0.5)
                 .clamp(0.0, 1.0);
             let risk_error = (record.predicted_risk() - record.actual_risk()).abs();
