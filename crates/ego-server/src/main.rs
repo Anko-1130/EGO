@@ -66,6 +66,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/api/v1/health", get(api::health))
         .route("/api/v1/chat", post(api::chat))
         .route("/api/v1/feedback", post(api::feedback))
+        .route("/api/v1/plans/outcome", post(api::plan_outcome))
         .fallback_service(ServeDir::new(web_dir).append_index_html_on_directories(true))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
         .with_state(state.clone());
