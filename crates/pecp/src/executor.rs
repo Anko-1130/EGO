@@ -28,12 +28,19 @@ pub struct ResourceClassification {
     pub owner_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionInitiator {
+    AutonomousDrive(pathos_core::DriveKind),
+    ExplicitUserCommand,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutionRequest {
     pub operation_id: String,
     pub resource_id: String,
     pub action: OperationAction,
     pub reversible: bool,
+    pub initiator: ExecutionInitiator,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,10 +88,51 @@ pub trait TrustedPermissionAuthority {
         challenge: &ConsentChallenge,
         receipt: &ConsentReceipt,
     ) -> bool;
+
+    /// User-command intent must be backed by the application's authenticated
+    /// input channel. Autonomous PATHOS drives never satisfy this check.
+    fn verify_user_intent(&self, _request: &ExecutionRequest) -> bool {
+        false
+    }
 }
 
 pub trait MonotonicClock {
     fn now_ms(&self) -> u64;
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExecutionFeedback {
+    pub actual_outcome_valence: f32,
+    pub actual_risk: f32,
+    pub novelty: f32,
+    pub information_gain: f32,
+    pub progress: f32,
+    pub obstruction: f32,
+    pub uncertainty: f32,
+    pub repeated_failure: f32,
+    pub outcome_confidence: f32,
+    pub verified: bool,
+    pub continued_after_obstruction: bool,
+    pub replanned: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExecutionReport<T> {
+    pub output: T,
+    pub feedback: ExecutionFeedback,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExecutedOperation<T> {
+    pub output: T,
+    pub feedback: ExecutionFeedback,
+    pub operation_id: String,
+    pub resource_id: String,
+    pub action: OperationAction,
+    pub scope: ResourceScope,
+    pub authorized_at_ms: u64,
+    pub completed_at_ms: u64,
+    pub isolated_sandbox: bool,
 }
 
 pub trait Executor {
@@ -100,7 +148,7 @@ pub trait Executor {
     fn execute(
         &mut self,
         operation: AuthorizedOperation,
-    ) -> Result<Self::Output, ExecutorError>;
+    ) -> Result<ExecutionReport<Self::Output>, ExecutorError>;
 }
 
 /// Opaque, non-cloneable authorization capability. No public constructor exists.
@@ -191,8 +239,23 @@ where
     /// This is the only public path to the owned executor. Authorization,
     /// consent verification, expiry checks, idempotency, and sandbox checks
     /// are completed before the side-effecting executor method is called.
-    pub fn execute(&mut self, request: ExecutionRequest) -> Result<E::Output, GateError> {
+    pub fn execute(
+        &mut self,
+        request: ExecutionRequest,
+    ) -> Result<ExecutedOperation<E::Output>, GateError> {
         validate_request(&request)?;
+        match request.initiator {
+            ExecutionInitiator::AutonomousDrive(_) => {
+                if !matches!(request.action, OperationAction::Read | OperationAction::Execute) {
+                    return Err(GateError::AutonomousDriveCannotMutate);
+                }
+            }
+            ExecutionInitiator::ExplicitUserCommand => {
+                if !self.authority.verify_user_intent(&request) {
+                    return Err(GateError::UserIntentNotVerified);
+                }
+            }
+        }
         if self.remembered_operations.contains(&request.operation_id) {
             return Err(GateError::DuplicateOperation);
         }
@@ -284,7 +347,19 @@ where
         // external effect, PECP will not blindly replay the same operation ID.
         self.remembered_operations
             .insert(request.operation_id);
-        self.executor.execute(authorized).map_err(GateError::Executor)
+        let report = self.executor.execute(authorized).map_err(GateError::Executor)?;
+        let completed_at_ms = self.clock.now_ms();
+        Ok(ExecutedOperation {
+            output: report.output,
+            feedback: report.feedback,
+            operation_id: request.operation_id,
+            resource_id: request.resource_id,
+            action: request.action,
+            scope: classification.scope,
+            authorized_at_ms: now_ms,
+            completed_at_ms,
+            isolated_sandbox,
+        })
     }
 
     pub fn remembered_operation_count(&self) -> usize {
@@ -381,6 +456,8 @@ pub enum GateError {
     PolicyApprovalRequired,
     ExplicitConfirmationRequired,
     InvalidConsentAuthenticator,
+    AutonomousDriveCannotMutate,
+    UserIntentNotVerified,
     DuplicateOperation,
     IdempotencyCapacityExceeded,
     Authority(AuthorityError),
@@ -414,6 +491,7 @@ mod tests {
         owner_consent: bool,
         explicit_confirmation: bool,
         authenticator_valid: bool,
+        user_intent_verified: bool,
         last_challenge: Option<ConsentChallenge>,
     }
 
@@ -431,6 +509,7 @@ mod tests {
                 owner_consent: false,
                 explicit_confirmation: false,
                 authenticator_valid: true,
+                user_intent_verified: false,
                 last_challenge: None,
             }
         }
@@ -479,6 +558,10 @@ mod tests {
         ) -> bool {
             self.authenticator_valid && receipt.authenticator == b"test-signed"
         }
+
+        fn verify_user_intent(&self, _request: &ExecutionRequest) -> bool {
+            self.user_intent_verified
+        }
     }
 
     #[derive(Default)]
@@ -497,10 +580,26 @@ mod tests {
         fn execute(
             &mut self,
             operation: AuthorizedOperation,
-        ) -> Result<Self::Output, ExecutorError> {
+        ) -> Result<ExecutionReport<Self::Output>, ExecutorError> {
             self.executed
                 .push((operation.operation_id().to_owned(), operation.action()));
-            Ok(format!("executed:{}", operation.operation_id()))
+            Ok(ExecutionReport {
+                output: format!("executed:{}", operation.operation_id()),
+                feedback: ExecutionFeedback {
+                    actual_outcome_valence: 0.5,
+                    actual_risk: 0.0,
+                    novelty: 0.5,
+                    information_gain: 0.5,
+                    progress: 0.5,
+                    obstruction: 0.0,
+                    uncertainty: 0.2,
+                    repeated_failure: 0.0,
+                    outcome_confidence: 0.9,
+                    verified: true,
+                    continued_after_obstruction: false,
+                    replanned: false,
+                },
+            })
         }
     }
 
@@ -510,6 +609,7 @@ mod tests {
             resource_id: "resource".into(),
             action,
             reversible,
+            initiator: ExecutionInitiator::AutonomousDrive(pathos_core::DriveKind::Explore),
         }
     }
 
@@ -525,7 +625,7 @@ mod tests {
         let authority = TestAuthority::new(ResourceScope::Public);
         let mut gateway = gateway(authority, TestExecutor::default());
         assert_eq!(
-            gateway.execute(request(OperationAction::Read, true)).unwrap(),
+            gateway.execute(request(OperationAction::Read, true)).unwrap().output,
             "executed:op-1"
         );
         assert_eq!(gateway.remembered_operation_count(), 1);
@@ -536,7 +636,7 @@ mod tests {
         let authority = TestAuthority::new(ResourceScope::UserPrivate);
         let mut gateway = gateway(authority, TestExecutor::default());
         assert_eq!(
-            gateway.execute(request(OperationAction::Read, true)),
+            gateway.execute(request(OperationAction::Read, true)).map(|result| result.output),
             Err(GateError::ConsentRequired)
         );
         assert_eq!(gateway.remembered_operation_count(), 0);
@@ -560,9 +660,12 @@ mod tests {
         authority.consent = true;
         authority.owner_consent = true;
         authority.explicit_confirmation = false;
+        authority.user_intent_verified = true;
         let mut gateway = gateway(authority, TestExecutor::default());
+        let mut delete = request(OperationAction::Delete, false);
+        delete.initiator = ExecutionInitiator::ExplicitUserCommand;
         assert_eq!(
-            gateway.execute(request(OperationAction::Delete, false)),
+            gateway.execute(delete),
             Err(GateError::ExplicitConfirmationRequired)
         );
     }
@@ -573,9 +676,12 @@ mod tests {
         authority.consent = true;
         authority.owner_consent = false;
         authority.explicit_confirmation = true;
+        authority.user_intent_verified = true;
         let mut gateway = gateway(authority, TestExecutor::default());
+        let mut modify = request(OperationAction::Modify, true);
+        modify.initiator = ExecutionInitiator::ExplicitUserCommand;
         assert_eq!(
-            gateway.execute(request(OperationAction::Modify, true)),
+            gateway.execute(modify),
             Err(GateError::OwnerConsentRequired)
         );
     }
@@ -599,7 +705,7 @@ mod tests {
         authority.authenticator_valid = false;
         let mut gateway = gateway(authority, TestExecutor::default());
         assert_eq!(
-            gateway.execute(request(OperationAction::Read, true)),
+            gateway.execute(request(OperationAction::Read, true)).map(|result| result.output),
             Err(GateError::InvalidConsentAuthenticator)
         );
     }
@@ -612,7 +718,7 @@ mod tests {
         );
         gateway.execute(request(OperationAction::Read, true)).unwrap();
         assert_eq!(
-            gateway.execute(request(OperationAction::Read, true)),
+            gateway.execute(request(OperationAction::Read, true)).map(|result| result.output),
             Err(GateError::DuplicateOperation)
         );
         assert_eq!(gateway.remembered_operation_count(), 1);
@@ -624,7 +730,10 @@ mod tests {
         let mut gateway = gateway(authority, TestExecutor::default());
         let mut unknown = request(OperationAction::Read, true);
         unknown.resource_id = "unregistered".into();
-        assert_eq!(gateway.execute(unknown), Err(GateError::UnknownOwnership));
+        assert_eq!(
+            gateway.execute(unknown).map(|result| result.output),
+            Err(GateError::UnknownOwnership)
+        );
     }
 
     #[test]
@@ -636,7 +745,7 @@ mod tests {
         let mut second = request(OperationAction::Read, true);
         second.operation_id = "op-2".into();
         assert_eq!(
-            gateway.execute(second),
+            gateway.execute(second).map(|result| result.output),
             Err(GateError::IdempotencyCapacityExceeded)
         );
     }
