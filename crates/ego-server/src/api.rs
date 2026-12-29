@@ -221,7 +221,7 @@ pub(crate) async fn chat(
                 "入力経験を記録できませんでした。",
             )
         })?;
-        build_system_prompt(&core).map_err(|_| {
+        build_system_prompt(&core, &learning.signals).map_err(|_| {
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "認知状態を構成できませんでした。",
