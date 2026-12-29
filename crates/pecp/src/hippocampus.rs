@@ -539,7 +539,7 @@ mod tests {
     fn memory_tiers_are_bounded_and_semantic_concepts_accumulate() {
         let mut memory = HippocampalMemory::default();
         for index in 0..200 {
-            let item = input(&format!("e{index}"), index, &"shared-domain");
+            let item = input(&format!("e{index}"), index, "shared-domain");
             memory.observe_record(&make_record(&item, index));
         }
         let snapshot = memory.snapshot();
