@@ -825,7 +825,15 @@ fn parse_japanese_frame(sentence: &str, tokens: &[Morpheme]) -> Option<SemanticF
             "を" => Some(SemanticRole::Theme),
             "に" | "へ" => Some(SemanticRole::Goal),
             "から" => Some(SemanticRole::Source),
-            "で" => Some(SemanticRole::Location),
+            "で" => Some(if chunk.iter().any(|part| {
+                ["道具", "手段", "ツール", "方法", "ソフト", "装置"]
+                    .iter()
+                    .any(|term| part.surface.contains(term))
+            }) {
+                SemanticRole::Instrument
+            } else {
+                SemanticRole::Location
+            }),
             "の" => Some(SemanticRole::Attribute),
             _ => None,
         };
@@ -1551,6 +1559,31 @@ mod tests {
             .find(|item| item.kind == AmbiguityKind::CaseAttachment)
             .expect("で particle ambiguity");
         assert!(case_ambiguity.alternatives.len() >= 2);
+    }
+
+    #[test]
+    fn japanese_uncertainty_modality_and_ambiguous_connectives_are_retained() {
+        let uncertain = analyze("その方法が正しいとは言い切れない。", &[]);
+        assert_eq!(uncertain.frames[0].polarity, Polarity::Uncertain);
+        let unknown = analyze("実行するかどうか不明です。", &[]);
+        assert_eq!(unknown.frames[0].modality, Modality::Unknown);
+        let attachment = analyze("考えながら実装する。", &[]);
+        assert!(attachment.ambiguities.iter().any(|item| item.kind == AmbiguityKind::PredicateAttachment));
+        let coordination = analyze("AまたはBを選択する。", &[]);
+        assert!(coordination.ambiguities.iter().any(|item| item.kind == AmbiguityKind::Coordination));
+    }
+
+    #[test]
+    fn japanese_tool_de_phrase_is_classified_as_instrument() {
+        let result = analyze("開発者はツールで設計する。", &[]);
+        assert!(result.frames[0].arguments.iter().any(|arg| arg.role == SemanticRole::Instrument));
+    }
+
+    #[test]
+    fn english_taxonomic_copula_normalizes_to_is_a() {
+        let result = analyze("A neural parser is a type of language component.", &[]);
+        assert_eq!(result.frames[0].predicate, "is_a");
+        assert_eq!(result.frames[0].arguments[1].text, "language component");
     }
 
     #[test]
