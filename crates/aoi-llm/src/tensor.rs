@@ -689,7 +689,7 @@ impl Tensor {
                 let output_gradient = grad[0];
                 let logits = parents[0].data();
                 let mut logits_grad = vec![0.0; logits_rows * vocab];
-                for row in 0..logits_rows {
+                for (row, target) in targets.iter().enumerate() {
                     if !mask[row] {
                         continue;
                     }
@@ -705,7 +705,7 @@ impl Tensor {
                     for col in 0..vocab {
                         let probability = (logits[base + col] - maximum).exp() / denominator;
                         logits_grad[base + col] = output_gradient
-                            * (probability - if col == targets[row] { 1.0 } else { 0.0 })
+                            * (probability - if col == *target { 1.0 } else { 0.0 })
                             / active_rows as f32;
                     }
                 }
