@@ -346,6 +346,17 @@ pub fn form_concepts(parsed: &ParsedUtterance) -> ConceptGraph {
 pub fn extract_knowledge(parsed: &ParsedUtterance) -> KnowledgeBase {
     let mut kb = KnowledgeBase::default();
     for clause in &parsed.clauses {
+        if let Some((premise, conclusion)) = clause.text.split_once("なら") {
+            let (premise_subject, premise_relation, premise_object) = parse_atom(premise);
+            let (conclusion_subject, conclusion_relation, conclusion_object) = parse_atom(conclusion);
+            if !premise_subject.is_empty() && !conclusion_subject.is_empty() {
+                kb.rules.push(Implication {
+                    premise_subject, premise_relation, premise_object,
+                    conclusion_subject, conclusion_relation, conclusion_object,
+                });
+            }
+            continue;
+        }
         if let (Some(subject), Some(relation), Some(object)) =
             (&clause.subject, &clause.predicate, &clause.object) {
             if !subject.is_empty() && !relation.is_empty() && !object.is_empty() {
@@ -356,7 +367,21 @@ pub fn extract_knowledge(parsed: &ParsedUtterance) -> KnowledgeBase {
             }
         }
     }
+    kb.rules.truncate(MAX_RULES);
     kb
+}
+
+fn parse_atom(atom: &str) -> (String, String, String) {
+    let atom = atom.trim().trim_start_matches("もし").trim();
+    if let Some((subject, predicate)) = atom.split_once("は") {
+        return (subject.trim().to_owned(), "is".to_owned(),
+            if predicate.trim().is_empty() { "true".to_owned() } else { predicate.trim().to_owned() });
+    }
+    if let Some((subject, predicate)) = atom.split_once("が") {
+        return (subject.trim().to_owned(), "state".to_owned(),
+            if predicate.trim().is_empty() { "true".to_owned() } else { predicate.trim().to_owned() });
+    }
+    (atom.to_owned(), "is".to_owned(), "true".to_owned())
 }
 
 pub fn forward_chain(kb: &KnowledgeBase, max_steps: usize) -> Vec<Proposition> {
@@ -511,6 +536,16 @@ mod tests {
         let inferred = forward_chain(&kb, 8);
         assert_eq!(inferred.len(), 1);
         assert_eq!(inferred[0].object, "wet");
+    }
+
+    #[test]
+    fn conditional_knowledge_rules_fire_only_for_matching_facts() {
+        let parsed = parse("雨はtrue。雨なら地面が濡れる。");
+        let kb = extract_knowledge(&parsed);
+        assert_eq!(kb.rules.len(), 1);
+        let inferred = forward_chain(&kb, 8);
+        assert_eq!(inferred.len(), 1);
+        assert!(inferred[0].object.contains("濡れる"));
     }
 
     #[test]
