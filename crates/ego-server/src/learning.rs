@@ -38,6 +38,7 @@ const EXTRACTION_PROMPT: &str = r#"あなたはAOIの継続学習アダプター
       "key": "安定した小文字の識別キー",
       "kind": "preference|goal|project|fact|definition|correction",
       "content": "次回以降に再利用できる短い原子的な記憶",
+      "evidence_quote": "元のユーザー発話から完全一致で切り出した短い連続引用",
       "tags": ["検索用タグを最大8個"],
       "confidence": 0.0,
       "importance": 0.0,
@@ -51,7 +52,7 @@ const EXTRACTION_PROMPT: &str = r#"あなたはAOIの継続学習アダプター
 - signalsは発話の文脈を表す0〜1の推定値。実際に観測されていない成功・失敗・結果・真偽・危険性は捏造しない。ユーザーの質問を失敗や不満と決めつけない。明確な進捗・障害・緊急性が読み取れない場合は低い値にする。
 - memoriesには、今後の会話で再利用価値のある安定した好み、長期目標、継続中プロジェクトの仕様・決定、ユーザーが教えた知識・定義、明示的な訂正だけを最大8件抽出する。
 - 一度聞いただけで保持する価値がある情報は、明示されていれば原子的に記憶する。単なる質問、雑談、推測、AI自身が作った説明、仮説、未確定の提案は記憶しない。
-- explicitly_statedは、内容が最新のユーザー発話に明確に書かれている場合だけtrueにする。推測から記憶を作らない。
+- explicitly_statedは、内容が最新のユーザー発話に明確に書かれている場合だけtrueにする。evidence_quoteには根拠となる短い連続引用を元発話から完全一致で転記する。引用が取れない場合は記憶候補を出さない。
 - 連続した文章をそのまま保存せず、将来再利用できる短い事実・好み・決定に正規化する。元の発話全体や不要な個人情報は保存しない。
 - パスワード、APIキー、秘密鍵、認証コード、連絡先、住所、健康情報、その他の機微な個人情報は絶対に抽出しない。
 - keyは同じ意味の記憶に対して安定させる。訂正や更新は同じkeyを再利用する。
@@ -94,6 +95,7 @@ pub struct MemoryCandidate {
     pub key: String,
     pub kind: MemoryKind,
     pub content: String,
+    pub evidence_quote: String,
     #[serde(default)]
     pub tags: Vec<String>,
     pub confidence: f32,
@@ -254,6 +256,7 @@ impl LearningMemoryStore {
         &mut self,
         candidates: &[MemoryCandidate],
         source_message_id: &str,
+        source_message: &str,
     ) -> Result<usize, String> {
         if source_message_id.is_empty() || source_message_id.len() > 64 {
             return Err("invalid source message id".into());
@@ -269,6 +272,11 @@ impl LearningMemoryStore {
                 || !candidate.importance.is_finite()
                 || candidate.content.trim().is_empty()
                 || candidate.content.len() > MAX_CONTENT_BYTES
+                || candidate.evidence_quote.trim().is_empty()
+                || candidate.evidence_quote.len() > 240
+                || !source_message.contains(candidate.evidence_quote.trim())
+                || candidate.evidence_quote.chars().any(char::is_control)
+                || contains_sensitive_material(&candidate.evidence_quote)
                 || candidate.key.trim().is_empty()
                 || candidate.key.len() > 96
                 || candidate
@@ -499,6 +507,7 @@ fn sanitize_tags(tags: Vec<String>, limit: usize) -> Vec<String> {
         if !value.is_empty()
             && value.len() <= 64
             && !value.chars().any(char::is_control)
+            && !contains_sensitive_material(&value)
             && !result.contains(&value)
         {
             result.push(value);
@@ -525,7 +534,12 @@ fn valid_entry(entry: &MemoryEntry) -> bool {
         && entry
             .tags
             .iter()
-            .all(|tag| !tag.is_empty() && tag.len() <= 64 && !tag.chars().any(char::is_control))
+            .all(|tag| {
+                !tag.is_empty()
+                    && tag.len() <= 64
+                    && !tag.chars().any(char::is_control)
+                    && !contains_sensitive_material(tag)
+            })
         && entry.created_at_ms <= entry.updated_at_ms
         && entry.confidence.is_finite()
         && (0.0..=1.0).contains(&entry.confidence)
@@ -580,6 +594,7 @@ mod tests {
             key: key.into(),
             kind,
             content: content.into(),
+            evidence_quote: content.into(),
             tags: vec!["AOI".into(), "認知".into()],
             confidence: 0.95,
             importance: 0.9,
@@ -603,7 +618,8 @@ mod tests {
                         "AOIは情理を統合する知能システム",
                         MemoryKind::Project
                     )],
-                    "message-1"
+                    "message-1",
+                    "AOIは情理を統合する知能システム"
                 )
                 .unwrap(),
             1
@@ -627,6 +643,7 @@ mod tests {
             .remember(
                 &[candidate("aoi.name", "AIの名称はEGO", MemoryKind::Fact)],
                 "message-1",
+                "AIの名称はEGO",
             )
             .unwrap();
         store
@@ -637,6 +654,7 @@ mod tests {
                     MemoryKind::Correction,
                 )],
                 "message-2",
+                "AIの名称はAOI",
             )
             .unwrap();
         assert_eq!(store.len(), 1);
@@ -658,7 +676,9 @@ mod tests {
         inferred.explicitly_stated = false;
         let sensitive = candidate("credential", "APIキーはsecret-value", MemoryKind::Fact);
         assert_eq!(
-            store.remember(&[inferred, sensitive], "message-1").unwrap(),
+            store
+                .remember(&[inferred, sensitive], "message-1", "推測された好みとAPIキーはsecret-value")
+                .unwrap(),
             0
         );
         assert!(store.is_empty());
