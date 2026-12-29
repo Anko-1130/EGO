@@ -1110,7 +1110,7 @@ mod tests {
         assert_eq!(parsed.references[0].antecedent, "The engine");
         let english = parse("The engine is efficient.");
         assert_eq!(english.clauses[0].subject.as_deref(), Some("The engine"));
-        assert_eq!(english.clauses[0].object.as_deref(), Some("efficient."));
+        assert_eq!(english.clauses[0].object.as_deref(), Some("efficient"));
     }
 
     #[test]
