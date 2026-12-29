@@ -415,7 +415,7 @@ mod tests {
             reasoning_policy: ReasoningPolicy::Auto,
             cognitive: Mutex::new(PecpCore::in_memory(10).unwrap()),
             learning_memory: Mutex::new(LearningMemoryStore::open_file(&memory_path).unwrap()),
-            sessions: SessionStore::load(&root.join("conversations")).unwrap(),
+            sessions: SessionStore::load(root.join("conversations")).unwrap(),
         });
         let response = health(State(state)).await;
         assert_eq!(response.0.status, "ok");
