@@ -27,6 +27,11 @@ jobs:
   rust:
     name: Format, test, and lint workspace
     runs-on: ubuntu-latest
+    env:
+      # EGO uses SHA-256 Git object IDs; initialize checkout with the same format.
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: init.defaultObjectFormat
+      GIT_CONFIG_VALUE_0: sha256
     steps:
       - name: Checkout PR head or pushed commit
         uses: actions/checkout@v4
