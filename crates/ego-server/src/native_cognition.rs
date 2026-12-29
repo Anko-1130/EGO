@@ -288,40 +288,146 @@ pub fn tokenize(input: &str) -> Vec<Token> {
 }
 
 pub fn parse(input: &str) -> ParsedUtterance {
+    parse_with_context(input, &[])
+}
+
+pub fn parse_with_context(input: &str, history: &[String]) -> ParsedUtterance {
     let trimmed = input.trim();
     let tokens = tokenize(trimmed);
+    let ascii_words = tokens.iter().filter(|t| t.surface.chars().any(|c| c.is_ascii_alphabetic())).count();
+    let japanese_tokens = tokens.iter().filter(|t| t.surface.chars().any(|c|
+        ('\u{3040}'..='\u{30ff}').contains(&c) || ('\u{3400}'..='\u{9fff}').contains(&c))).count();
+    let language = match (ascii_words > 0, japanese_tokens > 0) {
+        (true, true) => Language::Mixed,
+        (true, false) => Language::English,
+        (false, true) => Language::Japanese,
+        _ => Language::Unknown,
+    };
     let lower = trimmed.to_lowercase();
-    let intent = if ["こんにちは", "こんばんは", "おはよう", "やあ"].iter().any(|s| trimmed.contains(s)) {
+    let intent = if ["こんにちは", "こんばんは", "おはよう", "やあ", "hello", "hi", "good morning"]
+        .iter().any(|s| lower.contains(s)) {
         Intent::Greeting
-    } else if ["訂正", "違います", "ではなく", "誤り"].iter().any(|s| trimmed.contains(s)) {
+    } else if ["訂正", "違います", "ではなく", "誤り", "correction:", "that is wrong", "not true"]
+        .iter().any(|s| lower.contains(s)) {
         Intent::Correction
     } else if trimmed.contains('?') || trimmed.contains('？')
-        || ["なぜ", "どうして", "何ですか", "とは", "教えて", "説明して"].iter().any(|s| trimmed.contains(s)) {
+        || ["なぜ", "どうして", "何ですか", "とは", "教えて", "説明して",
+            "why", "what", "how", "when", "where", "who", "explain", "describe"]
+            .iter().any(|s| lower.split_whitespace().any(|word| word.trim_matches(|c: char| !c.is_alphanumeric()).eq(*s))
+                || trimmed.contains(s)) {
         Intent::Question
-    } else if ["してください", "して", "作って", "実装", "進めて", "計画"].iter().any(|s| trimmed.contains(s)) {
+    } else if ["してください", "して", "作って", "実装", "進めて", "計画",
+        "please", "implement", "build", "create", "plan", "analyze", "solve"]
+        .iter().any(|s| lower.contains(s)) {
         Intent::Request
     } else if trimmed.is_empty() { Intent::Unknown }
     else { Intent::Assertion };
 
+    let mut antecedent: Option<(String, String)> = None;
+    for prior in history.iter().rev().take(8) {
+        let body = prior.split_once(": ").map(|(_, value)| value).unwrap_or(prior);
+        let (subject, _, object) = extract_japanese_triplet(body);
+        if let Some(value) = object.filter(|s| !s.is_empty()) {
+            antecedent = Some((value, "conversation_context".into()));
+            break;
+        }
+        if let Some(value) = subject.filter(|s| !s.is_empty()) {
+            antecedent = Some((value, "conversation_context".into()));
+            break;
+        }
+    }
+
     let mut clauses = Vec::new();
+    let mut references = Vec::new();
     for raw in split_clauses(trimmed) {
         let text = raw.trim();
         if text.is_empty() { continue; }
-        let (subject, predicate, object) = extract_japanese_triplet(text);
+        let mut roles = extract_triplet(text, language);
+        if let Some(subject) = roles.0.as_mut() {
+            if is_reference(subject) {
+                if let Some((target, source)) = &antecedent {
+                    references.push(ReferenceResolution {
+                        expression: subject.clone(), antecedent: target.clone(), source: source.clone(),
+                    });
+                    *subject = target.clone();
+                }
+            } else if !subject.is_empty() {
+                antecedent = Some((subject.clone(), "same_utterance".into()));
+            }
+        }
+        if let Some(object) = roles.2.as_mut() {
+            if is_reference(object) {
+                if let Some((target, source)) = &antecedent {
+                    references.push(ReferenceResolution {
+                        expression: object.clone(), antecedent: target.clone(), source: source.clone(),
+                    });
+                    *object = target.clone();
+                }
+            }
+        }
+        let clause_lower = text.to_lowercase();
         clauses.push(Clause {
-            text: text.to_owned(), subject, predicate, object,
-            negated: ["ない", "ません", "禁止", "ではなく", "以外"].iter().any(|s| text.contains(s)),
-            conditional: ["なら", "場合", "とき", "もし", "if"].iter().any(|s| text.contains(s)),
+            text: text.to_owned(), subject: roles.0, predicate: roles.1, object: roles.2,
+            negated: ["ない", "ません", "禁止", "ではなく", "以外", " not ", "never", "no ", "cannot", "can't", "isn't", "aren't", "doesn't", "don't"]
+                .iter().any(|s| clause_lower.contains(s)) || clause_lower.starts_with("not "),
+            conditional: ["なら", "場合", "とき", "もし", "if ", "unless ", "provided that"]
+                .iter().any(|s| clause_lower.contains(s)),
         });
     }
 
-    let constraints = ["必ず", "絶対に", "禁止", "しない", "のみ", "だけ", "外部API0", "ローカル"]
-        .iter().filter(|s| trimmed.contains(**s)).map(|s| (*s).to_owned()).collect();
-    let goals = if intent == Intent::Request {
-        vec![trimmed.to_owned()]
-    } else { Vec::new() };
-    let _ = lower;
-    ParsedUtterance { intent, tokens, clauses, constraints, goals }
+    let constraint_terms = ["必ず", "絶対に", "禁止", "しない", "のみ", "だけ", "外部api0", "ローカル",
+        "must", "never", "only", "do not", "don't", "without", "no external api"];
+    let constraints = constraint_terms.iter().filter(|s| lower.contains(**s))
+        .map(|s| (*s).to_owned()).collect();
+    let goals = if intent == Intent::Request { vec![trimmed.to_owned()] } else { Vec::new() };
+    ParsedUtterance { intent, language, tokens, clauses, references, constraints, goals }
+}
+
+fn is_reference(value: &str) -> bool {
+    ["それ", "これ", "あれ", "その", "この", "彼", "彼女", "they", "them", "it", "this", "that", "he", "she"]
+        .iter().any(|pronoun| value.trim().eq_ignore_ascii_case(pronoun))
+}
+
+fn extract_triplet(text: &str, language: Language) -> (Option<String>, Option<String>, Option<String>) {
+    if language == Language::English || (language == Language::Mixed
+        && text.chars().any(|c| c.is_ascii_alphabetic())) {
+        return extract_english_triplet(text);
+    }
+    extract_japanese_triplet(text)
+}
+
+fn extract_english_triplet(text: &str) -> (Option<String>, Option<String>, Option<String>) {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.len() < 2 { return (None, None, None); }
+    let lower: Vec<String> = words.iter().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'')
+        .to_ascii_lowercase()).collect();
+    if lower.first().map(|w| w == "if").unwrap_or(false) {
+        if let Some(then_pos) = lower.iter().position(|w| w == "then") {
+            return (Some(words[1..then_pos].join(" ")), Some("implies".into()),
+                Some(words[then_pos + 1..].join(" ")));
+        }
+    }
+    for (i, word) in lower.iter().enumerate().skip(1) {
+        if ["is", "are", "was", "were", "causes", "caused", "depends", "contains", "has", "becomes"]
+            .contains(&word.as_str()) {
+            if i + 1 >= words.len() { break; }
+            let subject = words[..i].join(" ");
+            let relation = match word.as_str() {
+                "causes" | "caused" => "causes",
+                "depends" => "depends_on",
+                "contains" | "has" => "has",
+                "becomes" => "becomes",
+                _ => "is",
+            };
+            return (Some(subject), Some(relation.into()), Some(words[i + 1..].join(" ")));
+        }
+    }
+    if let Some(pos) = lower.iter().position(|w| w == "not") {
+        if pos > 0 && pos + 1 < words.len() {
+            return (Some(words[..pos].join(" ")), Some("is".into()), Some(words[pos + 1..].join(" ")));
+        }
+    }
+    (None, None, None)
 }
 
 fn split_clauses(input: &str) -> Vec<&str> {
