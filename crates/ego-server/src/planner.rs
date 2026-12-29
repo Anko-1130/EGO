@@ -111,6 +111,16 @@ impl PlanStore {
 }
 
 pub fn decompose(goal: &str, constraints: &[String], context: &[String], now_ms: u64) -> TaskPlan {
+    decompose_adaptive(goal, constraints, context, now_ms, 0.5)
+}
+
+pub fn decompose_adaptive(
+    goal: &str,
+    constraints: &[String],
+    context: &[String],
+    now_ms: u64,
+    strategy_reliability: f32,
+) -> TaskPlan {
     let mut actions: Vec<(&str, &str)> = Vec::new();
     let patterns = [
         (["調査", "research", "investigate"], "要件・現状・根拠を調査する"),
@@ -133,6 +143,13 @@ pub fn decompose(goal: &str, constraints: &[String], context: &[String], now_ms:
             ("solve", "解決案を構成し、実行可能な手順に分解する"),
             ("verify", "結果を検証し、失敗時の修正条件を定義する"),
         ];
+    }
+    // Repeated poor execution outcomes bias the next plan toward explicit
+    // verification and recovery rather than repeating the same decomposition.
+    if strategy_reliability.is_finite() && strategy_reliability < 0.45
+        && !actions.iter().any(|(term, _)| *term == "verify") {
+        actions.push(("verify", "前回の失敗要因を確認し、実行結果と制約を再検証する"));
+        actions.push(("recover", "失敗条件に応じて手順を修正し、再計画する"));
     }
     actions.truncate(MAX_STEPS);
     let mut steps = Vec::new();
