@@ -1,11 +1,11 @@
 use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pathos::{AffectEvent, AffectiveComplexes, AppraisalContext, DriveKind};
+use pathos::{AffectEvent, AffectiveComplexes, AppraisalContext, DriveKind, SocialAffectEvidence};
 use pecp::{ExperienceInput, ExperienceProcessResult, PecpCore};
 use uuid::Uuid;
 
-use crate::learning::DialogueLearning;
+use crate::learning::{DialogueLearning, DialogueSignals};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ReasoningControl {
@@ -179,10 +179,12 @@ pub fn record_explicit_feedback(
 
 pub fn build_system_prompt(
     core: &PecpCore,
+    signals: &DialogueSignals,
 ) -> Result<(String, AffectiveComplexes, ReasoningControl), String> {
     let snapshot = core.snapshot();
+    let social = social_evidence_from_signals(signals);
     let complexes = core
-        .affective_complexes()
+        .affective_complexes_with_social(social)
         .map_err(|error| error.to_string())?;
     let channels = snapshot.state.effective_channels();
     let reasoning_control = ReasoningControl {
@@ -309,6 +311,28 @@ Candidate hypotheses (descriptive associations only; not causal laws):
     Ok((prompt, complexes, reasoning_control))
 }
 
+fn social_evidence_from_signals(
+    signals: &DialogueSignals,
+) -> Option<SocialAffectEvidence> {
+    let confidence = signals.social_evidence_confidence;
+    let relevance = signals.interaction_relevance;
+    let has_social_signal = signals.observed_distress > 0.0
+        || signals.vulnerability > 0.0
+        || signals.consequence_severity > 0.0;
+
+    if confidence < 0.55 || relevance < 0.15 || !has_social_signal {
+        return None;
+    }
+
+    Some(SocialAffectEvidence {
+        observed_distress: signals.observed_distress,
+        vulnerability: signals.vulnerability,
+        consequence_severity: signals.consequence_severity,
+        evidence_confidence: confidence,
+        interaction_relevance: relevance,
+    })
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -350,9 +374,32 @@ mod tests {
     }
 
     #[test]
+    fn social_evidence_requires_confidence_relevance_and_a_concrete_signal() {
+        let mut signals = DialogueSignals::default();
+        signals.observed_distress = 0.9;
+        signals.social_evidence_confidence = 0.9;
+        signals.interaction_relevance = 0.8;
+
+        let evidence = social_evidence_from_signals(&signals).unwrap();
+        assert_eq!(evidence.observed_distress, 0.9);
+        assert_eq!(evidence.evidence_confidence, 0.9);
+        assert_eq!(evidence.interaction_relevance, 0.8);
+
+        signals.social_evidence_confidence = 0.2;
+        assert!(social_evidence_from_signals(&signals).is_none());
+        signals.social_evidence_confidence = 0.9;
+        signals.interaction_relevance = 0.1;
+        assert!(social_evidence_from_signals(&signals).is_none());
+        signals.interaction_relevance = 0.9;
+        signals.observed_distress = 0.0;
+        assert!(social_evidence_from_signals(&signals).is_none());
+    }
+
+    #[test]
     fn system_prompt_includes_female_persona_and_forward_momentum() {
         let core = PecpCore::in_memory(100).unwrap();
-        let (prompt, telemetry, control) = build_system_prompt(&core).unwrap();
+        let (prompt, telemetry, control) =
+            build_system_prompt(&core, &DialogueSignals::default()).unwrap();
         assert!(prompt.contains("Persona gender: female"));
         assert!(prompt.contains("solution-forward"));
         assert!(prompt.contains("CURRENT COGNITIVE CONTEXT"));
