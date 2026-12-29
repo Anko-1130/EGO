@@ -35,7 +35,7 @@ impl Default for AnnealingConfig {
             final_temperature: 0.02,
             temperature_steps: 96,
             sweeps_per_temperature: 24,
-            seed: 0xA01_2026_12_29,
+            seed: 0x0A01_2026_1229,
         }
     }
 }
