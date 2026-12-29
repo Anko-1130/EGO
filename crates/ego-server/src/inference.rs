@@ -372,16 +372,14 @@ mod tests {
     #[test]
     fn token_budget_preserves_system_prefix_and_current_user_tail() {
         let tokenizer = BpeTokenizer::byte_level();
-        let history = vec![
-            StoredMessage {
-                id: "old".into(),
-                role: "user".into(),
-                content: "old conversation".into(),
-                affect: None,
-                feedback: None,
-                reasoning: None,
-            },
-        ];
+        let history = vec![StoredMessage {
+            id: "old".into(),
+            role: "user".into(),
+            content: "old conversation".into(),
+            affect: None,
+            feedback: None,
+            reasoning: None,
+        }];
         let ids = build_prompt_tokens(
             &tokenizer,
             "SAFETY_AND_SYSTEM_RULES",
