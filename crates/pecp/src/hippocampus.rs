@@ -279,9 +279,26 @@ impl HippocampalMemory {
 
         let query_affect = AffectVector::from_channels(current_affect);
         let latest_sequence = self.working.back().map(|item| item.sequence).unwrap_or(0);
-        let mut candidates: Vec<(&EpisodicTrace, f32)> = self
-            .episodic
-            .iter()
+
+        // Recent working traces remain retrievable even when their salience
+        // was too low for long-term episodic consolidation. A sequence key
+        // prevents the same experience from being counted twice when it is
+        // present in both tiers.
+        let mut candidate_traces: Vec<&EpisodicTrace> =
+            Vec::with_capacity(self.episodic.len() + self.working.len());
+        candidate_traces.extend(self.episodic.iter());
+        for trace in &self.working {
+            if !self
+                .episodic
+                .iter()
+                .any(|episode| episode.sequence == trace.sequence)
+            {
+                candidate_traces.push(trace);
+            }
+        }
+
+        let mut candidates: Vec<(&EpisodicTrace, f32)> = candidate_traces
+            .into_iter()
             .filter_map(|trace| {
                 let tag_score = jaccard(&tags, &trace.tags);
                 if tag_score <= 0.0 {
@@ -293,10 +310,21 @@ impl HippocampalMemory {
                     .clamp(0.0, 1.0);
                 let age = latest_sequence.saturating_sub(trace.sequence) as f32;
                 let recency = 0.92_f32.powf(age / 48.0);
+                let working_boost = if self
+                    .working
+                    .iter()
+                    .any(|recent| recent.sequence == trace.sequence)
+                {
+                    0.08
+                } else {
+                    0.0
+                };
                 let score = (0.48 * tag_score
                     + 0.18 * affect_score
                     + 0.18 * outcome_score
-                    + 0.16 * trace.salience)
+                    + 0.16 * trace.salience
+                    + working_boost)
+                    .clamp(0.0, 1.0)
                     * recency
                     * trace.reliability;
                 (score.is_finite() && score >= 0.12).then_some((trace, score))
@@ -546,6 +574,31 @@ mod tests {
         assert_eq!(snapshot.working_traces, WORKING_CAPACITY);
         assert_eq!(snapshot.episodic_traces, EPISODIC_CAPACITY);
         assert_eq!(snapshot.semantic_concepts, 1);
+    }
+
+    #[test]
+    fn working_memory_retrieves_recent_low_salience_traces() {
+        let mut memory = HippocampalMemory::default();
+        let mut recent = input("recent-low-salience", 1, "math");
+        recent.event.novelty = 0.0;
+        recent.event.goal_relevance = 0.0;
+        recent.event.information_gain = 0.0;
+        recent.event.threat_estimate = 0.0;
+        recent.event.potential_impact = 0.0;
+        recent.context.expected_outcome_valence = recent.actual_outcome_valence;
+        memory.observe_record(&make_record(&recent, 0));
+
+        assert_eq!(memory.snapshot().working_traces, 1);
+        assert_eq!(memory.snapshot().episodic_traces, 0);
+
+        let query = input("working-query", 2, "math");
+        let recalled = memory.replay(&query, EmotionChannels::ZERO);
+        assert_eq!(recalled.matched_episodes, 1);
+        assert_eq!(
+            recalled.replayed_event_ids,
+            vec!["recent-low-salience".to_owned()]
+        );
+        assert!(recalled.confidence > 0.0);
     }
 
     #[test]
