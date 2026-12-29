@@ -1,4 +1,5 @@
 use std::env;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::sessions::StoredMessage;
@@ -231,6 +232,12 @@ mod tests {
             19,
         ).unwrap();
         LocalLanguageModel::from_parts(model, tokenizer).unwrap()
+    }
+
+    #[test]
+    fn local_runtime_is_safe_to_share_with_blocking_workers() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<LocalLanguageModel>();
     }
 
     #[test]
