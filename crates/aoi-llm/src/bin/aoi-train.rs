@@ -303,10 +303,10 @@ fn read_corpus(path: &Path) -> Result<String, String> {
 fn print_usage() {
     eprintln!(
         "AOI Native LLM\n\
-         Train:       aoi-train train <corpus.txt> <checkpoint.aoi> [options]\\n\\
-         Train chat:  aoi-train train-chat <conversations.jsonl> <checkpoint.aoi> [options]\\n\\
-         Evaluate:    aoi-train evaluate <checkpoint.aoi> <held-out.txt> [sequence-length]\\n\\
-         Evaluate chat: aoi-train evaluate-chat <checkpoint.aoi> <held-out.jsonl> [sequence-length]\\n\\
+         Train:       aoi-train train <corpus.txt> <checkpoint.aoi> [options]\n\
+         Train chat:  aoi-train train-chat <conversations.jsonl> <checkpoint.aoi> [options]\n\
+         Evaluate:    aoi-train evaluate <checkpoint.aoi> <held-out.txt> [sequence-length]\n\
+         Evaluate chat: aoi-train evaluate-chat <checkpoint.aoi> <held-out.jsonl> [sequence-length]\n\
          Inspect:  aoi-train inspect <checkpoint.aoi>"
     );
 }
