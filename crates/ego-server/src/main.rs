@@ -38,15 +38,23 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let provider = OpenAiCompatibleProvider::from_env()?;
     let reasoning_policy = ReasoningPolicy::from_env()?;
 
-    let address: SocketAddr = env::var("AOI_BIND_ADDRESS")
-        .unwrap_or_else(|_| "127.0.0.1:3030".to_owned())
-        .parse()?;
-    if !address.ip().is_loopback() {
-        return Err("AOI runtime only binds to loopback addresses; put an authenticated reverse proxy in front of it for remote access".into());
+    let address: SocketAddr = match env::var("AOI_BIND_ADDRESS") {
+        Ok(value) => value.parse()?,
+        Err(_) => match env::var("PORT") {
+            Ok(port) => format!("0.0.0.0:{port}").parse()?,
+            Err(_) => "127.0.0.1:3030".parse()?,
+        },
+    };
+    let access_token = env::var("AOI_ACCESS_TOKEN").ok().filter(|value| !value.is_empty());
+    if !address.ip().is_loopback()
+        && access_token.as_ref().is_none_or(|token| token.len() < 32)
+    {
+        return Err("Public binding requires AOI_ACCESS_TOKEN with at least 32 characters".into());
     }
 
     let state = Arc::new(AppState {
         provider,
+        access_token,
         reasoning_policy,
         cognitive: Mutex::new(cognitive),
         learning_memory: Mutex::new(learning_memory),
