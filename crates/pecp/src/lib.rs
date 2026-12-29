@@ -23,6 +23,4 @@ pub use ledger::{
 };
 pub use memory::{AssociativeMemory, MemoryRecall, RecalledExperience};
 pub use reflection::{SelfAssessment, SelfReflection};
-pub use runtime::{
-    ExecutionAndLearning, ExecutionExperiencePlan, PecpRuntime, RuntimePlanError,
-};
+pub use runtime::{ExecutionAndLearning, ExecutionExperiencePlan, PecpRuntime, RuntimePlanError};
