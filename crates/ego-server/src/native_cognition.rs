@@ -1009,7 +1009,7 @@ mod tests {
         let parsed = parse_with_context("It is stable.", &["assistant: The engine is efficient.".into()]);
         assert_eq!(parsed.language, Language::English);
         assert_eq!(parsed.references.len(), 1);
-        assert_eq!(parsed.references[0].antecedent, "efficient");
+        assert_eq!(parsed.references[0].antecedent, "The engine");
         let english = parse("The engine is efficient.");
         assert_eq!(english.clauses[0].subject.as_deref(), Some("The engine"));
         assert_eq!(english.clauses[0].object.as_deref(), Some("efficient."));
