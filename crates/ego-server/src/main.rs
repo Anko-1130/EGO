@@ -1,6 +1,7 @@
 mod api;
 mod cognition;
 mod provider;
+mod reasoning;
 mod sessions;
 
 use std::env;
@@ -18,6 +19,7 @@ use tower_http::services::ServeDir;
 
 use crate::api::AppState;
 use crate::provider::OpenAiCompatibleProvider;
+use crate::reasoning::ReasoningPolicy;
 use crate::sessions::SessionStore;
 
 const MAX_REQUEST_BYTES: usize = 48 * 1024;
@@ -31,6 +33,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let cognitive = PecpCore::open_file(ledger_path, 100_000)?;
     let sessions = SessionStore::load(data_dir.join("conversations"))?;
     let provider = OpenAiCompatibleProvider::from_env()?;
+    let reasoning_policy = ReasoningPolicy::from_env()?;
 
     let address: SocketAddr = env::var("EGO_BIND_ADDRESS")
         .unwrap_or_else(|_| "127.0.0.1:3030".to_owned())
@@ -41,6 +44,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let state = Arc::new(AppState {
         provider,
+        reasoning_policy,
         cognitive: Mutex::new(cognitive),
         sessions,
     });
@@ -56,6 +60,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let listener = TcpListener::bind(address).await?;
     println!("AOI runtime listening on http://{address}");
+    println!("Reasoning policy: {}", state.reasoning_policy.name());
     println!(
         "Inference provider: {}",
         if state.provider.is_some() {
