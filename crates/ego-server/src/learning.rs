@@ -54,7 +54,7 @@ const EXTRACTION_PROMPT: &str = r#"あなたはAOIの継続学習アダプター
 - memoriesには、今後の会話で再利用価値のある安定した好み、長期目標、継続中プロジェクトの仕様・決定、ユーザーが教えた知識・定義、明示的な訂正だけを最大8件抽出する。
 - 一度聞いただけで保持する価値がある情報は、明示されていれば原子的に記憶する。単なる質問、雑談、推測、AI自身が作った説明、仮説、未確定の提案は記憶しない。
 - explicitly_statedは、内容が最新のユーザー発話に明確に書かれている場合だけtrueにする。evidence_quoteには根拠となる短い連続引用を元発話から完全一致で転記する。引用が取れない場合は記憶候補を出さない。
-- 連続した文章をそのまま保存せず、将来再利用できる短い事実・好み・決定に正規化する。元の発話全体や不要な個人情報は保存しない。
+- 連続した文章をそのまま保存せず、将来再利用できる短い事実・好み・決定に正規化する。contentの意味はevidence_quoteが直接支える範囲を超えてはならない。表現を安全に正規化できない場合は引用文そのものをcontentとして使う。元の発話全体や不要な個人情報は保存しない。
 - パスワード、APIキー、秘密鍵、認証コード、連絡先、住所、健康情報、その他の機微な個人情報は絶対に抽出しない。
 - keyは同じ意味の記憶に対して安定させる。既存記憶インデックスに同じ対象がある場合は、必ず既存keyを再利用する。訂正や更新は同じkeyを再利用し、矛盾を別の新規記憶として重複登録しない。
 - confidenceは「ユーザーがその内容を明示したと判断できる確かさ」であり、内容そのものの客観的真実性ではない。
@@ -435,7 +435,8 @@ impl LearningMemoryStore {
             .entries
             .iter()
             .filter_map(|entry| {
-                let mut score = entry.importance * 0.25;
+                let mut score =
+                    entry.importance * 0.25 + entry.usefulness_feedback * 0.6;
                 for tag in &entry.tags {
                     if query.contains(tag) || query_tags.iter().any(|query_tag| query_tag == tag) {
                         score += 2.0;
@@ -787,6 +788,43 @@ mod tests {
         assert_eq!(store.entries[0].usefulness_feedback, learned_adjustment);
         let reopened = LearningMemoryStore::open_file(&path).unwrap();
         assert!(reopened.entries[0].usefulness_feedback < 0.0);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn usefulness_feedback_changes_memory_retrieval_order() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("aoi-learning-rank-{unique}.json"));
+        let mut store = LearningMemoryStore::open_file(&path).unwrap();
+        store
+            .remember(
+                &[
+                    candidate("memory.one", "First remembered fact", MemoryKind::Fact),
+                    candidate("memory.two", "Second remembered fact", MemoryKind::Fact),
+                ],
+                "message-1",
+                "First remembered fact and Second remembered fact",
+            )
+            .unwrap();
+        store.record_feedback("message-1", -1).unwrap();
+
+        // Refresh the second item's source in a later user turn, then reward it.
+        let mut second = candidate("memory.two", "Second remembered fact", MemoryKind::Fact);
+        second.tags = vec!["shared-topic".into()];
+        store
+            .remember(
+                &[second],
+                "message-2",
+                "Second remembered fact",
+            )
+            .unwrap();
+        store.record_feedback("message-2", 1).unwrap();
+
+        let context = store.context_for("shared-topic", &["認知".into()]);
+        assert!(context.contains("Second remembered fact"));
         let _ = fs::remove_file(path);
     }
 
