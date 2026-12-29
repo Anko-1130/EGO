@@ -179,8 +179,8 @@ fn inspect_command(args: &[String]) -> Result<(), String> {
             "weight_format": "INT8 per-channel with FP32 scales and norms"
         })
     } else {
-        let (model, tokenizer) =
-            load_checkpoint(path).map_err(|error| format!("cannot load FP32 checkpoint: {error}"))?;
+        let (model, tokenizer) = load_checkpoint(path)
+            .map_err(|error| format!("cannot load FP32 checkpoint: {error}"))?;
         serde_json::json!({
             "engine": "AOI Native Transformer",
             "checkpoint_format": aoi_llm::CHECKPOINT_FORMAT_VERSION,
