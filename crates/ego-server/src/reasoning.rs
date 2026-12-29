@@ -1,4 +1,8 @@
-use aoi_llm::{analysis_prompt as native_analysis_prompt, assess_task, planning_prompt as native_planning_prompt, synthesis_prompt as native_synthesis_prompt, ReasoningMode as NativeReasoningMode};
+use aoi_llm::{
+    analysis_prompt as native_analysis_prompt, assess_task,
+    planning_prompt as native_planning_prompt, synthesis_prompt as native_synthesis_prompt,
+    ReasoningMode as NativeReasoningMode,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::cognition::ReasoningControl;
