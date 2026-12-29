@@ -70,6 +70,8 @@ pub struct ReasoningTelemetry {
     pub review_rounds: u8,
     pub review_performed: bool,
     pub review_valid: bool,
+    pub structural_checks: u8,
+    pub structural_failures: u8,
     pub revision_rounds: u8,
     pub revision_applied: bool,
     pub review_status: &'static str,
@@ -157,6 +159,7 @@ pub fn generate(
         ReasoningPolicy::Deep => true,
         ReasoningPolicy::Auto => score >= 3 || drive_triggered,
     };
+    let review = deliberate.then(|| native_cognition::review_result(&result));
     let has_context = !history_text.is_empty()
         || !recalled_memories.is_empty()
         || !knowledge_context.trim().is_empty()
@@ -167,6 +170,20 @@ pub fn generate(
         && result.parsed.intent != native_cognition::Intent::Greeting
     {
         reply.push_str(" 追加の検討では、前提・反例・実行可能性を分けて確認する必要があります。");
+    }
+    if let Some(report) = &review {
+        if report.passed() {
+            reply.push_str(&format!(
+                " 構造整合性監査: {}項目を確認し、すべて整合しました。",
+                report.checks
+            ));
+        } else {
+            reply.push_str(&format!(
+                " 構造整合性監査: {}項目中{}項目に不整合を検出しました。該当結果は確定扱いしません。",
+                report.checks,
+                report.failures.len()
+            ));
+        }
     }
     if deliberate && result.parsed.intent != native_cognition::Intent::Greeting {
         reply.push_str(&format!(
@@ -256,7 +273,7 @@ pub fn generate(
         learning_extraction_calls: 0,
         learning_extraction_succeeded: false,
         drive_triggered_deliberation: drive_triggered,
-        review_budget: 0,
+        review_budget: u8::from(review.is_some()),
         exploration_pressure: bounded(control.exploration * 0.65 + control.curiosity * 0.35),
         verification_pressure: bounded(control.verification),
         protection_pressure: bounded(control.protection),
@@ -294,12 +311,21 @@ pub fn generate(
         parse_strategy_reliability,
         parallel_analysis: false,
         analysis_tracks: 1,
-        review_rounds: 0,
-        review_performed: false,
-        review_valid: false,
+        review_rounds: u8::from(review.is_some()),
+        review_performed: review.is_some(),
+        review_valid: review.as_ref().is_some_and(|report| report.passed()),
+        structural_checks: review.as_ref().map(|report| report.checks).unwrap_or(0),
+        structural_failures: review
+            .as_ref()
+            .map(|report| report.failures.len().min(u8::MAX as usize) as u8)
+            .unwrap_or(0),
         revision_rounds: 0,
         revision_applied: false,
-        review_status: "native_symbolic_pipeline_unverified",
+        review_status: match &review {
+            Some(report) if report.passed() => "native_structural_audit_passed",
+            Some(_) => "native_structural_audit_flagged",
+            None => "not_requested",
+        },
     };
     (reply, telemetry)
 }
@@ -491,8 +517,9 @@ mod tests {
             &LearningState::default(),
         );
         assert!(telemetry.drive_triggered_deliberation);
-        assert_eq!(telemetry.review_budget, 0);
-        assert!(!telemetry.review_performed);
+        assert_eq!(telemetry.review_budget, 1);
+        assert!(telemetry.review_performed);
+        assert_eq!(telemetry.review_rounds, 1);
         assert!(telemetry.mode.contains("deliberation"));
     }
 }
