@@ -49,6 +49,12 @@ pub struct AffectTelemetry {
     empathic_resonance: f32,
     care_motivation: f32,
     interpersonal_caution: f32,
+    joy: f32,
+    hope: f32,
+    disappointment: f32,
+    concern: f32,
+    serenity: f32,
+    compassion: f32,
 }
 
 impl From<AffectiveComplexes> for AffectTelemetry {
@@ -63,6 +69,12 @@ impl From<AffectiveComplexes> for AffectTelemetry {
             empathic_resonance: value.empathic_resonance,
             care_motivation: value.care_motivation,
             interpersonal_caution: value.interpersonal_caution,
+            joy: value.joy,
+            hope: value.hope,
+            disappointment: value.disappointment,
+            concern: value.concern,
+            serenity: value.serenity,
+            compassion: value.compassion,
         }
     }
 }
