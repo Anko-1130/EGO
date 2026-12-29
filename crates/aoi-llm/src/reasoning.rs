@@ -119,7 +119,7 @@ pub fn assess_task(input: &str, preferred_mode: ReasoningMode) -> TaskAssessment
 pub fn planning_prompt(user_request: &str, assessment: &TaskAssessment) -> String {
     format!(
         "You are AOI's internal task planner. Convert the user request into a concise actionable specification. \
-         Return: objective, requirements, constraints, dependencies, assumptions, and validation checklist. \
+         Return only valid JSON with exactly these keys: summary (string), subproblems (array of 2 to 7 strings), assumptions (array of 0 to 5 strings), verification_checks (array of 2 to 7 strings). Capture requirements, constraints and dependencies. \
          Do not solve the task yet. Do not invent external evidence. Do not reveal hidden chain-of-thought.\n\
          Task class: {:?}; complexity: {}.\n\
          User request:\n{}",
