@@ -74,16 +74,15 @@ impl SelfReflection {
 
         for record in window {
             let event = record.event();
-            let prediction_error = ((record.predicted_outcome_valence()
-                - record.actual_outcome_valence())
-                .abs()
-                * 0.5)
-                .clamp(0.0, 1.0);
+            let prediction_error =
+                ((record.predicted_outcome_valence() - record.actual_outcome_valence()).abs()
+                    * 0.5)
+                    .clamp(0.0, 1.0);
             let risk_error = (record.predicted_risk() - record.actual_risk()).abs();
             let risk_calibration = (1.0 - risk_error).clamp(0.0, 1.0);
-            let learning_gain = (event.novelty * event.information_gain
-                * (0.35 + 0.65 * prediction_error))
-                .clamp(0.0, 1.0);
+            let learning_gain =
+                (event.novelty * event.information_gain * (0.35 + 0.65 * prediction_error))
+                    .clamp(0.0, 1.0);
 
             reliability_sum += event.reliability;
             prediction_error_sum += prediction_error;
@@ -113,16 +112,19 @@ impl SelfReflection {
 
             let risk_salient = record.predicted_risk() >= 0.25 || record.actual_risk() >= 0.25;
             caution_sum += if risk_salient {
-                if record.verified() { 0.95 } else { 0.15 }
+                if record.verified() {
+                    0.95
+                } else {
+                    0.15
+                }
             } else if record.verified() {
                 0.62
             } else {
                 0.38
             };
 
-            let uncertainty_salient = event.uncertainty >= 0.35
-                || prediction_error >= 0.20
-                || risk_error >= 0.20;
+            let uncertainty_salient =
+                event.uncertainty >= 0.35 || prediction_error >= 0.20 || risk_error >= 0.20;
             deliberation_sum += if uncertainty_salient {
                 if record.verified() || record.replanned() {
                     0.95
@@ -155,12 +157,9 @@ impl SelfReflection {
                 (event.novelty + event.obstruction + record.actual_risk()).max(0.1) / 3.0;
             reactivity_sum += (affect_activation / stimulus_salience.max(0.1)).clamp(0.0, 1.0);
 
-            let outcome_positive = ((record.actual_outcome_valence() + 1.0) * 0.5)
-                .clamp(0.0, 1.0);
+            let outcome_positive = ((record.actual_outcome_valence() + 1.0) * 0.5).clamp(0.0, 1.0);
             feedback[0] += learning_gain * 0.45;
-            feedback[1] += (event.repetition
-                * (1.0 - event.progress)
-                * (1.0 - event.novelty))
+            feedback[1] += (event.repetition * (1.0 - event.progress) * (1.0 - event.novelty))
                 .clamp(0.0, 1.0)
                 * 0.45;
             feedback[2] += record.actual_risk();
@@ -171,7 +170,7 @@ impl SelfReflection {
                 } else {
                     0.9
                 })
-                .clamp(0.0, 1.0);
+            .clamp(0.0, 1.0);
             feedback[4] += event.progress * outcome_positive;
             feedback[5] += record.source_context().forecast_confidence
                 * record.source_context().expected_outcome_valence.abs();
@@ -216,8 +215,7 @@ impl SelfReflection {
             goal_progress: (progress_sum / count).clamp(0.0, 1.0),
             estimated_personality,
             baseline_feedback,
-            ready_for_consolidation: sample_count >= minimum_samples
-                && evidence_confidence >= 0.6,
+            ready_for_consolidation: sample_count >= minimum_samples && evidence_confidence >= 0.6,
         }
     }
 }
@@ -342,6 +340,9 @@ mod tests {
         let assessment = SelfReflection::default().evaluate(&[]);
         assert!(!assessment.ready_for_consolidation);
         assert_eq!(assessment.evidence_confidence, 0.0);
-        assert_eq!(assessment.estimated_personality, PersonalityTraits::ego_seed());
+        assert_eq!(
+            assessment.estimated_personality,
+            PersonalityTraits::ego_seed()
+        );
     }
 }
