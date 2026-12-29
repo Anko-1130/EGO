@@ -1,5 +1,6 @@
 mod api;
 mod cognition;
+mod learning;
 mod provider;
 mod reasoning;
 mod sessions;
@@ -18,6 +19,7 @@ use tokio::net::TcpListener;
 use tower_http::services::ServeDir;
 
 use crate::api::AppState;
+use crate::learning::LearningMemoryStore;
 use crate::provider::OpenAiCompatibleProvider;
 use crate::reasoning::ReasoningPolicy;
 use crate::sessions::SessionStore;
@@ -31,6 +33,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let ledger_path = data_dir.join("experiences.jsonl");
     let cognitive = PecpCore::open_file(ledger_path, 100_000)?;
+    let learning_memory = LearningMemoryStore::open_file(data_dir.join("learning-memory.json"))?;
     let sessions = SessionStore::load(data_dir.join("conversations"))?;
     let provider = OpenAiCompatibleProvider::from_env()?;
     let reasoning_policy = ReasoningPolicy::from_env()?;
@@ -46,6 +49,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         provider,
         reasoning_policy,
         cognitive: Mutex::new(cognitive),
+        learning_memory: Mutex::new(learning_memory),
         sessions,
     });
 

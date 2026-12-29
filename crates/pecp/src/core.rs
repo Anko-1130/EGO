@@ -3,7 +3,7 @@ use std::path::Path;
 
 use pathos::{
     AffectEngine, AffectSnapshot, EmotionChannels, EngineError, IngestResult,
-    MetaCognitiveFeedback, OutcomeFeedback,
+    MetaCognitiveFeedback, OutcomeFeedback, SocialAffectEvidence,
 };
 
 use crate::hippocampus::{HippocampalMemory, HippocampalSnapshot};
@@ -262,7 +262,16 @@ impl PecpCore {
     pub fn affective_complexes(
         &self,
     ) -> Result<pathos::AffectiveComplexes, pathos::AffectComplexError> {
-        self.affect.synthesize_complexes(None)
+        self.affective_complexes_with_social(None)
+    }
+
+    /// Derive higher-order affect using explicitly scored social evidence.
+    /// This is a read-only operation; evidence never grants execution authority.
+    pub fn affective_complexes_with_social(
+        &self,
+        social: Option<SocialAffectEvidence>,
+    ) -> Result<pathos::AffectiveComplexes, pathos::AffectComplexError> {
+        self.affect.synthesize_complexes(social)
     }
 
     pub fn personality(&self) -> pathos::PersonalityProfile {

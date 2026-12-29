@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::cognition::ReasoningControl;
 use crate::provider::{OpenAiCompatibleProvider, ProviderError};
 use crate::sessions::StoredMessage;
 
@@ -44,6 +45,19 @@ pub struct ReasoningTelemetry {
     pub mode: &'static str,
     pub complexity_score: u8,
     pub provider_calls: u8,
+    pub learning_extraction_calls: u8,
+    pub learning_extraction_succeeded: bool,
+    pub drive_triggered_deliberation: bool,
+    pub review_budget: u8,
+    pub exploration_pressure: f32,
+    pub verification_pressure: f32,
+    pub protection_pressure: f32,
+    pub replanning_pressure: f32,
+    pub epistemic_pressure: f32,
+    pub self_monitoring_pressure: f32,
+    pub prediction_error_pressure: f32,
+    pub memory_confidence: f32,
+    pub self_model_error: f32,
     pub plan_valid: bool,
     pub parallel_analysis: bool,
     pub analysis_tracks: u8,
@@ -85,18 +99,28 @@ pub async fn generate(
     system_prompt: &str,
     history: &[StoredMessage],
     user_message: &str,
+    control: ReasoningControl,
 ) -> Result<(String, ReasoningTelemetry), ProviderError> {
+    let control = bounded_control(control);
     let score = complexity_score(user_message);
+    let drive_triggered =
+        policy == ReasoningPolicy::Auto && score < 2 && drive_requests_deliberation(control);
     let deliberate = match policy {
         ReasoningPolicy::Direct => false,
         ReasoningPolicy::Deep => true,
-        ReasoningPolicy::Auto => score >= 2,
+        ReasoningPolicy::Auto => score >= 2 || drive_triggered,
     };
+    let review_budget = if deliberate {
+        selected_review_budget(control)
+    } else {
+        0
+    };
+    let explorer_temperature = explorer_temperature(control);
     if !deliberate {
         let answer = provider
             .complete_with_options(system_prompt, history, user_message, ANSWER_TOKENS, 0.35)
             .await?;
-        return Ok((answer, direct_telemetry(score)));
+        return Ok((answer, direct_telemetry(score, control)));
     }
 
     let plan_prompt = format!("{system_prompt}\n\n{}",
@@ -111,15 +135,19 @@ pub async fn generate(
     let plan_json = serde_json::to_string(&plan).unwrap_or_else(|_| "{}".into());
 
     let primary_prompt = format!("{system_prompt}\n\n{}",
-        "AOI PRIMARY ANALYST: Develop the strongest technically sound solution. Address requirements, constraints, dependencies, correctness, and trade-offs. Identify claims needing evidence. Treat the plan as a checklist, not evidence. Return concise findings, not private chain-of-thought."
+        "AOI PRIMARY ANALYST: Build the strongest complete solution for the user's actual target. Preserve the full ambition and every explicit requirement; do not silently downgrade scope. Explore technically strong routes, dependencies, implementation details, and trade-offs. Convert obstacles into concrete alternatives. Identify only material claims that genuinely need evidence. Treat the plan as a checklist, not evidence. Return concise actionable findings, not private chain-of-thought."
     );
     let challenger_prompt = format!("{system_prompt}\n\n{}",
         "AOI INDEPENDENT CHALLENGER: Independently derive another approach. Seek counterexamples, omitted requirements, hidden assumptions, boundary conditions, failure modes, security and performance risks. For code inspect types, error paths, concurrency, security, and compatibility. For quantitative tasks inspect assumptions, units, and limiting cases. Do not invent objections. You cannot browse or execute code. Return concise actionable findings, not private chain-of-thought."
     );
+    let explorer_prompt = format!("{system_prompt}\n\n{}",
+        "AOI CREATIVE EXPLORER: Independently search for a powerful alternative solution space. Look for new architectures, cross-domain analogies, combinations of techniques, simplifications that preserve capability, and high-leverage implementation sequences. Do not confuse unconventional with incorrect. Preserve the user's full target; do not shrink it to the easiest conventional solution. Explain mechanisms and dependencies, not just speculative names. You cannot browse or execute code. Return concise, technically actionable findings, not private chain-of-thought."
+    );
     let primary_input =
-        format!("REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nDevelop the primary analysis.");
-    let challenger_input = format!("REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nDevelop an independent challenge analysis.");
-    let (primary_result, challenger_result) = tokio::join!(
+        format!("REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nDevelop the primary solution.");
+    let challenger_input = format!("REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nIndependently challenge the solution and find material failure modes.");
+    let explorer_input = format!("REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nExplore high-capability alternative approaches and combinations.");
+    let (primary_result, challenger_result, explorer_result) = tokio::join!(
         provider.complete_with_model(
             provider.analyst_model(),
             &primary_prompt,
@@ -135,25 +163,39 @@ pub async fn generate(
             &challenger_input,
             ANALYSIS_TOKENS,
             0.15
+        ),
+        provider.complete_with_options(
+            &explorer_prompt,
+            history,
+            &explorer_input,
+            ANALYSIS_TOKENS,
+            explorer_temperature
         )
     );
-    let (primary, challenger) = match (primary_result, challenger_result) {
-        (Ok(a), Ok(b)) => (Some(a), Some(b)),
-        (Ok(a), Err(_)) => (Some(a), None),
-        (Err(_), Ok(b)) => (None, Some(b)),
-        (Err(first), Err(_)) => return Err(first),
-    };
-    let tracks = u8::from(primary.is_some()) + u8::from(challenger.is_some());
+    let primary = primary_result.ok();
+    let challenger = challenger_result.ok();
+    let explorer = explorer_result.ok();
+    if primary.is_none() && challenger.is_none() && explorer.is_none() {
+        return Err(ProviderError::Transport);
+    }
+    let tracks =
+        u8::from(primary.is_some()) + u8::from(challenger.is_some()) + u8::from(explorer.is_some());
     let primary = primary.unwrap_or_else(|| "Primary analysis unavailable.".into());
-    let challenger = challenger
-        .unwrap_or_else(|| "Challenge analysis unavailable; check edge cases directly.".into());
+    let challenger = challenger.unwrap_or_else(|| {
+        "Challenge analysis unavailable; check material edge cases directly.".into()
+    });
+    let explorer = explorer.unwrap_or_else(|| {
+        "Creative exploration unavailable; continue with the available solution tracks.".into()
+    });
 
     let synthesis_prompt = format!("{system_prompt}\n\n{}",
-        "AOI SYNTHESIZER: Integrate useful findings from both analyses, resolve material disagreements, discard unsupported claims, and use the plan as a coverage checklist. Separate facts, assumptions, and inferences where material. Check calculations, types, error paths, security, concurrency, performance, and compatibility conceptually. Never claim browsing, source verification, compilation, tests, or execution that did not happen. Do not reveal private chain-of-thought."
+        "AOI SYNTHESIZER: Integrate the strongest useful findings from the primary solution, independent challenge, and creative exploration. Preserve the user's full target and explicit requirements. Do not downgrade scope merely because one route is difficult; choose or combine the strongest viable routes and explain how to overcome obstacles. Resolve material disagreements, discard unsupported factual claims, and use the plan as a coverage checklist. Separate facts, assumptions, and inferences where it materially matters. Check calculations, types, error paths, security, concurrency, performance, and compatibility conceptually. Never claim browsing, source verification, compilation, tests, or execution that did not happen. Do not reveal private chain-of-thought."
     );
     let synthesis_input = format!(
-        "REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nPRIMARY ANALYSIS\n{}\n\nINDEPENDENT CHALLENGE\n{}\n\nProduce a complete candidate answer and preserve uncertainty where evidence is insufficient.",
-        bounded_text(&primary, 10000), bounded_text(&challenger, 10000)
+        "REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nPRIMARY SOLUTION\n{}\n\nINDEPENDENT CHALLENGE\n{}\n\nCREATIVE EXPLORATION\n{}\n\nProduce the strongest complete candidate answer. Retain useful ambition while keeping factual claims accurate.",
+        bounded_text(&primary, 10000),
+        bounded_text(&challenger, 10000),
+        bounded_text(&explorer, 10000)
     );
     let mut draft = provider
         .complete_with_options(
@@ -164,16 +206,16 @@ pub async fn generate(
             0.3,
         )
         .await?;
-    let mut calls = 4u8;
+    let mut calls = 5u8;
     let mut review_rounds = 0u8;
     let mut review_performed = false;
     let mut review_valid = false;
     let mut revision_rounds = 0u8;
     let mut review_status = "not_started";
 
-    for round in 0..MAX_REVIEW_ROUNDS {
+    for round in 0..review_budget {
         let review_prompt = format!("{system_prompt}\n\n{}",
-            "AOI ADVERSARIAL AUDITOR: Compare the answer with the request and plan. Check unsupported facts, logic, omissions, contradictions, calculations, code assumptions, security, privacy, concurrency, performance, and compatibility. Do not invent defects. You cannot browse or execute code. Return only JSON with exactly: decision (accept or revise), issues (up to 8 concrete defects), corrections (up to 8 fixes). Choose revise for any material defect. Do not reveal private chain-of-thought."
+            "AOI ADVERSARIAL AUDITOR: Compare the answer with the request and plan. Check unsupported factual claims, actual logical defects, omitted requirements, contradictions, calculations, code assumptions, security, privacy, concurrency, performance, and compatibility. Distinguish a real defect from a merely unmeasured benefit or an ambitious target. Do not demand scope reduction solely because a capability has not yet been demonstrated. Do not invent defects. You cannot browse or execute code. Return only JSON with exactly: decision (accept or revise), issues (up to 8 material defects), corrections (up to 8 concrete fixes). Choose revise only for a material defect. Do not reveal private chain-of-thought."
         );
         let review_input = format!("REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nCANDIDATE\n{draft}\n\nAudit this answer.");
         calls = calls.saturating_add(1);
@@ -237,7 +279,7 @@ pub async fn generate(
         };
 
         let repair_prompt = format!("{system_prompt}\n\n{}",
-            "AOI TARGETED REPAIR: Fix substantive defects while preserving correct content and every user constraint. Do not blindly follow faulty criticism. Qualify unsupported claims. Never claim browsing, tests, or execution that did not happen. Return only the user-facing answer in the user's language. Do not expose private chain-of-thought."
+            "AOI TARGETED REPAIR: Fix genuine substantive defects while preserving the full requested scope, correct content, useful creative approaches, and every user constraint. Do not blindly follow faulty criticism or shrink the target to make the answer safer-sounding. Qualify only claims that materially require qualification. Never claim browsing, tests, or execution that did not happen. Return only the user-facing answer in the user's language. Do not expose private chain-of-thought."
         );
         let repair_input = format!(
             "REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nCANDIDATE\n{draft}\n\nAUDIT FINDINGS\n- {}\n\nReturn the repaired answer.",
@@ -248,7 +290,7 @@ pub async fn generate(
             .complete_with_options(&repair_prompt, history, &repair_input, ANSWER_TOKENS, 0.2)
             .await?;
         revision_rounds = revision_rounds.saturating_add(1);
-        if round + 1 == MAX_REVIEW_ROUNDS {
+        if round + 1 == review_budget {
             review_status = "revision_limit_reached";
         }
     }
@@ -259,6 +301,20 @@ pub async fn generate(
             mode: "deliberative",
             complexity_score: score,
             provider_calls: calls,
+            learning_extraction_calls: 0,
+            learning_extraction_succeeded: false,
+            drive_triggered_deliberation: drive_triggered,
+            review_budget,
+            exploration_pressure: (control.exploration * 0.65 + control.curiosity * 0.35)
+                .clamp(0.0, 1.0),
+            verification_pressure: control.verification,
+            protection_pressure: control.protection,
+            replanning_pressure: control.replanning,
+            epistemic_pressure: control.epistemic_pressure,
+            self_monitoring_pressure: control.self_monitoring_need,
+            prediction_error_pressure: control.prediction_error,
+            memory_confidence: control.memory_confidence,
+            self_model_error: control.self_model_error,
             plan_valid,
             parallel_analysis: true,
             analysis_tracks: tracks,
@@ -272,11 +328,25 @@ pub async fn generate(
     ))
 }
 
-fn direct_telemetry(score: u8) -> ReasoningTelemetry {
+fn direct_telemetry(score: u8, control: ReasoningControl) -> ReasoningTelemetry {
     ReasoningTelemetry {
         mode: "direct",
         complexity_score: score,
         provider_calls: 1,
+        learning_extraction_calls: 0,
+        learning_extraction_succeeded: false,
+        drive_triggered_deliberation: false,
+        review_budget: 0,
+        exploration_pressure: (control.exploration * 0.65 + control.curiosity * 0.35)
+            .clamp(0.0, 1.0),
+        verification_pressure: control.verification,
+        protection_pressure: control.protection,
+        replanning_pressure: control.replanning,
+        epistemic_pressure: control.epistemic_pressure,
+        self_monitoring_pressure: control.self_monitoring_need,
+        prediction_error_pressure: control.prediction_error,
+        memory_confidence: control.memory_confidence,
+        self_model_error: control.self_model_error,
         plan_valid: false,
         parallel_analysis: false,
         analysis_tracks: 0,
@@ -287,6 +357,71 @@ fn direct_telemetry(score: u8) -> ReasoningTelemetry {
         revision_applied: false,
         review_status: "not_applicable",
     }
+}
+
+fn bounded_control(control: ReasoningControl) -> ReasoningControl {
+    let bounded = |value: f32| {
+        if value.is_finite() {
+            value.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    };
+    ReasoningControl {
+        exploration: bounded(control.exploration),
+        verification: bounded(control.verification),
+        protection: bounded(control.protection),
+        replanning: bounded(control.replanning),
+        curiosity: bounded(control.curiosity),
+        alarm: bounded(control.alarm),
+        cognitive_tension: bounded(control.cognitive_tension),
+        epistemic_pressure: bounded(control.epistemic_pressure),
+        memory_confidence: bounded(control.memory_confidence),
+        self_monitoring_need: bounded(control.self_monitoring_need),
+        prediction_error: bounded(control.prediction_error),
+        cognitive_load: bounded(control.cognitive_load),
+        attention_precision: bounded(control.attention_precision),
+        self_model_error: bounded(control.self_model_error),
+    }
+}
+
+fn drive_requests_deliberation(control: ReasoningControl) -> bool {
+    control.verification >= 0.55
+        || control.protection >= 0.62
+        || control.replanning >= 0.58
+        || control.exploration >= 0.78
+        || control.cognitive_tension >= 0.72
+        || control.epistemic_pressure >= 0.48
+        || control.self_monitoring_need >= 0.62
+        || control.prediction_error >= 0.48
+        || control.self_model_error >= 0.48
+        || (control.memory_confidence < 0.20 && control.cognitive_load >= 0.35)
+}
+
+fn selected_review_budget(control: ReasoningControl) -> u8 {
+    if control.verification >= 0.65
+        || control.protection >= 0.65
+        || control.cognitive_tension >= 0.78
+        || control.epistemic_pressure >= 0.72
+        || control.self_monitoring_need >= 0.78
+        || control.prediction_error >= 0.72
+        || control.self_model_error >= 0.70
+    {
+        MAX_REVIEW_ROUNDS
+    } else {
+        1
+    }
+}
+
+fn explorer_temperature(control: ReasoningControl) -> f32 {
+    (0.28
+        + control.exploration * 0.28
+        + control.curiosity * 0.12
+        + control.epistemic_pressure * 0.10
+        + control.attention_precision * 0.08
+        + control.prediction_error * 0.08
+        - control.cognitive_load * 0.12)
+        .clamp(0.25, 0.8)
 }
 
 pub fn complexity_score(text: &str) -> u8 {
@@ -445,6 +580,76 @@ mod tests {
         assert_eq!(parse_policy("direct").unwrap(), ReasoningPolicy::Direct);
         assert!(parse_policy("automatic").is_err());
     }
+    #[test]
+    fn pathos_drives_can_trigger_deeper_reasoning_and_more_audits() {
+        let exploratory = ReasoningControl {
+            exploration: 0.82,
+            curiosity: 0.9,
+            ..ReasoningControl::default()
+        };
+        assert!(drive_requests_deliberation(exploratory));
+        assert_eq!(selected_review_budget(exploratory), 1);
+
+        let verification = ReasoningControl {
+            verification: 0.9,
+            cognitive_tension: 0.85,
+            ..ReasoningControl::default()
+        };
+        assert!(drive_requests_deliberation(verification));
+        assert_eq!(selected_review_budget(verification), MAX_REVIEW_ROUNDS);
+    }
+
+    #[test]
+    fn epistemic_pressure_and_metacognitive_error_escalate_reasoning() {
+        let unresolved = ReasoningControl {
+            epistemic_pressure: 0.82,
+            ..ReasoningControl::default()
+        };
+        assert!(drive_requests_deliberation(unresolved));
+        assert_eq!(selected_review_budget(unresolved), MAX_REVIEW_ROUNDS);
+
+        let calibration = ReasoningControl {
+            self_monitoring_need: 0.84,
+            prediction_error: 0.76,
+            ..ReasoningControl::default()
+        };
+        assert!(drive_requests_deliberation(calibration));
+        assert_eq!(selected_review_budget(calibration), MAX_REVIEW_ROUNDS);
+
+        let low_memory = ReasoningControl {
+            memory_confidence: 0.05,
+            cognitive_load: 0.5,
+            ..ReasoningControl::default()
+        };
+        assert!(drive_requests_deliberation(low_memory));
+
+        let self_model_miss = ReasoningControl {
+            self_model_error: 0.82,
+            ..ReasoningControl::default()
+        };
+        assert!(drive_requests_deliberation(self_model_miss));
+        assert_eq!(selected_review_budget(self_model_miss), MAX_REVIEW_ROUNDS);
+    }
+
+    #[test]
+    fn pathos_control_values_are_bounded_before_routing() {
+        let control = bounded_control(ReasoningControl {
+            exploration: f32::NAN,
+            verification: 1.5,
+            protection: -0.2,
+            replanning: 0.4,
+            curiosity: f32::INFINITY,
+            alarm: 0.8,
+            cognitive_tension: 0.7,
+            ..ReasoningControl::default()
+        });
+        assert_eq!(control.exploration, 0.0);
+        assert_eq!(control.verification, 1.0);
+        assert_eq!(control.protection, 0.0);
+        assert_eq!(control.curiosity, 0.0);
+        assert!((0.25..=0.8).contains(&explorer_temperature(control)));
+    }
+
     #[test]
     fn truncation_preserves_utf8() {
         assert_eq!(bounded_text("AOI推論能力", 5), "AOI");

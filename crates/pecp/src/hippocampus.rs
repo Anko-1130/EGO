@@ -44,6 +44,8 @@ pub struct HippocampalSnapshot {
     pub semantic_concepts: usize,
     pub last_replay_count: usize,
     pub mean_salience: f32,
+    /// Mean source reliability of retained episodic traces.
+    pub mean_reliability: f32,
     pub reconsolidation_error: f32,
 }
 
@@ -55,6 +57,7 @@ impl Default for HippocampalSnapshot {
             semantic_concepts: 0,
             last_replay_count: 0,
             mean_salience: 0.0,
+            mean_reliability: 0.0,
             reconsolidation_error: 0.0,
         }
     }
@@ -406,6 +409,17 @@ impl HippocampalMemory {
             semantic_concepts: self.semantic.len(),
             last_replay_count: self.last_replay_count,
             mean_salience: self.mean_salience.clamp(0.0, 1.0),
+            mean_reliability: if self.episodic.is_empty() {
+                0.0
+            } else {
+                (self
+                    .episodic
+                    .iter()
+                    .map(|trace| trace.reliability)
+                    .sum::<f32>()
+                    / self.episodic.len() as f32)
+                    .clamp(0.0, 1.0)
+            },
             reconsolidation_error: self.reconsolidation_error.clamp(0.0, 1.0),
         }
     }
@@ -574,6 +588,12 @@ mod tests {
         assert_eq!(snapshot.working_traces, WORKING_CAPACITY);
         assert_eq!(snapshot.episodic_traces, EPISODIC_CAPACITY);
         assert_eq!(snapshot.semantic_concepts, 1);
+        assert!(snapshot.mean_reliability > 0.9);
+    }
+
+    #[test]
+    fn empty_memory_has_zero_reliability_confidence() {
+        assert_eq!(HippocampalSnapshot::default().mean_reliability, 0.0);
     }
 
     #[test]

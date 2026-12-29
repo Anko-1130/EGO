@@ -62,6 +62,18 @@ pub struct AffectiveComplexes {
     pub care_motivation: f32,
     /// A cautious verification signal for uncertain, consequential social evidence.
     pub interpersonal_caution: f32,
+    /// Positive affect grounded in successful progress and positive appraisal.
+    pub joy: f32,
+    /// Forward-looking positive expectation moderated by agency and model coherence.
+    pub hope: f32,
+    /// Negative outcome surprise coupled to an obstructed goal.
+    pub disappointment: f32,
+    /// Risk sensitivity intensified by uncertainty and cautious disposition.
+    pub concern: f32,
+    /// Low-arousal positive state grounded in safety and coherent evidence.
+    pub serenity: f32,
+    /// Care-oriented response supported by explicit social-affective evidence.
+    pub compassion: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +122,12 @@ impl AffectiveComplexes {
         let hierarchy_error = finite_unit(state.neuro.predictive.mean_absolute_error);
         let calibration_error = finite_unit(state.neuro.metacognition.confidence_calibration_error);
         let learning_capacity = 1.0 - 0.35 * cognitive_load;
+        let positive_valence = state.dimensions.valence.clamp(0.0, 1.0);
+        let arousal = finite_unit(state.dimensions.arousal);
+        let safety = finite_unit(state.dimensions.safety);
+        let coherence = finite_unit(state.dimensions.coherence);
+        let negative_prediction_error =
+            finite_unit((-state.neuro.reward_prediction_error).max(0.0));
 
         let wonder = finite_unit(
             channels.curiosity
@@ -157,6 +175,34 @@ impl AffectiveComplexes {
             None => (0.0, 0.0, 0.0),
         };
 
+        // Higher-order emotions are composed only from available, validated
+        // evidence. In particular, gratitude, trust, grief, and attachment are
+        // not inferred without explicit attribution or longitudinal context.
+        let joy = finite_unit(
+            channels.satisfaction
+                * positive_valence
+                * (0.45 + 0.55 * evidence_confidence)
+                * (1.0 - 0.5 * channels.alarm),
+        );
+        let hope = finite_unit(
+            channels.anticipation
+                * positive_valence
+                * (0.35 + 0.65 * agency)
+                * (0.5 + 0.5 * state.neuro.predictive.hierarchy_confidence),
+        );
+        let disappointment = finite_unit(
+            channels.frustration * negative_prediction_error * (0.4 + 0.6 * evidence_confidence),
+        );
+        let concern = finite_unit(
+            channels.alarm
+                * (0.45 + 0.55 * uncertainty)
+                * (0.5 + 0.5 * finite_unit(personality.caution)),
+        );
+        let serenity = finite_unit(
+            positive_valence * safety * coherence * (1.0 - arousal) * (1.0 - channels.alarm),
+        );
+        let compassion = finite_unit(empathic_resonance * (0.5 + 0.5 * care_motivation));
+
         Ok(Self {
             wonder,
             awe_like,
@@ -167,11 +213,17 @@ impl AffectiveComplexes {
             empathic_resonance,
             care_motivation,
             interpersonal_caution,
+            joy,
+            hope,
+            disappointment,
+            concern,
+            serenity,
+            compassion,
         })
     }
 
     /// Return all derived values in a stable order for telemetry and tests.
-    pub fn values(self) -> [f32; 9] {
+    pub fn values(self) -> [f32; 15] {
         [
             self.wonder,
             self.awe_like,
@@ -182,6 +234,12 @@ impl AffectiveComplexes {
             self.empathic_resonance,
             self.care_motivation,
             self.interpersonal_caution,
+            self.joy,
+            self.hope,
+            self.disappointment,
+            self.concern,
+            self.serenity,
+            self.compassion,
         ]
     }
 }
@@ -230,6 +288,80 @@ mod tests {
         assert!(result.wonder > 0.0);
         assert!(result.determination > 0.0);
         assert!(result.empathic_resonance > 0.0);
+    }
+
+    #[test]
+    fn nuanced_emotions_follow_positive_and_negative_outcome_evidence() {
+        let positive = AffectState {
+            phasic: EmotionChannels {
+                satisfaction: 0.9,
+                anticipation: 0.8,
+                ..EmotionChannels::ZERO
+            },
+            dimensions: crate::AffectDimensions {
+                valence: 0.9,
+                arousal: 0.15,
+                agency: 0.8,
+                uncertainty: 0.1,
+                safety: 0.95,
+                coherence: 0.9,
+                novelty: 0.6,
+            },
+            evidence_confidence: 0.95,
+            ..AffectState::default()
+        };
+        let positive_complexes =
+            AffectiveComplexes::derive(&positive, PersonalityTraits::ego_seed(), None).unwrap();
+        assert!(positive_complexes.joy > 0.0);
+        assert!(positive_complexes.hope > 0.0);
+        assert!(positive_complexes.serenity > 0.0);
+        assert_eq!(positive_complexes.disappointment, 0.0);
+
+        let negative = AffectState {
+            phasic: EmotionChannels {
+                alarm: 0.8,
+                frustration: 0.9,
+                ..EmotionChannels::ZERO
+            },
+            dimensions: crate::AffectDimensions {
+                valence: -0.8,
+                arousal: 0.9,
+                uncertainty: 0.9,
+                safety: 0.1,
+                coherence: 0.2,
+                ..crate::AffectDimensions::resting()
+            },
+            neuro: crate::NeuroState {
+                reward_prediction_error: -0.8,
+                ..crate::NeuroState::default()
+            },
+            evidence_confidence: 0.9,
+            ..AffectState::default()
+        };
+        let negative_complexes =
+            AffectiveComplexes::derive(&negative, PersonalityTraits::ego_seed(), None).unwrap();
+        assert!(negative_complexes.disappointment > 0.0);
+        assert!(negative_complexes.concern > 0.0);
+        assert_eq!(negative_complexes.joy, 0.0);
+        assert_eq!(negative_complexes.serenity, 0.0);
+    }
+
+    #[test]
+    fn compassion_requires_explicit_social_evidence() {
+        let state = AffectState::default();
+        let evidence = SocialAffectEvidence {
+            observed_distress: 0.9,
+            vulnerability: 0.9,
+            consequence_severity: 0.8,
+            evidence_confidence: 0.95,
+            interaction_relevance: 1.0,
+        };
+        let complexes =
+            AffectiveComplexes::derive(&state, PersonalityTraits::ego_seed(), Some(evidence))
+                .unwrap();
+        assert!(complexes.empathic_resonance > 0.0);
+        assert!(complexes.care_motivation > 0.0);
+        assert!(complexes.compassion > 0.0);
     }
 
     #[test]
