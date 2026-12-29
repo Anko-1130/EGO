@@ -217,8 +217,8 @@ impl BpeTokenizer {
 
     pub fn validate(&self) -> Result<(), TokenizerError> {
         if self.tokens.len() < FIRST_MERGE_ID as usize
-            || self.tokens[256].len() != 0
-            || self.tokens[257].len() != 0
+            || !self.tokens[256].is_empty()
+            || !self.tokens[257].is_empty()
             || self.merges.len() + FIRST_MERGE_ID as usize != self.tokens.len()
         {
             return Err(TokenizerError::InvalidMergeTable);
