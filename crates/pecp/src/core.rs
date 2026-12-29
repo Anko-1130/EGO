@@ -312,6 +312,25 @@ mod tests {
     }
 
     #[test]
+    fn observed_outcome_updates_signed_reward_prediction_error() {
+        let mut positive = PecpCore::in_memory(20).unwrap();
+        let mut better_than_expected = experience("positive-rpe", 1_000);
+        better_than_expected.context.expected_outcome_valence = -0.8;
+        better_than_expected.actual_outcome_valence = 0.8;
+        positive.process_experience(better_than_expected).unwrap();
+        assert!(positive.snapshot().state.neuro.reward_prediction_error > 0.0);
+        assert!(positive.snapshot().state.phasic.satisfaction > 0.0);
+
+        let mut negative = PecpCore::in_memory(20).unwrap();
+        let mut worse_than_expected = experience("negative-rpe", 1_000);
+        worse_than_expected.context.expected_outcome_valence = 0.8;
+        worse_than_expected.actual_outcome_valence = -0.8;
+        negative.process_experience(worse_than_expected).unwrap();
+        assert!(negative.snapshot().state.neuro.reward_prediction_error < 0.0);
+        assert!(negative.snapshot().state.phasic.frustration > 0.0);
+    }
+
+    #[test]
     fn recalled_emotional_pattern_primes_a_later_related_episode() {
         let mut pecp = PecpCore::in_memory(100).unwrap();
         let mut first = experience("memory-first", 1_000);

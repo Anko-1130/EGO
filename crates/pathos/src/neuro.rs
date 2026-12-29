@@ -173,6 +173,10 @@ impl NeuroState {
     /// Apply outcome evidence after the predicted outcome is observed.
     /// The returned value is signed and confidence weighted.
     pub(crate) fn observe_outcome(&mut self, feedback: OutcomeFeedback) -> f32 {
+        // No evidence must mean no learning and no state drift.
+        if feedback.confidence <= 0.0 {
+            return 0.0;
+        }
         let prediction_error = ((feedback.actual_valence - feedback.predicted_valence) * 0.5)
             .clamp(-1.0, 1.0)
             * finite_unit(feedback.confidence);
@@ -362,6 +366,19 @@ mod tests {
             state.precision_weighted_surprise,
         ];
         assert!(values.iter().all(|value| value.is_finite() && (0.0..=1.0).contains(value)));
+    }
+
+    #[test]
+    fn zero_confidence_outcome_does_not_change_neuro_state() {
+        let mut state = NeuroState::default();
+        let before = state;
+        let error = state.observe_outcome(OutcomeFeedback {
+            predicted_valence: -1.0,
+            actual_valence: 1.0,
+            confidence: 0.0,
+        });
+        assert_eq!(error, 0.0);
+        assert_eq!(state, before);
     }
 
     #[test]
