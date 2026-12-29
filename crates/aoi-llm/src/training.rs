@@ -147,8 +147,8 @@ impl AdamW {
                     weight_decay
                 };
                 let adaptive_update = first / (second.sqrt() + epsilon);
-                values[item] = values[item] * (1.0 - learning_rate * decay)
-                    - learning_rate * adaptive_update;
+                values[item] =
+                    values[item] * (1.0 - learning_rate * decay) - learning_rate * adaptive_update;
             }
             tensor.set_data(&values).map_err(ModelError::from)?;
         }
@@ -361,7 +361,6 @@ pub fn evaluate_corpus(
     })
 }
 
-
 /// Return the exact role-marked text used to train the tokenizer for JSONL chat data.
 /// Each non-empty line must be an object containing a `messages` array.
 pub fn chat_corpus_text(corpus: &str) -> Result<String, TrainingError> {
@@ -393,16 +392,28 @@ fn parse_chat_jsonl(corpus: &str) -> Result<Vec<ChatConversation>, TrainingError
     }
     let mut conversations = Vec::new();
     for (line_index, line) in corpus.lines().enumerate() {
-        if line.trim().is_empty() { continue; }
+        if line.trim().is_empty() {
+            continue;
+        }
         let value: Value = serde_json::from_str(line).map_err(|error| {
-            TrainingError::InvalidConfig(format!("chat JSONL line {} is invalid: {error}", line_index + 1))
+            TrainingError::InvalidConfig(format!(
+                "chat JSONL line {} is invalid: {error}",
+                line_index + 1
+            ))
         })?;
-        let messages = value.get("messages").and_then(Value::as_array).ok_or_else(|| {
-            TrainingError::InvalidConfig(format!("chat JSONL line {} must contain a messages array", line_index + 1))
-        })?;
+        let messages = value
+            .get("messages")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                TrainingError::InvalidConfig(format!(
+                    "chat JSONL line {} must contain a messages array",
+                    line_index + 1
+                ))
+            })?;
         if messages.len() < 2 || messages.len() > 256 {
             return Err(TrainingError::InvalidConfig(format!(
-                "chat JSONL line {} must contain 2 to 256 messages", line_index + 1
+                "chat JSONL line {} must contain 2 to 256 messages",
+                line_index + 1
             )));
         }
         let mut conversation = Vec::with_capacity(messages.len());
@@ -410,7 +421,11 @@ fn parse_chat_jsonl(corpus: &str) -> Result<Vec<ChatConversation>, TrainingError
         let mut has_assistant = false;
         for (message_index, message) in messages.iter().enumerate() {
             let raw_role = message.get("role").and_then(Value::as_str).ok_or_else(|| {
-                TrainingError::InvalidConfig(format!("chat JSONL line {} message {} has no string role", line_index + 1, message_index + 1))
+                TrainingError::InvalidConfig(format!(
+                    "chat JSONL line {} message {} has no string role",
+                    line_index + 1,
+                    message_index + 1
+                ))
             })?;
             let role = match raw_role {
                 "developer" | "system" => "system",
@@ -421,9 +436,16 @@ fn parse_chat_jsonl(corpus: &str) -> Result<Vec<ChatConversation>, TrainingError
                     line_index + 1
                 ))),
             };
-            let content = message.get("content").and_then(Value::as_str).ok_or_else(|| {
-                TrainingError::InvalidConfig(format!("chat JSONL line {} message {} must have string content", line_index + 1, message_index + 1))
-            })?;
+            let content = message
+                .get("content")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    TrainingError::InvalidConfig(format!(
+                        "chat JSONL line {} message {} must have string content",
+                        line_index + 1,
+                        message_index + 1
+                    ))
+                })?;
             has_user |= role == "user";
             has_assistant |= role == "assistant";
             conversation.push((role.to_owned(), content.to_owned()));
@@ -466,7 +488,9 @@ fn build_chat_samples(
             let start = transcript.len();
             transcript.push_str(content);
             let end = transcript.len();
-            if role == "assistant" { assistant_spans.push((start, end)); }
+            if role == "assistant" {
+                assistant_spans.push((start, end));
+            }
             transcript.push('\n');
             final_message_is_assistant = role == "assistant";
         }
@@ -479,9 +503,9 @@ fn build_chat_samples(
         ids.push(BOS_ID);
         supervised.push(false);
         for (token, start, end) in encoded {
-            let selected = assistant_spans.iter().any(|(span_start, span_end)| {
-                start < *span_end && end > *span_start
-            });
+            let selected = assistant_spans
+                .iter()
+                .any(|(span_start, span_end)| start < *span_end && end > *span_start);
             ids.push(token);
             supervised.push(selected);
         }
@@ -525,13 +549,19 @@ pub fn train_chat_corpus(
     if config.epochs == 0
         || config.sequence_length < 2
         || config.sequence_length > model.config().max_seq_len
-        || !config.learning_rate.is_finite() || config.learning_rate <= 0.0
-        || !config.min_learning_rate.is_finite() || config.min_learning_rate < 0.0
+        || !config.learning_rate.is_finite()
+        || config.learning_rate <= 0.0
+        || !config.min_learning_rate.is_finite()
+        || config.min_learning_rate < 0.0
         || config.min_learning_rate > config.learning_rate
-        || !config.weight_decay.is_finite() || config.weight_decay < 0.0
-        || !config.gradient_clip_norm.is_finite() || config.gradient_clip_norm <= 0.0
+        || !config.weight_decay.is_finite()
+        || config.weight_decay < 0.0
+        || !config.gradient_clip_norm.is_finite()
+        || config.gradient_clip_norm <= 0.0
     {
-        return Err(TrainingError::InvalidConfig("training hyperparameters are invalid".into()));
+        return Err(TrainingError::InvalidConfig(
+            "training hyperparameters are invalid".into(),
+        ));
     }
     if tokenizer.vocab_size() != model.config().vocab_size {
         return Err(TrainingError::InvalidConfig(
@@ -542,8 +572,13 @@ pub fn train_chat_corpus(
     let parameters = model.parameter_tensors();
     let mut optimizer = AdamW::new(&parameters);
     let steps_per_epoch = examples.len();
-    let planned_steps = steps_per_epoch.saturating_mul(config.epochs)
-        .min(if config.max_steps == 0 { usize::MAX } else { config.max_steps })
+    let planned_steps = steps_per_epoch
+        .saturating_mul(config.epochs)
+        .min(if config.max_steps == 0 {
+            usize::MAX
+        } else {
+            config.max_steps
+        })
         .max(1);
     let mut rng = ShuffleRng(config.seed.max(1));
     let mut total_loss = 0.0f64;
@@ -560,22 +595,32 @@ pub fn train_chat_corpus(
         let mut epoch_loss = 0.0f64;
         let mut epoch_steps = 0usize;
         for example_index in order {
-            if config.max_steps > 0 && steps >= config.max_steps { break; }
+            if config.max_steps > 0 && steps >= config.max_steps {
+                break;
+            }
             let example = &examples[example_index];
-            let loss = model.loss_and_backward_masked(
-                &example.input, &example.target, &example.mask
-            )?;
-            let progress = if planned_steps <= 1 { 1.0 } else {
+            let loss =
+                model.loss_and_backward_masked(&example.input, &example.target, &example.mask)?;
+            let progress = if planned_steps <= 1 {
+                1.0
+            } else {
                 steps as f32 / (planned_steps - 1) as f32
             };
             let learning_rate = if config.warmup_steps > 0 && steps < config.warmup_steps {
                 config.learning_rate * (steps + 1) as f32 / config.warmup_steps as f32
             } else {
                 let decay_progress = ((progress - 0.05) / 0.95).clamp(0.0, 1.0);
-                config.min_learning_rate + 0.5 * (config.learning_rate - config.min_learning_rate)
-                    * (1.0 + (std::f32::consts::PI * decay_progress).cos())
+                config.min_learning_rate
+                    + 0.5
+                        * (config.learning_rate - config.min_learning_rate)
+                        * (1.0 + (std::f32::consts::PI * decay_progress).cos())
             };
-            optimizer.update(&parameters, learning_rate, config.weight_decay, config.gradient_clip_norm)?;
+            optimizer.update(
+                &parameters,
+                learning_rate,
+                config.weight_decay,
+                config.gradient_clip_norm,
+            )?;
             let supervised_count = example.mask.iter().filter(|selected| **selected).count();
             total_loss += loss as f64;
             epoch_loss += loss as f64;
@@ -586,9 +631,13 @@ pub fn train_chat_corpus(
         if epoch_steps > 0 {
             epoch_losses.push((epoch_loss / epoch_steps as f64) as f32);
         }
-        if config.max_steps > 0 && steps >= config.max_steps { break; }
+        if config.max_steps > 0 && steps >= config.max_steps {
+            break;
+        }
     }
-    if steps == 0 { return Err(TrainingError::InsufficientCorpus); }
+    if steps == 0 {
+        return Err(TrainingError::InsufficientCorpus);
+    }
     Ok(TrainingReport {
         steps,
         tokens_seen,
@@ -624,7 +673,9 @@ pub fn evaluate_chat_corpus(
         weighted_loss += loss as f64 * count as f64;
         tokens_evaluated += count;
     }
-    if tokens_evaluated == 0 { return Err(TrainingError::InsufficientCorpus); }
+    if tokens_evaluated == 0 {
+        return Err(TrainingError::InsufficientCorpus);
+    }
     let mean_loss = (weighted_loss / tokens_evaluated as f64) as f32;
     Ok(EvaluationReport {
         samples: examples.len(),
@@ -658,13 +709,31 @@ mod tests {
         let tokenizer_corpus = chat_corpus_text(corpus).unwrap();
         let tokenizer = BpeTokenizer::train(&tokenizer_corpus, 270).unwrap();
         let model = NativeTransformer::new(
-            ModelConfig { vocab_size: tokenizer.vocab_size(), hidden_size: 16, num_layers: 1,
-                num_heads: 2, intermediate_size: 32, max_seq_len: 64, rms_norm_epsilon: 1.0e-5 }, 43
-        ).unwrap();
-        let report = train_chat_corpus(&model, &tokenizer, corpus, &TrainingConfig {
-            epochs: 1, sequence_length: 32, warmup_steps: 0, max_steps: 2,
-            ..TrainingConfig::default()
-        }).unwrap();
+            ModelConfig {
+                vocab_size: tokenizer.vocab_size(),
+                hidden_size: 16,
+                num_layers: 1,
+                num_heads: 2,
+                intermediate_size: 32,
+                max_seq_len: 64,
+                rms_norm_epsilon: 1.0e-5,
+            },
+            43,
+        )
+        .unwrap();
+        let report = train_chat_corpus(
+            &model,
+            &tokenizer,
+            corpus,
+            &TrainingConfig {
+                epochs: 1,
+                sequence_length: 32,
+                warmup_steps: 0,
+                max_steps: 2,
+                ..TrainingConfig::default()
+            },
+        )
+        .unwrap();
         assert!(report.steps >= 1 && report.steps <= 2);
         assert!(report.tokens_seen > 0);
         assert!(report.mean_loss.is_finite());
