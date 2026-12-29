@@ -557,6 +557,12 @@ fn extract_japanese_triplet(text: &str) -> (Option<String>, Option<String>, Opti
                     return (Some(subject.to_owned()), Some("is_a".into()), Some(object.trim().to_owned()));
                 }
             }
+            if let Some((object, _)) = value.split_once("が原因") {
+                return (Some(subject.to_owned()), Some("caused_by".into()), Some(object.trim().to_owned()));
+            }
+            if let Some((object, _)) = value.split_once("の一部") {
+                return (Some(subject.to_owned()), Some("part_of".into()), Some(object.trim().to_owned()));
+            }
             for suffix in ["である", "です", "だ"] {
                 if let Some(object) = value.strip_suffix(suffix) {
                     let object = object.trim();
@@ -576,6 +582,7 @@ fn extract_japanese_triplet(text: &str) -> (Option<String>, Option<String>, Opti
                     else if action.contains("含") { "contains" }
                     else if action.contains("必要") { "requires" }
                     else if action.contains("使") { "uses" }
+                    else if action.contains("引き起こ") || action.contains("生じ") { "causes" }
                     else { action.trim() };
                 return (Some(subject.to_owned()), Some(relation.to_owned()), Some(object.trim().to_owned()));
             }
@@ -586,7 +593,8 @@ fn extract_japanese_triplet(text: &str) -> (Option<String>, Option<String>, Opti
                     }
                 }
             }
-            return (Some(subject.to_owned()), Some("related_to".into()), Some(value.to_owned()));
+            let relation = if value.ends_with('い') { "has_property" } else { "related_to" };
+            return (Some(subject.to_owned()), Some(relation.into()), Some(value.to_owned()));
         }
     }
     (None, None, None)
@@ -625,7 +633,7 @@ pub fn form_concepts(parsed: &ParsedUtterance) -> ConceptGraph {
                 else if predicate == "caused_by" { RelationKind::CausedBy }
                 else if predicate.contains("依存") || predicate == "depends_on" { RelationKind::DependsOn }
                 else if predicate.contains("一部") || predicate.contains("構成") || predicate == "part_of" { RelationKind::PartOf }
-                else if predicate.contains("属性") || predicate.contains("性質") { RelationKind::HasProperty }
+                else if predicate.contains("属性") || predicate.contains("性質") || predicate == "has_property" || predicate == "is" { RelationKind::HasProperty }
                 else if predicate.contains("種類") || predicate.contains("分類") || predicate == "is_a" || predicate == "is" { RelationKind::IsA }
                 else if predicate == "generates" { RelationKind::Generates }
                 else if predicate == "requires" { RelationKind::Requires }
