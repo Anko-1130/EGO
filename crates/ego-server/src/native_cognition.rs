@@ -987,7 +987,7 @@ pub fn parse_with_context_and_memory(
         linguistic_ambiguity_count: 0,
         linguistic_confidence: 0.0,
     };
-    crate::lingua::enrich_native(&mut parsed, trimmed, history);
+    crate::lingua::enrich_native(&mut parsed, trimmed, history, recalled_memories);
     parsed
 }
 
