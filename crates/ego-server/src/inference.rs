@@ -196,6 +196,17 @@ fn build_prompt_tokens(
         return vec![aoi_llm::BOS_ID];
     }
 
+    // Keep training/inference token boundaries identical for complete prompts.
+    // The segmented fallback below is used only when truncation is required.
+    let canonical_prompt = build_prompt(system, history, user);
+    let canonical_ids = tokenizer.encode(&canonical_prompt);
+    if canonical_ids.len() <= content_budget {
+        let mut ids = Vec::with_capacity(canonical_ids.len() + 1);
+        ids.push(aoi_llm::BOS_ID);
+        ids.extend(canonical_ids);
+        return ids;
+    }
+
     let user_header = tokenizer.encode("<|user|>\n");
     let user_footer = tokenizer.encode("\n<|assistant|>\n");
     let mut user_body = tokenizer.encode(user);
