@@ -82,6 +82,7 @@ pub fn generate(
     memory_context: &str,
     knowledge_context: &str,
     plan_context: &str,
+    plan_valid: bool,
     control: ReasoningControl,
     learning: &LearningState,
 ) -> (String, ReasoningTelemetry) {
@@ -270,7 +271,7 @@ pub fn generate(
         cognitive_tension_pressure: bounded(control.cognitive_tension),
         cognitive_load: bounded(control.cognitive_load),
         attention_precision: bounded(control.attention_precision),
-        plan_valid: result.plan.as_ref().map(|p| p.valid).unwrap_or(false),
+        plan_valid,
         parse_confidence: result.confidence,
         concept_count: concept_count.min(u16::MAX as usize) as u16,
         contradiction_count: contradiction_count.min(u16::MAX as usize) as u16,
@@ -390,6 +391,7 @@ mod tests {
             "",
             "",
             "",
+            false,
             control(),
             &LearningState::default(),
         );
@@ -408,6 +410,7 @@ mod tests {
             memory,
             "",
             "",
+            false,
             control(),
             &LearningState::default(),
         );
@@ -424,6 +427,7 @@ mod tests {
             "",
             "AOI uses local inference [status=Disputed, confidence=0.35, evidence=2, support=1, counter=1, legacy_unknown=0]",
             "PLAN STATE (proposed; no steps are marked completed):\n1. [Pending] Verify the repository state | dependencies=[] | preconditions=[]",
+            true,
             control(),
             &LearningState::default(),
         );
@@ -461,6 +465,7 @@ mod tests {
                 "",
                 "",
                 "",
+                false,
                 control,
                 &LearningState::default(),
             );
@@ -482,6 +487,7 @@ mod tests {
             "",
             "",
             "",
+            false,
             c,
             &LearningState::default(),
         );
