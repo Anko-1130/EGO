@@ -271,7 +271,7 @@ impl NativeTransformer {
         }
 
         let mut output = prompt_ids.to_vec();
-        let mut rng = DeterministicRng(generation.seed);
+        let mut rng = DeterministicRng(generation.seed.max(1));
         let max_new = generation.max_new_tokens.min(self.config.max_seq_len);
         for _ in 0..max_new {
             let start = output.len().saturating_sub(self.config.max_seq_len);
