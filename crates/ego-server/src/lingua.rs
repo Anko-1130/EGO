@@ -1039,10 +1039,13 @@ fn parse_english_frame(sentence: &str, tokens: &[Morpheme]) -> Option<SemanticFr
         .join(" ")
         .trim()
         .to_owned();
-    let copular_classification = ["is", "are", "was", "were"].contains(&auxiliary.as_str())
-        && ["a type of ", "a kind of ", "type of ", "kind of "]
+    let copular_classification = if ["is", "are", "was", "were"].contains(&auxiliary.as_str()) {
+        ["a type of ", "a kind of ", "type of ", "kind of "]
             .iter()
-            .find(|prefix| object.to_ascii_lowercase().starts_with(**prefix));
+            .find(|prefix| object.to_ascii_lowercase().starts_with(**prefix))
+    } else {
+        None
+    };
     let predicate = if let Some(prefix) = copular_classification {
         object = object[prefix.len()..].trim().to_owned();
         "is_a".to_owned()
