@@ -523,7 +523,7 @@ impl FileJournal {
                         return Err(LedgerError::FileTooLarge);
                     }
                     existing.read_to_end(&mut bytes).map_err(io_error)?
-                },
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
                 Err(error) => return Err(io_error(error)),
             };
