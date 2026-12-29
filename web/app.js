@@ -2,7 +2,7 @@
   "use strict";
 
   const API_BASE = "/api/v1";
-  const STORE_KEY = "ego.chat.ui.v1";
+  const STORE_KEY = "aoi.chat.ui.v2";
   const MAX_THREADS = 60;
   const MAX_MESSAGES_PER_THREAD = 120;
   const MAX_REPLY_LENGTH = 30000;
@@ -52,12 +52,12 @@
     if (window.crypto && typeof window.crypto.randomUUID === "function") {
       return window.crypto.randomUUID();
     }
-    return "ego-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+    return "aoi-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
   }
 
   function loadThreads() {
     try {
-      const raw = localStorage.getItem(STORE_KEY);
+      const raw = localStorage.getItem(STORE_KEY) || localStorage.getItem("ego.chat.ui.v1");
       if (!raw) return [];
       const parsed = JSON.parse(raw);
       if (!Array.isArray(parsed)) return [];
@@ -119,13 +119,17 @@
     if (!mode) return null;
     return {
       mode,
-      complexityScore: Number.isInteger(value.complexity_score) ? Math.max(0, Math.min(8, value.complexity_score)) : 0,
-      stages: Number.isInteger(value.stages) ? Math.max(1, Math.min(4, value.stages)) : 1,
-      planCreated: value.plan_created === true,
+      complexityScore: Number.isInteger(value.complexity_score) ? Math.max(0, Math.min(10, value.complexity_score)) : 0,
+      providerCalls: Number.isInteger(value.provider_calls) ? Math.max(1, Math.min(8, value.provider_calls)) : 1,
+      planValid: value.plan_valid === true,
+      parallelAnalysis: value.parallel_analysis === true,
+      analysisTracks: Number.isInteger(value.analysis_tracks) ? Math.max(0, Math.min(2, value.analysis_tracks)) : 0,
+      reviewRounds: Number.isInteger(value.review_rounds) ? Math.max(0, Math.min(2, value.review_rounds)) : 0,
       reviewPerformed: value.review_performed === true,
       reviewValid: value.review_valid === true,
+      revisionRounds: Number.isInteger(value.revision_rounds) ? Math.max(0, Math.min(2, value.revision_rounds)) : 0,
       revisionApplied: value.revision_applied === true,
-      reviewStatus: typeof value.review_status === "string" ? value.review_status.slice(0, 32) : "unknown"
+      reviewStatus: typeof value.review_status === "string" ? value.review_status.slice(0, 40) : "unknown"
     };
   }
 
@@ -256,12 +260,15 @@
       const strip = document.createElement("div");
       strip.className = "reasoning-strip";
       const labels = reasoning.mode === "deliberative"
-        ? ["多段階推論 " + reasoning.stages + "段階"]
+        ? ["多段階推論", "LLM呼出し " + reasoning.providerCalls + "回"]
         : ["直接推論"];
-      if (reasoning.planCreated) labels.push("論点分解");
-      if (reasoning.reviewPerformed) labels.push(reasoning.reviewValid ? "反証レビュー" : "レビュー形式不正");
-      else if (reasoning.reviewStatus === "unavailable") labels.push("レビュー未完了");
-      if (reasoning.revisionApplied) labels.push("レビュー反映");
+      if (reasoning.planValid) labels.push("タスク計画");
+      if (reasoning.parallelAnalysis) labels.push("並列分析 " + reasoning.analysisTracks + "/2系統");
+      if (reasoning.reviewRounds > 0) labels.push("反証監査 " + reasoning.reviewRounds + "回");
+      if (reasoning.reviewPerformed && !reasoning.reviewValid) labels.push("監査形式不正");
+      else if (reasoning.reviewStatus === "unavailable" || reasoning.reviewStatus === "unavailable_after_revision") labels.push("監査未完了");
+      if (reasoning.revisionApplied) labels.push("修正 " + reasoning.revisionRounds + "回");
+      if (reasoning.reviewStatus === "revision_limit_reached") labels.push("修正上限到達");
       for (const label of labels) {
         const chip = document.createElement("span");
         chip.className = "reasoning-chip";
@@ -428,7 +435,7 @@
     setBusy(true);
 
     const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 390000);
+    const timeout = window.setTimeout(() => controller.abort(), 660000);
 
     try {
       const response = await fetch(API_BASE + "/chat", {
