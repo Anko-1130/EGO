@@ -777,6 +777,7 @@ pub fn parse_with_context_and_memory(
         }
     }
 
+    let mut memory_antecedent_candidates: Vec<(String, f32)> = Vec::new();
     for (distance, remembered) in recalled_memories.iter().take(12).enumerate() {
         let remembered = remembered.trim();
         if remembered.is_empty() || remembered.len() > MAX_INPUT_CHARS {
@@ -795,28 +796,38 @@ pub fn parse_with_context_and_memory(
                 // Memory is an attributed fallback, not a newer or stronger
                 // conversational observation.
                 let score = 35.0 + grammatical_score - distance as f32 * 0.1;
-                if let Some(existing) = antecedent_candidates
+                if let Some(existing) = memory_antecedent_candidates
                     .iter_mut()
-                    .find(|(name, _, _)| name == &value)
+                    .find(|(name, _)| name == &value)
                 {
-                    if score > existing.1 {
-                        existing.1 = score;
-                        existing.2 = "persistent_user_memory".into();
-                    }
+                    existing.1 = existing.1.max(score);
                 } else {
-                    antecedent_candidates.push((value, score, "persistent_user_memory".into()));
+                    memory_antecedent_candidates.push((value, score));
                 }
             }
         }
     }
 
     antecedent_candidates.sort_by(|left, right| right.1.total_cmp(&left.1));
-    let mut antecedent: Option<(String, String)> = antecedent_candidates.first().and_then(|best| {
-        let ambiguous = antecedent_candidates
-            .get(1)
-            .is_some_and(|second| best.1 - second.1 < 1.0);
-        (!ambiguous).then(|| (best.0.clone(), best.2.clone()))
-    });
+    let dialogue_antecedent: Option<(String, String)> =
+        antecedent_candidates.first().and_then(|best| {
+            let ambiguous = antecedent_candidates
+                .get(1)
+                .is_some_and(|second| best.1 - second.1 < 1.0);
+            (!ambiguous).then(|| (best.0.clone(), best.2.clone()))
+        });
+
+    memory_antecedent_candidates.sort_by(|left, right| right.1.total_cmp(&left.1));
+    let memory_antecedent: Option<(String, String)> =
+        memory_antecedent_candidates.first().and_then(|best| {
+            let ambiguous = memory_antecedent_candidates
+                .get(1)
+                .is_some_and(|second| best.1 - second.1 < 1.0);
+            (!ambiguous).then(|| (best.0.clone(), "persistent_user_memory".into()))
+        });
+
+    // Explicit dialogue always wins; persistent memory is a lower-priority fallback.
+    let mut antecedent = dialogue_antecedent.or(memory_antecedent);
 
     let mut clauses = Vec::new();
     let mut references = Vec::new();
