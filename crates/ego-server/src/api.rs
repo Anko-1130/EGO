@@ -160,9 +160,9 @@ pub(crate) async fn chat(
 
     // One semantic pass supplies both PATHOS appraisal and durable memory
     // candidates. If it fails, the ordinary chat path remains available.
-    let learning = learning::extract_dialogue_learning(provider, message)
-        .await
-        .unwrap_or_else(|_| DialogueLearning::fallback());
+    let extraction_result = learning::extract_dialogue_learning(provider, message).await;
+    let learning_extraction_succeeded = extraction_result.is_ok();
+    let learning = extraction_result.unwrap_or_else(|_| DialogueLearning::fallback());
 
     let memory_context = {
         let mut memory = state.learning_memory.lock().map_err(|_| {
@@ -207,7 +207,7 @@ pub(crate) async fn chat(
         system_prompt.push_str(&memory_context);
     }
 
-    let (reply, reasoning_telemetry) = reasoning::generate(
+    let (reply, mut reasoning_telemetry) = reasoning::generate(
         provider,
         state.reasoning_policy,
         &system_prompt,
@@ -216,6 +216,10 @@ pub(crate) async fn chat(
     )
     .await
     .map_err(provider_error)?;
+    // Count the semantic learning request as part of the actual provider work.
+    reasoning_telemetry.provider_calls = reasoning_telemetry.provider_calls.saturating_add(1);
+    reasoning_telemetry.learning_extraction_calls = 1;
+    reasoning_telemetry.learning_extraction_succeeded = learning_extraction_succeeded;
 
     let user_message = StoredMessage {
         id: user_message_id,
