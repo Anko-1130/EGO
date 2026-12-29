@@ -742,14 +742,14 @@ fn classify(word: &str, japanese: bool) -> PartOfSpeech {
     if word.chars().all(|c| c.is_ascii_digit()) {
         return PartOfSpeech::Number;
     }
-    if JAPANESE_PRONOUNS.iter().any(|p| *p == word)
+    if JAPANESE_PRONOUNS.contains(&word)
         || ENGLISH_PRONOUNS
             .iter()
             .any(|p| p.eq_ignore_ascii_case(word))
     {
         return PartOfSpeech::Pronoun;
     }
-    if JAPANESE_PARTICLES.iter().any(|p| *p == word) {
+    if JAPANESE_PARTICLES.contains(&word) {
         return match word {
             "は" => PartOfSpeech::TopicParticle,
             "が" | "を" | "に" | "へ" | "で" | "と" | "から" | "まで" | "より" | "の" => {
@@ -1260,7 +1260,7 @@ fn detect_scope_ambiguity(input: &str, output: &mut Vec<Ambiguity>) {
 }
 
 fn is_pronoun(text: &str) -> bool {
-    JAPANESE_PRONOUNS.iter().any(|p| *p == text)
+    JAPANESE_PRONOUNS.contains(&text)
         || ENGLISH_PRONOUNS
             .iter()
             .any(|p| p.eq_ignore_ascii_case(text))
