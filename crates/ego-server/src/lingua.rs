@@ -538,16 +538,38 @@ fn parse_english_frame(sentence: &str, tokens: &[Morpheme]) -> Option<SemanticFr
     if words.is_empty() { return None; }
     let lower: Vec<String> = words.iter().map(|word| word.to_ascii_lowercase()).collect();
     let verb_index = lower.iter().position(|word| ENGLISH_VERBS.contains(&word.as_str()));
-    let index = verb_index?;
-    let subject = words[..index].join(" ").trim().to_owned();
-    let mut object_start = index + 1;
+    let auxiliary_index = verb_index?;
+    let auxiliary = lower[auxiliary_index].clone();
+    let auxiliary_words = [
+        "is", "am", "are", "was", "were", "be", "been", "being",
+        "has", "have", "had", "does", "do", "did", "can", "could",
+        "may", "might", "must", "shall", "should", "will", "would",
+    ];
+    let lexical_index = if auxiliary_words.contains(&auxiliary.as_str()) {
+        (auxiliary_index + 1..lower.len())
+            .find(|index| ENGLISH_VERBS.contains(&lower[*index].as_str())
+                && !auxiliary_words.contains(&lower[*index].as_str()))
+            .unwrap_or(auxiliary_index)
+    } else {
+        auxiliary_index
+    };
+    let subject = words[..auxiliary_index].join(" ").trim().to_owned();
     let mut polarity = Polarity::Positive;
-    if lower.get(object_start).is_some_and(|word| ["not", "never", "n't"].contains(&word.as_str())) {
+    if lower[auxiliary_index + 1..=lexical_index]
+        .iter()
+        .any(|word| ["not", "never", "n't"].contains(&word.as_str()))
+        || lower.iter().any(|word| word == "cannot" || word == "can't")
+    {
         polarity = Polarity::Negative;
-        object_start += 1;
     }
-    if lower.iter().any(|word| word == "cannot" || word == "can't") { polarity = Polarity::Negative; }
-    let object = words[object_start..].join(" ").trim().to_owned();
+    let object = words[lexical_index + 1..]
+        .iter()
+        .filter(|word| !["not", "never", "n't"].contains(&word.to_ascii_lowercase().as_str()))
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim()
+        .to_owned();
     let mut arguments = Vec::new();
     if !subject.is_empty() {
         arguments.push(RoleArgument { role: SemanticRole::Agent, text: subject, case_marker: "subject".into() });
@@ -555,15 +577,15 @@ fn parse_english_frame(sentence: &str, tokens: &[Morpheme]) -> Option<SemanticFr
     if !object.is_empty() {
         arguments.push(RoleArgument { role: SemanticRole::Theme, text: object, case_marker: "object".into() });
     }
-    let verb = lower[index].clone();
-    let modality = if ["may", "might", "could"].contains(&verb.as_str()) { Modality::Possible }
-        else if ["must", "should"].contains(&verb.as_str()) { Modality::Necessary }
-        else if ["will", "shall"].contains(&verb.as_str()) { Modality::Intentional }
+    let predicate = lower[lexical_index].clone();
+    let modality = if ["may", "might", "could"].contains(&auxiliary.as_str()) { Modality::Possible }
+        else if ["must", "should"].contains(&auxiliary.as_str()) { Modality::Necessary }
+        else if ["will", "shall", "would"].contains(&auxiliary.as_str()) { Modality::Intentional }
         else { Modality::Asserted };
-    let tense = if ["was", "were", "had", "did", "created", "used", "made"].contains(&verb.as_str()) { "past" } else { "unspecified" };
+    let tense = if ["was", "were", "had", "did", "created", "used", "made"].contains(&auxiliary.as_str()) { "past" } else { "unspecified" };
     Some(SemanticFrame {
         sentence: sentence.to_owned(),
-        predicate: verb,
+        predicate,
         arguments,
         polarity,
         modality,
@@ -876,7 +898,7 @@ mod tests {
     fn english_svo_negation_and_modality_are_extracted() {
         let result = analyze("The local engine does not use an external API.", &[]);
         let frame = result.frames.first().expect("frame");
-        assert_eq!(frame.predicate, "does");
+        assert_eq!(frame.predicate, "use");
         assert_eq!(frame.polarity, Polarity::Negative);
         assert!(frame.arguments.iter().any(|arg| arg.role == SemanticRole::Agent && arg.text == "The local engine"));
     }
