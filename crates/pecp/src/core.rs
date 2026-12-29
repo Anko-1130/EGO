@@ -257,6 +257,14 @@ impl PecpCore {
         self.affect.snapshot()
     }
 
+    /// Derive higher-order affect signals from the current PATHOS state.
+    /// These are bounded control telemetry, not claims of subjective experience.
+    pub fn affective_complexes(
+        &self,
+    ) -> Result<pathos::AffectiveComplexes, pathos::AffectComplexError> {
+        self.affect.synthesize_complexes(None)
+    }
+
     pub fn personality(&self) -> pathos::PersonalityProfile {
         self.affect.personality()
     }

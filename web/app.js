@@ -76,7 +76,9 @@
               id: typeof message.id === "string" ? message.id : makeId(),
               role: message.role,
               content: message.content.slice(0, MAX_REPLY_LENGTH),
-              affect: sanitizeAffect(message.affect)
+              affect: sanitizeAffect(message.affect),
+              serverMessageId: typeof message.serverMessageId === "string" ? message.serverMessageId : null,
+              feedback: message.feedback === -1 || message.feedback === 1 ? message.feedback : null
             }))
         }))
         .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -211,7 +213,7 @@
     }
   }
 
-  function createMessage(role, content, affect) {
+  function createMessage(role, content, affect, message, conversationId) {
     const row = document.createElement("article");
     row.className = "message-row";
     row.dataset.role = role;
@@ -219,13 +221,13 @@
     const avatar = document.createElement("div");
     avatar.className = "message-avatar";
     avatar.setAttribute("aria-hidden", "true");
-    avatar.textContent = role === "assistant" ? "E" : "U";
+    avatar.textContent = role === "assistant" ? "A" : "U";
 
     const body = document.createElement("div");
     body.className = "message-content";
     const speaker = document.createElement("div");
     speaker.className = "message-speaker";
-    speaker.textContent = role === "assistant" ? "EGO" : "あなた";
+    speaker.textContent = role === "assistant" ? "AOI" : "あなた";
     const text = document.createElement("div");
     text.className = "message-text";
     text.textContent = content;
@@ -248,6 +250,32 @@
       if (strip.childElementCount) body.append(strip);
     }
 
+    if (role === "assistant" && message.serverMessageId && conversationId) {
+      const actions = document.createElement("div");
+      actions.className = "feedback-actions";
+      const prompt = document.createElement("span");
+      prompt.className = "feedback-prompt";
+      prompt.textContent = message.feedback === null ? "この回答は役に立ちましたか？" : "評価を記録しました";
+      const positive = document.createElement("button");
+      positive.type = "button";
+      positive.className = "feedback-button";
+      positive.textContent = "役に立った";
+      positive.disabled = message.feedback !== null;
+      positive.setAttribute("aria-label", "この回答は役に立った");
+      positive.addEventListener("click", () => void sendFeedback(message.serverMessageId, 1));
+      const negative = document.createElement("button");
+      negative.type = "button";
+      negative.className = "feedback-button";
+      negative.textContent = "改善が必要";
+      negative.disabled = message.feedback !== null;
+      negative.setAttribute("aria-label", "この回答には改善が必要");
+      negative.addEventListener("click", () => void sendFeedback(message.serverMessageId, -1));
+      if (message.feedback === 1) positive.setAttribute("aria-pressed", "true");
+      if (message.feedback === -1) negative.setAttribute("aria-pressed", "true");
+      actions.append(prompt, positive, negative);
+      body.append(actions);
+    }
+
     row.append(avatar, body);
     return row;
   }
@@ -261,7 +289,7 @@
     if (!hasMessages) return;
 
     for (const message of thread.messages) {
-      elements.messageList.append(createMessage(message.role, message.content, message.affect));
+      elements.messageList.append(createMessage(message.role, message.content, message.affect, message, thread.conversationId));
     }
     requestAnimationFrame(() => {
       elements.conversation.scrollTop = elements.conversation.scrollHeight;
@@ -273,13 +301,15 @@
     renderMessages();
   }
 
-  function addMessage(role, content, affect = null) {
-    const thread = currentThread() || createThread();
+  function addMessage(role, content, affect = null, serverMessageId = null, targetThread = null) {
+    const thread = targetThread || currentThread() || createThread();
     const message = {
       id: makeId(),
       role,
       content: String(content).slice(0, MAX_REPLY_LENGTH),
-      affect: sanitizeAffect(affect)
+      affect: sanitizeAffect(affect),
+      serverMessageId: typeof serverMessageId === "string" ? serverMessageId : null,
+      feedback: null
     };
     thread.messages.push(message);
     thread.messages = thread.messages.slice(-MAX_MESSAGES_PER_THREAD);
@@ -293,6 +323,38 @@
     return message;
   }
 
+  async function sendFeedback(messageId, rating) {
+    const thread = currentThread();
+    if (!thread || !thread.conversationId || state.busy) return;
+    const message = thread.messages.find((item) => item.serverMessageId === messageId);
+    if (!message || message.feedback !== null) return;
+
+    try {
+      const response = await fetch(API_BASE + "/feedback", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Accept": "application/json"
+        },
+        body: JSON.stringify({
+          conversation_id: thread.conversationId,
+          message_id: messageId,
+          rating
+        })
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(payload && typeof payload.error === "string" ? payload.error : "評価を記録できませんでした。");
+      }
+      message.feedback = rating;
+      saveThreads();
+      renderMessages();
+      clearNotice();
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : "評価を記録できませんでした。");
+    }
+  }
+
   async function checkHealth() {
     try {
       const response = await fetch(API_BASE + "/health", {
@@ -303,7 +365,11 @@
       if (!response.ok) throw new Error("health endpoint unavailable");
       const data = await response.json();
       if (!data || data.status !== "ok") throw new Error("core not ready");
-      updateConnection("online", "Core 接続済み");
+      if (data.provider_configured === false) {
+        updateConnection("offline", "推論モデル未設定");
+        return false;
+      }
+      updateConnection("online", "AOI 接続済み");
       return true;
     } catch {
       updateConnection("offline", "Core 未接続");
@@ -352,20 +418,22 @@
         throw new Error("Core response exceeded the client message limit.");
       }
 
-      const active = currentThread();
-      if (!active || active.id !== thread.id) {
-        throw new Error("The active conversation changed before the response arrived.");
+      const destination = state.threads.find((item) => item.id === thread.id);
+      if (!destination) {
+        throw new Error("The destination conversation no longer exists.");
       }
       if (typeof payload.conversation_id === "string") {
-        active.conversationId = payload.conversation_id;
+        destination.conversationId = payload.conversation_id;
       }
-      addMessage("assistant", payload.reply, payload.affect);
-      updateConnection("online", "Core 接続済み");
+      addMessage("assistant", payload.reply, payload.affect, payload.message_id, destination);
+      updateConnection("online", "AOI 接続済み");
       clearNotice();
     } catch (error) {
       const message = error && error.name === "AbortError"
-        ? "EGO Coreへの接続がタイムアウトしました。"
-        : "EGO Coreから応答を取得できませんでした。APIサーバーの起動状態と /api/v1/chat の実装を確認してください。";
+        ? "AOIへの接続がタイムアウトしました。"
+        : error instanceof Error && error.message
+          ? error.message
+          : "AOIから応答を取得できませんでした。APIサーバーと推論プロバイダーの設定を確認してください。";
       showNotice(message);
       updateConnection("offline", "Core 未接続");
     } finally {

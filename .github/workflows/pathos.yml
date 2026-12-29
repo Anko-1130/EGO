@@ -2,9 +2,9 @@ name: PATHOS
 
 on:
   push:
-    branches: [main, "feat/pathos-foundation", "feat/pathos-drive-arbitration", "feat/pathos-human-affect-personality", "feat/pecp-memory-reflection-execution", "feat/neuro-affect-homeostasis", "feat/ego-black-chat-ui-affective-synthesis", "feat/epistemic-knowledge-acquisition"]
+    branches: [main, "feat/pathos-foundation", "feat/pathos-drive-arbitration", "feat/pathos-human-affect-personality", "feat/pecp-memory-reflection-execution", "feat/neuro-affect-homeostasis", "feat/ego-black-chat-ui-affective-synthesis", "feat/epistemic-knowledge-acquisition", "feat/aoi-conversational-runtime"]
   pull_request:
-    branches: [main, "feat/pathos-drive-arbitration", "feat/pathos-human-affect-personality", "feat/pecp-memory-reflection-execution", "feat/hippocampal-metacognitive-cognition", "feat/ego-black-chat-ui-affective-synthesis"]
+    branches: [main, "feat/pathos-drive-arbitration", "feat/pathos-human-affect-personality", "feat/pecp-memory-reflection-execution", "feat/hippocampal-metacognitive-cognition", "feat/ego-black-chat-ui-affective-synthesis", "feat/epistemic-knowledge-acquisition"]
 
 concurrency:
   group: pathos-${{ github.ref }}
@@ -35,6 +35,8 @@ jobs:
           components: rustfmt, clippy
       - name: Check formatting
         run: cargo fmt --all -- --check
+      - name: Check browser JavaScript syntax
+        run: node --check web/app.js
       - name: Run tests
         run: cargo test --workspace --all-targets
       - name: Run Clippy
