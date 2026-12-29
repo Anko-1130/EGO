@@ -1,4 +1,4 @@
-use pathos_core::{AffectEvent, AppraisalContext};
+use pathos::{AffectEvent, AppraisalContext};
 
 use crate::core::{CoreError, ExperienceProcessResult, PecpCore};
 use crate::executor::{
@@ -170,11 +170,11 @@ where
         })
     }
 
-    pub fn snapshot(&self) -> pathos_core::AffectSnapshot {
+    pub fn snapshot(&self) -> pathos::AffectSnapshot {
         self.cognitive.snapshot()
     }
 
-    pub fn personality(&self) -> pathos_core::PersonalityProfile {
+    pub fn personality(&self) -> pathos::PersonalityProfile {
         self.cognitive.personality()
     }
 
@@ -236,7 +236,7 @@ mod tests {
         AuthorityError, ConsentChallenge, ConsentReceipt, ExecutionInitiator, ExecutionReport,
         OperationAction, ResourceClassification, ResourceScope,
     };
-    use pathos_core::{AffectEvent, AppraisalContext};
+    use pathos::{AffectEvent, AppraisalContext};
 
     struct FixedClock(u64);
 
@@ -376,7 +376,7 @@ mod tests {
             resource_id: "public-doc".into(),
             action: OperationAction::Read,
             reversible: true,
-            initiator: ExecutionInitiator::AutonomousDrive(pathos_core::DriveKind::Explore),
+            initiator: ExecutionInitiator::AutonomousDrive(pathos::DriveKind::Explore),
         };
 
         let result = runtime.execute_and_learn(request, plan()).unwrap();
@@ -408,7 +408,7 @@ mod tests {
             resource_id: "public-doc".into(),
             action: OperationAction::Modify,
             reversible: true,
-            initiator: ExecutionInitiator::AutonomousDrive(pathos_core::DriveKind::Explore),
+            initiator: ExecutionInitiator::AutonomousDrive(pathos::DriveKind::Explore),
         };
         assert!(runtime.execute_and_learn(request, plan()).is_err());
         assert_eq!(runtime.record_count(), 0);
@@ -460,7 +460,7 @@ mod tests {
             resource_id: "public-doc".into(),
             action: OperationAction::Read,
             reversible: true,
-            initiator: ExecutionInitiator::AutonomousDrive(pathos_core::DriveKind::Explore),
+            initiator: ExecutionInitiator::AutonomousDrive(pathos::DriveKind::Explore),
         };
         let result = runtime.execute_and_learn(request, plan()).unwrap();
         assert!(result.learning.is_err());
