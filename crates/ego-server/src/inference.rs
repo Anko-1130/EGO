@@ -4,8 +4,7 @@ use std::sync::Arc;
 
 use crate::sessions::StoredMessage;
 use aoi_llm::{
-    load_inference_checkpoint, BpeTokenizer, GenerationConfig, NativeTransformer,
-    QuantizedNativeTransformer,
+    load_inference_checkpoint, BpeTokenizer, GenerationConfig, QuantizedNativeTransformer,
 };
 
 const MAX_PROMPT_BYTES: usize = 48 * 1024;
