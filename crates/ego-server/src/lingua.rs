@@ -488,12 +488,14 @@ fn parse_japanese_frame(sentence: &str, tokens: &[Morpheme]) -> Option<SemanticF
         token.pos == PartOfSpeech::Verb || token.pos == PartOfSpeech::Adjective
             || copula.contains(&token.surface.as_str())
     });
-    let predicate = predicate_index.map(|index| chunk[index].surface.clone()).unwrap_or_else(|| {
+    let raw_predicate = predicate_index.map(|index| chunk[index].surface.clone()).unwrap_or_else(|| {
         if !trailing.is_empty() { trailing.clone() } else { String::new() }
     });
+    let is_copular = copula.contains(&raw_predicate.as_str());
+    let predicate = if is_copular { "is_a".to_owned() } else { raw_predicate };
     if predicate.is_empty() && arguments.is_empty() { return None; }
 
-    if copula.contains(&predicate.as_str()) {
+    if is_copular {
         let nominal = chunk.iter()
             .take(predicate_index.unwrap_or(chunk.len()))
             .map(|token| token.surface.as_str())
