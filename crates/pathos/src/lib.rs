@@ -6,6 +6,7 @@
 //! time-dependent affect states and explainable intrinsic-drive requests.
 
 mod appraisal;
+mod arbitration;
 mod drive;
 mod dynamics;
 mod engine;
@@ -13,6 +14,10 @@ mod event;
 mod model;
 
 pub use appraisal::{AppraisalEngine, AppraisalResult};
+pub use arbitration::{
+    ArbitrationConfig, ArbitrationResult, ArbitrationRole, DriveArbitrator, DriveScore,
+    DriveSelection,
+};
 pub use drive::{Drive, DriveEvidence, DriveGenerator, DriveKind};
 pub use dynamics::{AffectDynamics, DynamicsConfig, DynamicsError};
 pub use engine::{AffectEngine, AffectSnapshot, EngineConfig, IngestResult};

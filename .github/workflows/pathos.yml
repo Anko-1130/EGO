@@ -2,9 +2,9 @@ name: PATHOS
 
 on:
   push:
-    branches: [main, "feat/pathos-foundation"]
+    branches: [main, "feat/pathos-foundation", "feat/pathos-drive-arbitration"]
   pull_request:
-    branches: [main]
+    branches: [main, "feat/pathos-drive-arbitration"]
 
 concurrency:
   group: pathos-${{ github.ref }}
