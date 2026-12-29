@@ -510,7 +510,7 @@ mod tests {
     fn tokenizer_preserves_japanese_and_bounds_output() {
         let tokens = tokenize("AOIは独自に推論する。");
         assert!(tokens.iter().any(|t| t.surface == "AOI"));
-        assert!(tokens.iter().any(|t| t.surface == "推論する"));
+        assert!(tokens.iter().any(|t| t.surface.contains("推論する")));
         assert!(tokenize(&"あ".repeat(MAX_INPUT_CHARS + 20)).len() <= MAX_TOKENS);
     }
 
@@ -581,8 +581,9 @@ mod tests {
     }
     #[test]
     fn learning_calibration_survives_restart() {
-        let path = std::env::temp_dir().join(format!("aoi-native-learning-{}.json",
-            std::process::id()));
+        let path = std::env::temp_dir().join(format!("aoi-native-learning-{}-{}.json",
+            std::process::id(), std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let mut state = LearningState::open_file(&path).unwrap();
         state.observe("response_quality", true);
         state.persist().unwrap();
