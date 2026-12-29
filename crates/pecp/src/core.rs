@@ -60,6 +60,14 @@ impl PecpCore {
         // journal. The stored effective context makes replay independent from
         // future changes to the associative recall algorithm.
         for record in ledger.records() {
+            // Re-run the same pre-event hippocampal retrieval against the
+            // reconstructed prior PATHOS state. This restores replay telemetry
+            // and reconsolidation diagnostics, not just the affect snapshot.
+            let replay_input = record.as_input();
+            hippocampus.replay(
+                &replay_input,
+                affect.snapshot().state.effective_channels(),
+            );
             affect.prime_from_memory(
                 record.memory_affect().to_channels(),
                 record.memory_stats().confidence,
@@ -156,10 +164,11 @@ impl PecpCore {
                 .clamp(0.0, 1.0);
         }
         memory_stats.confidence = memory_confidence;
+        // Keep this legacy field semantically accurate: it counts episodic
+        // records, while semantic prototypes are exposed separately.
         memory_stats.matched_records = memory_stats
             .matched_records
-            .saturating_add(hippocampal_recall.matched_episodes)
-            .saturating_add(hippocampal_recall.matched_concepts);
+            .saturating_add(hippocampal_recall.matched_episodes);
 
         let effective_context = recall
             .influence_context(hippocampal_recall.influence_context(input.context));
