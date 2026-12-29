@@ -66,3 +66,25 @@ The implementation is a complete, trainable native LLM software stack, not a pre
 The included model/trainer has no GPU backend, quantized kernels, KV cache, distributed training, retrieval-augmented external knowledge service, or model-download path. The current inference loop recomputes the context for each generated token; this favors an auditable self-contained first implementation over high-throughput serving. These are explicit implementation boundaries, not hidden service dependencies.
 
 No hardware validation or quality benchmark result is implied by the existence of the source code. Those measurements must be reported separately from source-level completion.
+
+
+## Supervised conversational fine-tuning
+
+The native trainer supports assistant-target-only supervised fine-tuning (SFT) from JSONL conversations. Each non-empty line is one JSON object with a `messages` array. Supported roles are `system`, `developer` (normalized to system), `user`, and `assistant`. Tool/function messages and non-string message content are rejected rather than silently folded into the training text.
+
+Example:
+
+```jsonl
+{"messages":[{"role":"system","content":"日本語で自然かつ正確に回答する。"},{"role":"user","content":"AOIとは？"},{"role":"assistant","content":"AOIは独自の認知アーキテクチャを持つAIです。"}]}
+```
+
+Train and evaluate with:
+
+```sh
+cargo run --release -p aoi-llm --bin aoi-train -- train-chat ./corpus/conversations.jsonl ./models/aoi-chat.aoi --vocab 4096 --hidden 256 --layers 6 --heads 8 --context 512 --sequence-length 256 --epochs 3
+cargo run --release -p aoi-llm --bin aoi-train -- evaluate-chat ./models/aoi-chat.aoi ./corpus/validation.jsonl
+```
+
+The tokenizer is trained on the same role-marked transcript template used at inference. The causal context includes system and user messages, but loss and gradients are applied only to assistant message content, plus the final EOS target when the conversation ends with an assistant message. Token byte offsets are retained through BPE merges so supervision masks remain aligned with inference-time tokenization. This avoids spending the training objective on reproducing user prompts and aligns training with the runtime's `<|system|>`, `<|user|>`, and `<|assistant|>` format.
+
+The JSONL chat loader has a 4 MiB input cap, a 256-message per-conversation cap, a 100,000-window cap, and intentionally rejects tool-call transcripts. SFT improves objective alignment; it does not create high capability from a small or low-quality corpus. Use large, licensed, deduplicated, high-quality Japanese/English conversations and held-out validation data, and compare held-out assistant-token loss before accepting a checkpoint.
