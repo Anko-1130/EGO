@@ -1,9 +1,7 @@
 use std::collections::VecDeque;
 use std::path::Path;
 
-use pathos_core::{
-    AffectEngine, AffectSnapshot, EngineError, EmotionChannels, IngestResult,
-};
+use pathos_core::{AffectEngine, AffectSnapshot, EmotionChannels, EngineError, IngestResult};
 
 use crate::ledger::{
     AffectVector, ExperienceInput, ExperienceLedger, ExperienceRecord, LedgerError,
@@ -42,10 +40,7 @@ impl PecpCore {
         Self::from_ledger(ExperienceLedger::in_memory(max_records)?)
     }
 
-    pub fn open_file(
-        path: impl AsRef<Path>,
-        max_records: usize,
-    ) -> Result<Self, CoreError> {
+    pub fn open_file(path: impl AsRef<Path>, max_records: usize) -> Result<Self, CoreError> {
         Self::from_ledger(ExperienceLedger::open_file(path, max_records)?)
     }
 
@@ -107,14 +102,13 @@ impl PecpCore {
         );
         let effective_context = recall.influence_context(input.context);
 
-        let before_reflection = match staged_affect
-            .ingest_with_context(input.event.clone(), effective_context)?
-        {
-            IngestResult::Applied(snapshot) => snapshot,
-            IngestResult::Duplicate { event_id } => {
-                return Ok(ExperienceProcessResult::Duplicate { event_id });
-            }
-        };
+        let before_reflection =
+            match staged_affect.ingest_with_context(input.event.clone(), effective_context)? {
+                IngestResult::Applied(snapshot) => snapshot,
+                IngestResult::Duplicate { event_id } => {
+                    return Ok(ExperienceProcessResult::Duplicate { event_id });
+                }
+            };
 
         let memory_stats = recall.summary;
         let affect = AffectVector::from_channels(before_reflection.state.effective_channels());
@@ -133,8 +127,7 @@ impl PecpCore {
         }
         let history: Vec<_> = staged_history.iter().cloned().collect();
         let assessment = self.reflection.evaluate(&history);
-        let personality_updated =
-            Self::apply_reflection(&mut staged_affect, &assessment)?;
+        let personality_updated = Self::apply_reflection(&mut staged_affect, &assessment)?;
 
         // Append is the commit point. File-backed ledgers sync_data before
         // returning; a storage failure leaves the live affect state untouched.
@@ -162,10 +155,7 @@ impl PecpCore {
             assessment.estimated_personality,
             assessment.evidence_confidence,
         )?;
-        affect.consolidate_baseline(
-            assessment.baseline_feedback,
-            assessment.evidence_confidence,
-        );
+        affect.consolidate_baseline(assessment.baseline_feedback, assessment.evidence_confidence);
         Ok(true)
     }
 
@@ -217,7 +207,10 @@ impl std::fmt::Display for CoreError {
             Self::Pathos(error) => write!(formatter, "{error}"),
             Self::Personality(error) => write!(formatter, "{error}"),
             Self::ReplayDuplicate(event_id) => {
-                write!(formatter, "duplicate event while replaying ledger: {event_id}")
+                write!(
+                    formatter,
+                    "duplicate event while replaying ledger: {event_id}"
+                )
             }
         }
     }
@@ -316,7 +309,8 @@ mod tests {
         let mut pecp = PecpCore::in_memory(100).unwrap();
         let before = pecp.personality();
         for index in 0..12 {
-            pecp.process_experience(experience(&format!("e{index}"), index + 1)).unwrap();
+            pecp.process_experience(experience(&format!("e{index}"), index + 1))
+                .unwrap();
         }
         let after = pecp.personality();
         assert!(after.revision() > before.revision());
