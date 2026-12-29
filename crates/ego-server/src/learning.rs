@@ -727,12 +727,14 @@ mod tests {
 
     #[test]
     fn social_affect_inputs_are_finite_and_bounded() {
-        let mut signals = DialogueSignals::default();
-        signals.observed_distress = 2.0;
-        signals.vulnerability = f32::NAN;
-        signals.consequence_severity = -1.0;
-        signals.social_evidence_confidence = 1.5;
-        signals.interaction_relevance = 0.75;
+        let mut signals = DialogueSignals {
+            observed_distress: 2.0,
+            vulnerability: f32::NAN,
+            consequence_severity: -1.0,
+            social_evidence_confidence: 1.5,
+            interaction_relevance: 0.75,
+            ..DialogueSignals::default()
+        };
 
         signals.sanitize();
 
