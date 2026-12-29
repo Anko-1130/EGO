@@ -46,7 +46,10 @@ impl BpeTokenizer {
         }
         tokens.push(Vec::new()); // BOS
         tokens.push(Vec::new()); // EOS
-        Self { merges: Vec::new(), tokens }
+        Self {
+            merges: Vec::new(),
+            tokens,
+        }
     }
 
     /// Train deterministic byte-level BPE merges from the supplied corpus.
@@ -95,7 +98,11 @@ impl BpeTokenizer {
             let mut merged = tokenizer.tokens[left as usize].clone();
             merged.extend_from_slice(&tokenizer.tokens[right as usize]);
             tokenizer.tokens.push(merged);
-            tokenizer.merges.push(Merge { left, right, result });
+            tokenizer.merges.push(Merge {
+                left,
+                right,
+                result,
+            });
 
             for sequence in &mut sequences {
                 let mut replaced = Vec::with_capacity(sequence.len());
@@ -185,7 +192,10 @@ impl BpeTokenizer {
             if *id == BOS_ID || *id == EOS_ID {
                 continue;
             }
-            let token = self.tokens.get(*id as usize).ok_or(TokenizerError::InvalidTokenId)?;
+            let token = self
+                .tokens
+                .get(*id as usize)
+                .ok_or(TokenizerError::InvalidTokenId)?;
             bytes.extend_from_slice(token);
         }
         Ok(String::from_utf8_lossy(&bytes).into_owned())
@@ -226,7 +236,6 @@ impl BpeTokenizer {
         }
         Ok(())
     }
-
 }
 
 #[cfg(test)]
