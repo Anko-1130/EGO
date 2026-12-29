@@ -71,10 +71,7 @@ pub struct ConsentReceipt {
 }
 
 pub trait TrustedPermissionAuthority {
-    fn classify(
-        &mut self,
-        resource_id: &str,
-    ) -> Result<ResourceClassification, AuthorityError>;
+    fn classify(&mut self, resource_id: &str) -> Result<ResourceClassification, AuthorityError>;
 
     fn request_consent(
         &mut self,
@@ -83,11 +80,7 @@ pub trait TrustedPermissionAuthority {
 
     /// Verifies the receipt using the authority's authenticated trust root.
     /// A boolean supplied by an untrusted caller is not accepted as proof.
-    fn verify_receipt(
-        &self,
-        challenge: &ConsentChallenge,
-        receipt: &ConsentReceipt,
-    ) -> bool;
+    fn verify_receipt(&self, challenge: &ConsentChallenge, receipt: &ConsentReceipt) -> bool;
 
     /// User-command intent must be backed by the application's authenticated
     /// input channel. Autonomous PATHOS drives never satisfy this check.
@@ -246,7 +239,10 @@ where
         validate_request(&request)?;
         match request.initiator {
             ExecutionInitiator::AutonomousDrive(_) => {
-                if !matches!(request.action, OperationAction::Read | OperationAction::Execute) {
+                if !matches!(
+                    request.action,
+                    OperationAction::Read | OperationAction::Execute
+                ) {
                     return Err(GateError::AutonomousDriveCannotMutate);
                 }
             }
@@ -303,7 +299,8 @@ where
             let requires_explicit_confirmation = matches!(
                 request.action,
                 OperationAction::Delete | OperationAction::ExternalEffect
-            ) || (request.action == OperationAction::Modify && !request.reversible);
+            ) || (request.action == OperationAction::Modify
+                && !request.reversible);
 
             let challenge = ConsentChallenge {
                 challenge_id: challenge_id(&request, &classification, now_ms),
@@ -344,7 +341,10 @@ where
         // external effect, PECP will not blindly replay the same operation ID.
         self.remembered_operations
             .insert(request.operation_id.clone());
-        let report = self.executor.execute(authorized).map_err(GateError::Executor)?;
+        let report = self
+            .executor
+            .execute(authorized)
+            .map_err(GateError::Executor)?;
         let completed_at_ms = self.clock.now_ms();
         Ok(ExecutedOperation {
             output: report.output,
@@ -463,7 +463,10 @@ pub enum GateError {
 
 impl std::fmt::Display for GateError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "PECP execution gate rejected operation: {self:?}")
+        write!(
+            formatter,
+            "PECP execution gate rejected operation: {self:?}"
+        )
     }
 }
 
@@ -548,11 +551,7 @@ mod tests {
             }))
         }
 
-        fn verify_receipt(
-            &self,
-            _challenge: &ConsentChallenge,
-            receipt: &ConsentReceipt,
-        ) -> bool {
+        fn verify_receipt(&self, _challenge: &ConsentChallenge, receipt: &ConsentReceipt) -> bool {
             self.authenticator_valid && receipt.authenticator == b"test-signed"
         }
 
@@ -622,7 +621,10 @@ mod tests {
         let authority = TestAuthority::new(ResourceScope::Public);
         let mut gateway = gateway(authority, TestExecutor::default());
         assert_eq!(
-            gateway.execute(request(OperationAction::Read, true)).unwrap().output,
+            gateway
+                .execute(request(OperationAction::Read, true))
+                .unwrap()
+                .output,
             "executed:op-1"
         );
         assert_eq!(gateway.remembered_operation_count(), 1);
@@ -633,7 +635,9 @@ mod tests {
         let authority = TestAuthority::new(ResourceScope::UserPrivate);
         let mut gateway = gateway(authority, TestExecutor::default());
         assert_eq!(
-            gateway.execute(request(OperationAction::Read, true)).map(|result| result.output),
+            gateway
+                .execute(request(OperationAction::Read, true))
+                .map(|result| result.output),
             Err(GateError::ConsentRequired)
         );
         assert_eq!(gateway.remembered_operation_count(), 0);
@@ -646,7 +650,10 @@ mod tests {
         authority.owner_consent = true;
         let mut gateway = gateway(authority, TestExecutor::default());
         assert_eq!(
-            gateway.execute(request(OperationAction::Read, true)).unwrap().output,
+            gateway
+                .execute(request(OperationAction::Read, true))
+                .unwrap()
+                .output,
             "executed:op-1"
         );
     }
@@ -721,7 +728,9 @@ mod tests {
         authority.authenticator_valid = false;
         let mut gateway = gateway(authority, TestExecutor::default());
         assert_eq!(
-            gateway.execute(request(OperationAction::Read, true)).map(|result| result.output),
+            gateway
+                .execute(request(OperationAction::Read, true))
+                .map(|result| result.output),
             Err(GateError::InvalidConsentAuthenticator)
         );
     }
@@ -732,9 +741,13 @@ mod tests {
             TestAuthority::new(ResourceScope::Public),
             TestExecutor::default(),
         );
-        gateway.execute(request(OperationAction::Read, true)).unwrap();
+        gateway
+            .execute(request(OperationAction::Read, true))
+            .unwrap();
         assert_eq!(
-            gateway.execute(request(OperationAction::Read, true)).map(|result| result.output),
+            gateway
+                .execute(request(OperationAction::Read, true))
+                .map(|result| result.output),
             Err(GateError::DuplicateOperation)
         );
         assert_eq!(gateway.remembered_operation_count(), 1);
@@ -757,7 +770,9 @@ mod tests {
         let authority = TestAuthority::new(ResourceScope::Public);
         let executor = TestExecutor::default();
         let mut gateway = ExecutionGateway::new(authority, executor, FixedClock(100), 1).unwrap();
-        gateway.execute(request(OperationAction::Read, true)).unwrap();
+        gateway
+            .execute(request(OperationAction::Read, true))
+            .unwrap();
         let mut second = request(OperationAction::Read, true);
         second.operation_id = "op-2".into();
         assert_eq!(
