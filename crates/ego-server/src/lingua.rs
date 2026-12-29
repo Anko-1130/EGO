@@ -506,12 +506,7 @@ pub fn analyze_with_memory(
     let mut ambiguities = Vec::new();
     detect_attachment_ambiguity(&frames, &mut ambiguities);
     detect_scope_ambiguity(&bounded, &mut ambiguities);
-    let references = resolve_references(
-        &mut frames,
-        history,
-        recalled_memories,
-        &mut ambiguities,
-    );
+    let references = resolve_references(&mut frames, history, recalled_memories, &mut ambiguities);
     let known = morphemes
         .iter()
         .filter(|m| m.pos != PartOfSpeech::Unknown)
@@ -1646,7 +1641,6 @@ mod tests {
         assert_eq!(result.frames[0].polarity, Polarity::DoubleNegative);
     }
 
-
     #[test]
     fn recalled_memory_resolves_reference_below_dialogue_salience() {
         let memories = vec!["AOIは独自の認知システムです。".to_owned()];
@@ -1658,8 +1652,7 @@ mod tests {
         }));
 
         let history = vec!["user: PATHOSは情動制御機構です。".to_owned()];
-        let with_dialogue =
-            analyze_with_memory("それは重要です。", &history, &memories);
+        let with_dialogue = analyze_with_memory("それは重要です。", &history, &memories);
         assert!(with_dialogue.references.iter().any(|reference| {
             reference.resolved
                 && reference.antecedent == "PATHOS"
