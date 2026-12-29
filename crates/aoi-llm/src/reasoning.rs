@@ -217,9 +217,10 @@ pub fn review_prompt(user_request: &str, plan: &str, candidate: &str) -> String 
          requirements. Search for concrete counterexamples, omissions, contradictions, incorrect claims, \
          edge cases, resource and security failures. Do not invent faults. Return a compact structured report \
          with verdict (accept/revise), issues, and specific corrections. Do not reveal private chain-of-thought.\n\
+         Original user request:\n{}\n\
          Requirements:\n{}\n\
          Candidate solution:\n{}",
-        plan, candidate
+        user_request, plan, candidate
     )
 }
 
