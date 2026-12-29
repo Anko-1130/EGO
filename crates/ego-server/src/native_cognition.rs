@@ -123,6 +123,7 @@ pub struct Implication {
 pub struct KnowledgeBase {
     pub facts: Vec<Proposition>,
     pub rules: Vec<Implication>,
+    pub conjunctive_rules: Vec<LogicRule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -220,6 +221,7 @@ pub struct CognitiveResult {
     pub concepts: ConceptGraph,
     pub knowledge: KnowledgeBase,
     pub inferred_facts: Vec<Proposition>,
+    pub contradictions: Vec<Contradiction>,
     pub plan: Option<Plan>,
     pub confidence: f32,
     pub response: String,
@@ -495,24 +497,42 @@ pub fn extract_knowledge(parsed: &ParsedUtterance) -> KnowledgeBase {
     for clause in &parsed.clauses {
         if clause.conditional {
             let conditional = if let Some((premise, conclusion)) = clause.text.split_once("なら") {
-                Some((premise, conclusion))
+                Some((premise, conclusion, false))
             } else {
                 let lower = clause.text.to_lowercase();
                 if lower.starts_with("if ") {
-                    lower.find(" then ").map(|position| {
-                        let split = position;
-                        (&clause.text[3..split], &clause.text[split + 6..])
-                    })
+                    lower.find(" then ").map(|position| (&clause.text[3..position],
+                        &clause.text[position + 6..], true))
                 } else { None }
             };
-            if let Some((premise, conclusion)) = conditional {
-                let (premise_subject, premise_relation, premise_object) = parse_atom(premise);
-                let (conclusion_subject, conclusion_relation, conclusion_object) = parse_atom(conclusion);
-                if !premise_subject.is_empty() && !conclusion_subject.is_empty() {
-                    kb.rules.push(Implication {
-                        premise_subject, premise_relation, premise_object,
-                        conclusion_subject, conclusion_relation, conclusion_object,
-                    });
+            if let Some((premise, conclusion, english)) = conditional {
+                let premise_parts: Vec<&str> = if english {
+                    premise.split(" and ").collect()
+                } else { vec![premise] };
+                let mut atoms = Vec::new();
+                for part in premise_parts.iter().take(8) {
+                    let (subject, relation, object) = parse_atom(part);
+                    if !subject.is_empty() {
+                        atoms.push(Proposition { subject, relation, object, negated: false,
+                            evidence: clause.text.clone() });
+                    }
+                }
+                let (subject, relation, object) = parse_atom(conclusion);
+                if !subject.is_empty() && !atoms.is_empty() {
+                    if atoms.len() == 1 {
+                        let premise = atoms.remove(0);
+                        kb.rules.push(Implication {
+                            premise_subject: premise.subject, premise_relation: premise.relation,
+                            premise_object: premise.object, conclusion_subject: subject,
+                            conclusion_relation: relation, conclusion_object: object,
+                        });
+                    } else {
+                        kb.conjunctive_rules.push(LogicRule {
+                            premises: atoms,
+                            conclusion: Proposition { subject, relation, object, negated: false,
+                                evidence: clause.text.clone() },
+                        });
+                    }
                 }
             }
             continue;
@@ -535,6 +555,7 @@ pub fn extract_knowledge(parsed: &ParsedUtterance) -> KnowledgeBase {
         }
     }
     kb.rules.truncate(MAX_RULES);
+    kb.conjunctive_rules.truncate(MAX_RULES);
     kb
 }
 
@@ -719,7 +740,12 @@ pub fn analyze(input: &str, history: &[String], learning: &LearningState) -> Cog
     let parsed = parse_with_context(input, history);
     let concepts = form_concepts(&parsed);
     let knowledge = extract_knowledge(&parsed);
-    let inferred_facts = forward_chain(&knowledge, 64);
+    let mut inferred_facts = forward_chain(&knowledge, 64);
+    let mut conjunctive = forward_chain_conjunctive(&knowledge.facts, &knowledge.conjunctive_rules, 64);
+    inferred_facts.append(&mut conjunctive);
+    let mut all_facts = knowledge.facts.clone();
+    all_facts.extend(inferred_facts.iter().cloned());
+    let contradictions = detect_contradictions(&all_facts);
     let plan = parsed.goals.first().map(|goal| build_plan(goal, &parsed.constraints));
     let token_coverage = if parsed.tokens.is_empty() { 0.0 }
         else { (parsed.tokens.len().min(24) as f32 / 24.0).min(1.0) };
@@ -730,7 +756,7 @@ pub fn analyze(input: &str, history: &[String], learning: &LearningState) -> Cog
         + (learning.reliability("response_quality") - 0.5) * calibration_strength * 0.2)
         .clamp(0.0, 0.9);
     let response = generate_response(&parsed, &knowledge, &inferred_facts, plan.as_ref(), confidence);
-    CognitiveResult { parsed, concepts, knowledge, inferred_facts, plan, confidence, response }
+    CognitiveResult { parsed, concepts, knowledge, inferred_facts, contradictions, plan, confidence, response }
 }
 
 pub fn generate_response(parsed: &ParsedUtterance, kb: &KnowledgeBase,
@@ -809,6 +835,7 @@ mod tests {
                 premise_object: "true".into(), conclusion_subject: "ground".into(),
                 conclusion_relation: "becomes".into(), conclusion_object: "wet".into(),
             }],
+            conjunctive_rules: Vec::new(),
         };
         let inferred = forward_chain(&kb, 8);
         assert_eq!(inferred.len(), 1);
