@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 use crate::tensor::Tensor;
-use crate::tokenizer::EOS_ID;
+use crate::tokenizer::{BOS_ID, EOS_ID};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelConfig {
@@ -445,12 +445,22 @@ fn sample_next(
     rng: &mut DeterministicRng,
 ) -> u32 {
     let mut adjusted = logits.to_vec();
+    // BOS is an input-only structural token. Never emit it as user-facing text.
+    if let Some(value) = adjusted.get_mut(BOS_ID as usize) {
+        *value = f32::NEG_INFINITY;
+    }
+    // Apply repetition penalty once per distinct token. Applying it for every
+    // occurrence compounds the penalty and can suppress ordinary repeated words.
+    let mut penalized = vec![false; adjusted.len()];
     for id in recent {
         if let Some(value) = adjusted.get_mut(*id as usize) {
-            if *value >= 0.0 {
-                *value /= config.repetition_penalty;
-            } else {
-                *value *= config.repetition_penalty;
+            if !penalized[*id as usize] {
+                penalized[*id as usize] = true;
+                if *value >= 0.0 {
+                    *value /= config.repetition_penalty;
+                } else {
+                    *value *= config.repetition_penalty;
+                }
             }
         }
     }
@@ -551,6 +561,28 @@ mod tests {
             17,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn sampler_never_emits_bos_even_when_its_logit_is_highest() {
+        let mut logits = vec![0.0; 258];
+        logits[BOS_ID as usize] = 1000.0;
+        logits[7] = 1.0;
+        let config = GenerationConfig { temperature: 0.0, ..GenerationConfig::default() };
+        let mut rng = DeterministicRng(91);
+        assert_eq!(sample_next(&logits, &[], &config, &mut rng), 7);
+    }
+
+    #[test]
+    fn repetition_penalty_is_applied_once_per_distinct_token() {
+        let mut logits = vec![0.0; 258];
+        logits[5] = 8.0;
+        let mut once = DeterministicRng(1);
+        let mut repeated = DeterministicRng(1);
+        let config = GenerationConfig { temperature: 1.0, top_k: 258, top_p: 1.0, ..GenerationConfig::default() };
+        let first = sample_next(&logits, &[5], &config, &mut once);
+        let second = sample_next(&logits, &[5, 5, 5, 5], &config, &mut repeated);
+        assert_eq!(first, second);
     }
 
     #[test]
