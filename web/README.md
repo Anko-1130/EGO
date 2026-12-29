@@ -15,6 +15,8 @@ export AOI_REASONING_MODE="auto" # auto / deep / direct
 export AOI_ANALYST_MODEL="analysis-model-id"
 export AOI_CRITIC_MODEL="critic-model-id"
 export AOI_REVIEW_MODEL="review-model-id"
+# 任意: 意味抽出・長期記憶に使う専用モデル
+export AOI_LEARNING_MODEL="small-learning-model-id"
 cargo run -p aoi-server
 ```
 
@@ -33,7 +35,8 @@ cargo run -p aoi-server
   "assistant": "AOI",
   "provider_configured": true,
   "model": "configured-model",
-  "ledger_records": 12
+  "ledger_records": 12,
+  "persistent_memories": 6
 }
 ```
 
@@ -58,10 +61,12 @@ cargo run -p aoi-server
   "reasoning": {
     "mode": "deliberative",
     "complexity_score": 3,
-    "provider_calls": 7,
+    "provider_calls": 8,
+    "learning_extraction_calls": 1,
+    "learning_extraction_succeeded": true,
     "plan_valid": true,
     "parallel_analysis": true,
-    "analysis_tracks": 2,
+    "analysis_tracks": 3,
     "review_rounds": 2,
     "review_performed": true,
     "review_valid": true,
@@ -103,12 +108,14 @@ cargo run -p aoi-server
 - AOI_REASONING_MODE=deep: すべての依頼で並列分析・統合・監査を実行します。
 - AOI_REASONING_MODE=direct: すべての依頼を1回の生成で処理します。
 - AOI_ANALYST_MODEL / AOI_CRITIC_MODEL / AOI_REVIEW_MODEL: 任意。主分析・独立チャレンジ・反証監査を別モデルにできます。未指定時はAOI_MODELを共有します。
+- AOI_LEARNING_MODEL: 任意。毎ターンの意味抽出・記憶更新を小型モデルなどへ分離できます。未指定時はAOI_MODELを使用します。
 
-多段階経路では、タスク計画の後に主分析と独立チャレンジ分析を並列実行し、候補回答を統合します。その後、最大2回の監査・修正を行います。途中の内部思考文や計画原文はUIへ表示せず、実際のプロバイダー呼び出し数、並列分析系統数、監査・修正回数だけを示します。役割別モデルを分離すると視点の独立性を高められますが、外部ソース照合や実行検証ではありません。
+多段階経路では、タスク計画の後に主分析・独立チャレンジ・創造的探索の3系統を並列実行し、候補回答を統合します。その後、最大2回の監査・修正を行います。途中の内部思考文や計画原文はUIへ表示せず、実際のプロバイダー呼び出し数、並列分析系統数、監査・修正回数だけを示します。役割別モデルを分離すると視点の独立性を高められますが、外部ソース照合や実行検証ではありません。
 
 ## 保存データ
 
-- `AOI_DATA_DIR`（既定 `./data`）にPECPの追記型経験台帳と会話JSONを保存します。
+- `AOI_DATA_DIR`（既定 `./data`）にPECPの追記型経験台帳、会話JSON、長期意味記憶 `learning-memory.json` を保存します。
+- 長期意味記憶は、明示された好み・目標・プロジェクト仕様・定義・訂正・ユーザーが教えた知識を選択的に保持し、関連する次の会話に再投入します。会話全文をそのまま無期限保存する方式ではありません。
 - ブラウザー側にもUI履歴を保存します。ブラウザー側の履歴とサーバー側会話は別の保存先です。
 - サーバー側の会話は平文JSONです。共有端末では使用しないでください。データディレクトリへのOSアクセスを制限し、必要なバックアップ・削除・暗号化を運用側で管理してください。
 - `.gitignore` で既定の `data/` はGit管理対象外です。
