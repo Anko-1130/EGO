@@ -64,10 +64,7 @@ impl PecpCore {
             // reconstructed prior PATHOS state. This restores replay telemetry
             // and reconsolidation diagnostics, not just the affect snapshot.
             let replay_input = record.as_input();
-            hippocampus.replay(
-                &replay_input,
-                affect.snapshot().state.effective_channels(),
-            );
+            hippocampus.replay(&replay_input, affect.snapshot().state.effective_channels());
             affect.prime_from_memory(
                 record.memory_affect().to_channels(),
                 record.memory_stats().confidence,
@@ -142,8 +139,7 @@ impl PecpCore {
         let associative_confidence = memory_stats.confidence;
         let hippocampal_confidence = hippocampal_recall.confidence;
         let memory_confidence =
-            (1.0 - (1.0 - associative_confidence) * (1.0 - hippocampal_confidence))
-                .clamp(0.0, 1.0);
+            (1.0 - (1.0 - associative_confidence) * (1.0 - hippocampal_confidence)).clamp(0.0, 1.0);
         let memory_affect = blend_affect(
             recall.remembered_affect(),
             hippocampal_recall.remembered_affect(),
@@ -170,8 +166,8 @@ impl PecpCore {
             .matched_records
             .saturating_add(hippocampal_recall.matched_episodes);
 
-        let effective_context = recall
-            .influence_context(hippocampal_recall.influence_context(input.context));
+        let effective_context =
+            recall.influence_context(hippocampal_recall.influence_context(input.context));
         staged_affect.prime_from_memory(memory_affect, memory_confidence)?;
 
         match staged_affect.ingest_with_context(input.event.clone(), effective_context)? {
@@ -345,8 +341,7 @@ fn blend_affect(
             .clamp(0.0, 1.0),
         boredom: ((left.boredom * left_weight + right.boredom * right_weight) / total)
             .clamp(0.0, 1.0),
-        alarm: ((left.alarm * left_weight + right.alarm * right_weight) / total)
-            .clamp(0.0, 1.0),
+        alarm: ((left.alarm * left_weight + right.alarm * right_weight) / total).clamp(0.0, 1.0),
         frustration: ((left.frustration * left_weight + right.frustration * right_weight) / total)
             .clamp(0.0, 1.0),
         satisfaction: ((left.satisfaction * left_weight + right.satisfaction * right_weight)
