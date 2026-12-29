@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::cognition::ReasoningControl;
-use crate::provider::{OpenAiCompatibleProvider, ProviderError};
+use crate::inference::{InferenceError, LocalLanguageModel};
 use crate::sessions::StoredMessage;
 
 const PLAN_TOKENS: u32 = 768;
@@ -44,7 +44,7 @@ fn parse_policy(value: &str) -> Result<ReasoningPolicy, String> {
 pub struct ReasoningTelemetry {
     pub mode: &'static str,
     pub complexity_score: u8,
-    pub provider_calls: u8,
+    pub inference_passes: u8,
     pub learning_extraction_calls: u8,
     pub learning_extraction_succeeded: bool,
     pub drive_triggered_deliberation: bool,
@@ -94,13 +94,13 @@ enum ReviewDecision {
 }
 
 pub async fn generate(
-    provider: &OpenAiCompatibleProvider,
+    model: &LocalLanguageModel,
     policy: ReasoningPolicy,
     system_prompt: &str,
     history: &[StoredMessage],
     user_message: &str,
     control: ReasoningControl,
-) -> Result<(String, ReasoningTelemetry), ProviderError> {
+) -> Result<(String, ReasoningTelemetry), InferenceError> {
     let control = bounded_control(control);
     let score = complexity_score(user_message);
     let drive_triggered =
@@ -148,23 +148,23 @@ pub async fn generate(
     let challenger_input = format!("REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nIndependently challenge the solution and find material failure modes.");
     let explorer_input = format!("REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nExplore high-capability alternative approaches and combinations.");
     let (primary_result, challenger_result, explorer_result) = tokio::join!(
-        provider.complete_with_model(
-            provider.analyst_model(),
+        model.complete_with_model(
+            model.analyst_model(),
             &primary_prompt,
             history,
             &primary_input,
             ANALYSIS_TOKENS,
             0.25
         ),
-        provider.complete_with_model(
-            provider.critic_model(),
+        model.complete_with_model(
+            model.critic_model(),
             &challenger_prompt,
             history,
             &challenger_input,
             ANALYSIS_TOKENS,
             0.15
         ),
-        provider.complete_with_options(
+        model.complete_with_options(
             &explorer_prompt,
             history,
             &explorer_input,
@@ -176,7 +176,7 @@ pub async fn generate(
     let challenger = challenger_result.ok();
     let explorer = explorer_result.ok();
     if primary.is_none() && challenger.is_none() && explorer.is_none() {
-        return Err(ProviderError::Transport);
+        return Err(InferenceError::Generation);
     }
     let tracks =
         u8::from(primary.is_some()) + u8::from(challenger.is_some()) + u8::from(explorer.is_some());
@@ -222,7 +222,7 @@ pub async fn generate(
         review_rounds = review_rounds.saturating_add(1);
         let raw = match provider
             .complete_with_model(
-                provider.reviewer_model(),
+                model.reviewer_model(),
                 &review_prompt,
                 history,
                 &review_input,
@@ -300,7 +300,7 @@ pub async fn generate(
         ReasoningTelemetry {
             mode: "deliberative",
             complexity_score: score,
-            provider_calls: calls,
+            inference_passes: calls,
             learning_extraction_calls: 0,
             learning_extraction_succeeded: false,
             drive_triggered_deliberation: drive_triggered,
@@ -332,7 +332,7 @@ fn direct_telemetry(score: u8, control: ReasoningControl) -> ReasoningTelemetry 
     ReasoningTelemetry {
         mode: "direct",
         complexity_score: score,
-        provider_calls: 1,
+        inference_passes: 1,
         learning_extraction_calls: 0,
         learning_extraction_succeeded: false,
         drive_triggered_deliberation: false,
