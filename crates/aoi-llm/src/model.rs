@@ -773,12 +773,22 @@ unsafe fn linear_accumulators_neon(input: &[i8], weights: &QuantizedMatrix) -> V
         vst1q_s32(lanes_2.as_mut_ptr(), accumulators_2);
         vst1q_s32(lanes_3.as_mut_ptr(), accumulators_3);
 
-        for lane in 0..4 {
-            output[block_start + lane] = lanes_0[lane] as i64;
-            output[block_start + 4 + lane] = lanes_1[lane] as i64;
-            output[block_start + 8 + lane] = lanes_2[lane] as i64;
-            output[block_start + 12 + lane] = lanes_3[lane] as i64;
-        }
+        output[block_start] = lanes_0[0] as i64;
+        output[block_start + 1] = lanes_0[1] as i64;
+        output[block_start + 2] = lanes_0[2] as i64;
+        output[block_start + 3] = lanes_0[3] as i64;
+        output[block_start + 4] = lanes_1[0] as i64;
+        output[block_start + 5] = lanes_1[1] as i64;
+        output[block_start + 6] = lanes_1[2] as i64;
+        output[block_start + 7] = lanes_1[3] as i64;
+        output[block_start + 8] = lanes_2[0] as i64;
+        output[block_start + 9] = lanes_2[1] as i64;
+        output[block_start + 10] = lanes_2[2] as i64;
+        output[block_start + 11] = lanes_2[3] as i64;
+        output[block_start + 12] = lanes_3[0] as i64;
+        output[block_start + 13] = lanes_3[1] as i64;
+        output[block_start + 14] = lanes_3[2] as i64;
+        output[block_start + 15] = lanes_3[3] as i64;
     }
 
     // Keep arbitrary output widths correct; only the aligned prefix is vectorized.
@@ -1377,10 +1387,10 @@ mod tests {
         let expected = linear_accumulators_scalar(&quantized, &matrix).unwrap();
         assert_eq!(actual, expected);
         let projected = linear(&input, &matrix).unwrap();
-        for (value, accumulator) in projected.iter().zip(expected.iter()) {
-            let reference = *accumulator as f32 * scale;
-            let output_index = projected.iter().position(|candidate| std::ptr::eq(candidate, value)).unwrap();
-            let expected_value = reference * matrix.scales[output_index];
+        for (output_index, (value, accumulator)) in
+            projected.iter().zip(expected.iter()).enumerate()
+        {
+            let expected_value = *accumulator as f32 * scale * matrix.scales[output_index];
             assert!((*value - expected_value).abs() < 1.0e-6);
         }
     }
