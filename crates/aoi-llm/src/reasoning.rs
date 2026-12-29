@@ -1,0 +1,214 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReasoningMode {
+    Direct,
+    Deliberate,
+    Deep,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskClass {
+    Simple,
+    MultiPart,
+    Programming,
+    Mathematical,
+    Planning,
+    Conceptual,
+    Analytical,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskAssessment {
+    pub class: TaskClass,
+    pub complexity: u8,
+    pub mode: ReasoningMode,
+    pub use_plan: bool,
+    pub use_independent_review: bool,
+    pub use_revision: bool,
+    pub checks: Vec<String>,
+}
+
+pub fn assess_task(input: &str, preferred_mode: ReasoningMode) -> TaskAssessment {
+    let lower = input.to_lowercase();
+    let programming = [
+        "code", "rust", "python", "typescript", "javascript", "debug", "compile",
+        "実装", "コード", "プログラム", "エラー", "バグ", "設計",
+    ].iter().any(|term| lower.contains(term));
+    let mathematical = [
+        "calculate", "equation", "proof", "theorem", "derivative", "integral",
+        "計算", "方程式", "証明", "数学", "微分", "積分",
+    ].iter().any(|term| lower.contains(term));
+    let planning = [
+        "plan", "roadmap", "strategy", "schedule", "architecture",
+        "計画", "ロードマップ", "戦略", "手順", "アーキテクチャ",
+    ].iter().any(|term| lower.contains(term));
+    let conceptual = [
+        "meaning", "why", "principle", "concept", "explain", "compare",
+        "意味", "なぜ", "原理", "概念", "説明", "比較",
+    ].iter().any(|term| lower.contains(term));
+    let multi_part = [
+        " and ", " also ", " additionally ", "first", "second",
+        "さらに", "また", "加えて", "それぞれ", "全て", "すべて",
+    ].iter().any(|term| lower.contains(term))
+        || input.matches(['?', '？']).count() >= 2
+        || input.lines().filter(|line| !line.trim().is_empty()).count() >= 4;
+
+    let class = if programming {
+        TaskClass::Programming
+    } else if mathematical {
+        TaskClass::Mathematical
+    } else if planning {
+        TaskClass::Planning
+    } else if conceptual {
+        TaskClass::Conceptual
+    } else if multi_part {
+        TaskClass::MultiPart
+    } else {
+        TaskClass::Simple
+    };
+
+    let length_score = (input.chars().count() / 180).min(3) as u8;
+    let class_score = match class {
+        TaskClass::Simple => 0,
+        TaskClass::MultiPart | TaskClass::Conceptual => 1,
+        TaskClass::Programming | TaskClass::Mathematical | TaskClass::Planning => 2,
+        TaskClass::Analytical => 2,
+    };
+    let complexity = (length_score + class_score + u8::from(multi_part)).min(5);
+    let mode = match preferred_mode {
+        ReasoningMode::Deep => ReasoningMode::Deep,
+        ReasoningMode::Deliberate if complexity > 0 => ReasoningMode::Deliberate,
+        ReasoningMode::Deliberate => ReasoningMode::Direct,
+        ReasoningMode::Direct => ReasoningMode::Direct,
+    };
+    let use_plan = mode != ReasoningMode::Direct;
+    let use_independent_review = mode == ReasoningMode::Deep || complexity >= 3;
+    let use_revision = use_independent_review;
+
+    let mut checks = vec![
+        "Cover every explicit requirement and constraint.".to_owned(),
+        "Separate confirmed facts from assumptions and inferences.".to_owned(),
+    ];
+    if programming {
+        checks.push("Check types, ownership, errors, boundary conditions and compatibility.".into());
+        checks.push("Check security, resource bounds, concurrency and data integrity.".into());
+    }
+    if mathematical {
+        checks.push("Verify units, transformations, intermediate values and limiting cases.".into());
+    }
+    if planning {
+        checks.push("Check dependency order, resource assumptions and rollback paths.".into());
+    }
+    if conceptual {
+        checks.push("Define key terms and distinguish analogy from mechanism.".into());
+    }
+    checks.push("Do not claim tests, execution, sources or observations that were not actually available.".into());
+
+    TaskAssessment {
+        class,
+        complexity,
+        mode,
+        use_plan,
+        use_independent_review,
+        use_revision,
+        checks,
+    }
+}
+
+pub fn planning_prompt(user_request: &str, assessment: &TaskAssessment) -> String {
+    format!(
+        "You are AOI's internal task planner. Convert the user request into a concise actionable specification. \
+         Return: objective, requirements, constraints, dependencies, assumptions, and validation checklist. \
+         Do not solve the task yet. Do not invent external evidence. Do not reveal hidden chain-of-thought.\n\
+         Task class: {:?}; complexity: {}.\n\
+         User request:\n{}",
+        assessment.class, assessment.complexity, user_request
+    )
+}
+
+pub fn analysis_prompt(
+    user_request: &str,
+    plan: &str,
+    assessment: &TaskAssessment,
+) -> String {
+    format!(
+        "You are AOI's primary reasoning process. Solve the requested task completely. \
+         Follow every requirement and constraint. Use explicit intermediate results where useful, \
+         but provide conclusions and concise justifications rather than private chain-of-thought. \
+         Address edge cases, failure modes, security, performance and maintainability where relevant. \
+         Task class: {:?}.\n\
+         Validation checklist:\n{}\n\
+         Task specification:\n{}\n\
+         User request:\n{}",
+        assessment.class,
+        assessment.checks.iter().map(|item| format!("- {item}")).collect::<Vec<_>>().join("\n"),
+        plan,
+        user_request
+    )
+}
+
+pub fn review_prompt(user_request: &str, plan: &str, candidate: &str) -> String {
+    format!(
+        "You are AOI's independent review process. Review the proposed solution against the original \
+         requirements. Search for concrete counterexamples, omissions, contradictions, incorrect claims, \
+         edge cases, resource and security failures. Do not invent faults. Return a compact structured report \
+         with verdict (accept/revise), issues, and specific corrections. Do not reveal private chain-of-thought.\n\
+         Requirements:\n{}\n\
+         Candidate solution:\n{}",
+        plan, candidate
+    )
+}
+
+pub fn synthesis_prompt(
+    user_request: &str,
+    plan: &str,
+    candidate: &str,
+    review: &str,
+) -> String {
+    format!(
+        "You are AOI's final synthesis process. Produce the complete answer to the user's request. \
+         Preserve all valid requirements. Apply only evidence-based corrections from the review. \
+         If uncertainty remains, state it clearly; never pretend that a capability or test exists. \
+         Do not include hidden chain-of-thought.\n\
+         User request:\n{}\n\
+         Requirements and plan:\n{}\n\
+         Candidate:\n{}\n\
+         Independent review:\n{}",
+        user_request, plan, candidate, review
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn programming_and_multi_part_requests_trigger_deliberation() {
+        let assessment = assess_task(
+            "Rustで実装して。さらにテストとエラー処理も追加して。",
+            ReasoningMode::Deep,
+        );
+        assert_eq!(assessment.class, TaskClass::Programming);
+        assert!(assessment.use_plan);
+        assert!(assessment.use_independent_review);
+        assert!(assessment.checks.iter().any(|item| item.contains("security")));
+    }
+
+    #[test]
+    fn direct_mode_remains_direct() {
+        let assessment = assess_task(
+            "Explain the principle of a transformer architecture in detail.",
+            ReasoningMode::Direct,
+        );
+        assert_eq!(assessment.mode, ReasoningMode::Direct);
+        assert!(!assessment.use_plan);
+    }
+
+    #[test]
+    fn checklist_is_nonempty_and_covers_truthfulness() {
+        let assessment = assess_task("何が問題ですか？", ReasoningMode::Deliberate);
+        assert!(!assessment.checks.is_empty());
+        assert!(assessment.checks.iter().any(|item| item.contains("Do not claim")));
+    }
+}
