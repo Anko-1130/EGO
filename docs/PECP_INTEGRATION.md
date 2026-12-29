@@ -75,13 +75,14 @@ Each experience stores:
 - Predicted and observed risk.
 - Whether the experience involved exploration, verification, persistence, or replanning.
 - The affect vector at the time of the experience.
+- The recalled affect vector that was primed into PATHOS before appraisal.
 - A compact summary of memory matches that influenced the appraisal.
 
 The ledger uses append-only JSON Lines records. Each record carries a sequence number, previous SHA-256 digest, and a new SHA-256 digest over the previous digest plus the canonical serialized payload.
 
 On open, PECP verifies schema version, sequence continuity, unique event identifiers, monotonic event time, every previous-hash link, and every record digest. A truncated final line, malformed record, duplicate identifier, or hash mismatch fails closed.
 
-The file writer acquires a single-writer lock file and syncs appended data before advancing the in-memory ledger head. If an append fails, it attempts to truncate back to the previous file length; if rollback cannot be made durable, the writer is poisoned and refuses further appends.
+The file reader rejects journals larger than 64 MiB before loading them. The file writer acquires a single-writer lock file and syncs appended data before advancing the in-memory ledger head. If an append fails, it attempts to truncate back to the previous file length; if rollback cannot be made durable, the writer is poisoned and refuses further appends.
 
 ### Important integrity limits
 
@@ -103,7 +104,7 @@ The top eight matches are used. Their outcomes, calibration, information gain, a
 
 Memory does not replace current evidence. Its influence on forecast valence and forecast confidence is capped; it can modestly reduce the estimated information gap and increase learnability when related experiences were surprising. Unrelated memories are not imported merely because they have high emotional similarity.
 
-This creates a two-way interaction: affect helps select relevant memories, and relevant memories modestly change the context that PATHOS appraises.
+This creates a two-way interaction: affect helps select relevant memories, and relevant memories modestly change the context that PATHOS appraises. The recalled affect vector also primes PATHOS's sustained episode layer by at most 12% multiplied by recall confidence. It does not directly create a phasic reaction or alter the mood baseline. The exact vector and recall confidence are stored in each experience so startup replay reproduces the same affective priming rather than rerunning a potentially changed recall algorithm.
 
 ## 4. Self-evaluation and personality formation
 
@@ -130,7 +131,7 @@ PECP clones the current PATHOS engine and stages event ingestion, memory adjustm
 
 Therefore, invalid input or a ledger append failure does not advance the live affect state while omitting the corresponding experience record.
 
-At startup, PECP replays the verified ledger using the stored effective appraisal context. This reconstructs the affect timeline, memory-influenced appraisal, and slow reflection updates. The record stores the original context separately for audit.
+At startup, PECP replays the verified ledger using the stored effective appraisal context and the exact stored memory-affect vector. This reconstructs the affect timeline, memory-influenced appraisal, affective episode priming, and slow reflection updates. The record stores the original context separately for audit.
 
 ## 6. Mandatory execution gateway
 
@@ -155,6 +156,8 @@ The executor accepts a non-cloneable `AuthorizedOperation` whose constructor is 
 ### Trust and deployment boundary
 
 The `TrustedPermissionAuthority`, `MonotonicClock`, and `Executor` are injected platform adapters. The gate enforces the contract if those adapters correctly authenticate identities, classify resource ownership, verify consent, report the actual sandbox, and perform the requested operation. This PR supplies the enforcement path and test doubles; it does not connect to a real OS permission service, browser account provider, consent UI, sandbox runtime, or external tool provider.
+
+Likewise, `PecpCore::process_experience` accepts validated observations from its caller. Numeric reliability checks do not authenticate the origin of an observation. Production sensor and observation adapters must attest provenance before submitting evidence that may contribute to personality consolidation. Execution feedback produced by the injected executor follows the separate gated path.
 
 The operation idempotency set is currently process-local, not a durable execution journal. A production adapter needs durable operation reservation and recovery so a crash between an external side effect and experience persistence cannot result in an unsafe replay.
 
