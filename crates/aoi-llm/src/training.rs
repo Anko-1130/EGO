@@ -222,7 +222,7 @@ pub fn train_corpus(
             config.max_steps
         })
         .max(1);
-    let mut rng = ShuffleRng(config.seed);
+    let mut rng = ShuffleRng(config.seed.max(1));
     let mut total_loss = 0.0f64;
     let mut epoch_losses = Vec::new();
     let mut steps = 0usize;
