@@ -4,7 +4,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::provider::{OpenAiCompatibleProvider, ProviderError};
 
 const SCHEMA_VERSION: u16 = 2;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
@@ -568,30 +567,78 @@ impl LearningMemoryStore {
     }
 }
 
-pub async fn extract_dialogue_learning(
-    provider: &OpenAiCompatibleProvider,
+pub fn extract_dialogue_learning(
     user_message: &str,
-    existing_memory_index: &str,
-) -> Result<DialogueLearning, ProviderError> {
-    let extraction_input = format!(
-        "{}\n\nLATEST USER MESSAGE (the only source for evidence_quote):\n{}",
-        existing_memory_index, user_message
-    );
-    let raw = provider
-        .complete_with_model(
-            provider.learning_model(),
-            EXTRACTION_PROMPT,
-            &[],
-            &extraction_input,
-            1400,
-            0.1,
-        )
-        .await?;
-    let json = extract_json(&raw).ok_or(ProviderError::InvalidResponse)?;
-    let mut learning: DialogueLearning =
-        serde_json::from_str(json).map_err(|_| ProviderError::InvalidResponse)?;
-    learning.sanitize();
-    Ok(learning)
+    _existing_memory_index: &str,
+) -> DialogueLearning {
+    use std::hash::{Hash, Hasher};
+
+    let message = user_message.trim();
+    let lower = message.to_lowercase();
+    let mut result = DialogueLearning::fallback();
+    let topics = [
+        ("aoi", "aoi"), ("ego", "ego"), ("開発", "software"), ("実装", "software"),
+        ("コード", "software"), ("プログラム", "software"), ("記憶", "memory"),
+        ("学習", "learning"), ("推論", "reasoning"), ("感情", "affect"),
+        ("スマホ", "mobile"), ("android", "mobile"), ("webgpu", "graphics"),
+        ("webgl", "graphics"), ("ゲーム", "game"),
+    ];
+    result.domain_tags = topics.iter()
+        .filter(|(needle, _)| lower.contains(needle))
+        .map(|(_, tag)| (*tag).to_owned())
+        .collect();
+    result.domain_tags.sort();
+    result.domain_tags.dedup();
+    if result.domain_tags.is_empty() { result.domain_tags.push("dialogue".into()); }
+
+    let mut signals = DialogueSignals::default();
+    signals.novelty = if lower.contains("初めて") || lower.contains("新しく") { 0.7 } else { 0.25 };
+    signals.goal_relevance = if lower.contains("目標") || lower.contains("方針") || lower.contains("実装") { 0.85 } else { 0.55 };
+    signals.information_gain = if message.contains('?') || message.contains('？') { 0.45 } else { 0.2 };
+    signals.uncertainty = if message.contains('?') || message.contains('？') { 0.65 } else { 0.35 };
+    signals.urgency = if lower.contains("今すぐ") || lower.contains("至急") { 0.8 } else { 0.0 };
+    signals.obstruction = if lower.contains("できない") || lower.contains("失敗") || lower.contains("問題") { 0.55 } else { 0.0 };
+    signals.progress = if lower.contains("完成") || lower.contains("実装した") { 0.55 } else { 0.0 };
+    signals.social_evidence_confidence = 0.0;
+    signals.observed_distress = 0.0;
+    signals.vulnerability = 0.0;
+    signals.consequence_severity = 0.0;
+    signals.interaction_relevance = 0.0;
+    signals.sanitize();
+    result.signals = signals;
+
+    // Persist only explicitly durable statements. Never infer personal facts from a question.
+    let durable = ["覚えて", "記憶して", "今後は", "これからは", "絶対に", "必ず従", "方針として", "定義する"];
+    if message.chars().count() <= 240 && durable.iter().any(|marker| message.contains(marker))
+        && !contains_sensitive_material(message)
+    {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        message.hash(&mut hasher);
+        let key = format!("user.explicit.{:016x}", hasher.finish());
+        let kind = if message.contains("訂正") || message.contains("変更") {
+            MemoryKind::Correction
+        } else if message.contains("目標") || message.contains("将来") {
+            MemoryKind::Goal
+        } else if message.contains("プロジェクト") || message.contains("開発") || message.contains("AOI") {
+            MemoryKind::Project
+        } else if message.contains("好み") || message.contains("好き") {
+            MemoryKind::Preference
+        } else {
+            MemoryKind::Fact
+        };
+        result.memories.push(MemoryCandidate {
+            key,
+            kind,
+            content: message.to_owned(),
+            evidence_quote: message.to_owned(),
+            tags: result.domain_tags.clone(),
+            confidence: 0.92,
+            importance: 0.85,
+            explicitly_stated: true,
+        });
+    }
+    result.sanitize();
+    result
 }
 
 fn recover_interrupted_write(path: &Path) -> Result<(), String> {
