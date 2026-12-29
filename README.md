@@ -41,7 +41,7 @@ PATHOSは感情ラベルを出す分類器ではなく、出来事を評価し�
 - **Tensor / Autograd**：デコーダーに必要なテンソル演算と逆伝播をAOI独自実装。
 - **Transformer**：因果マスク付きMulti-Head Self-Attention、RoPE、RMSNorm、SwiGLU、残差接続、Embedding共有出力層。
 - **Generation**：Greedy、temperature、top-k、top-p、repetition penalty、EOS停止、コンテキスト上限。
-- **Training**：Next-token cross entropy、AdamW、gradient clipping、warmup、cosine learning-rate decay、コーパスシャッフル。
+- **Training**：Next-token cross entropy、AdamW、gradient clipping、warmup、cosine learning-rate decay、コーパスシャッフル。会話JSONLではユーザー／システム文脈を保持し、assistant応答だけに損失を適用する教師あり会話微調整（SFT）にも対応。
 - **Evaluation**：held-out cross entropyとperplexity。
 - **Checkpoint**：モデル構成・Tokenizer・FP32重み・形式バージョン・整合性チェックを一体保存。temporary file、fsync、atomic renameを使用。
 - **Reasoning**：タスク分類、計画、主分析、チャレンジ分析、創造的探索、統合、反証監査、修正をローカルモデルで実行。
@@ -72,6 +72,24 @@ cargo run -p aoi-llm --bin aoi-train -- train ./corpus/train.txt ./models/aoi.ao
 cargo run -p aoi-llm --bin aoi-train -- evaluate \\
   ./models/aoi.aoi ./corpus/validation.txt
 \`\`\`
+
+会話JSONLでassistant応答だけを学習する場合は、各行を次の形式にします。
+
+```jsonl
+{"messages":[{"role":"system","content":"日本語で正確かつ自然に回答する。"},{"role":"user","content":"AOIとは？"},{"role":"assistant","content":"AOIは独自の認知アーキテクチャを持つAIです。"}]}
+```
+
+```bash
+cargo run -p aoi-llm --bin aoi-train -- train-chat \
+  ./corpus/conversations.jsonl ./models/aoi-chat.aoi \
+  --vocab 4096 --hidden 256 --layers 6 --heads 8 \
+  --context 512 --sequence-length 256 --epochs 3
+
+cargo run -p aoi-llm --bin aoi-train -- evaluate-chat \
+  ./models/aoi-chat.aoi ./corpus/validation.jsonl
+```
+
+学習時は会話全体を因果コンテキストとして使い、assistant本文のトークンだけを教師信号にします。JSONLは最大4 MiB、1会話256メッセージまでです。tool/function roleは誤学習を避けるため拒否します。
 
 ローカル推論サーバーを起動します。
 
