@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::model::{ModelError, NativeTransformer};
+use crate::model::{ModelError, NativeTransformer, QuantizedNativeTransformer};
 use crate::tokenizer::{escape_chat_content, BpeTokenizer, BOS_ID, EOS_ID};
 
 const MAX_CORPUS_BYTES: usize = 32 * 1024 * 1024;
@@ -302,6 +302,68 @@ pub fn train_corpus(
 /// Evaluate a held-out corpus without updating model parameters.
 pub fn evaluate_corpus(
     model: &NativeTransformer,
+    tokenizer: &BpeTokenizer,
+    corpus: &str,
+    sequence_length: usize,
+) -> Result<EvaluationReport, TrainingError> {
+    if corpus.len() > MAX_CORPUS_BYTES {
+        return Err(TrainingError::InvalidConfig(
+            "evaluation corpus exceeds the 32 MiB in-memory limit".into(),
+        ));
+    }
+    if sequence_length == 0 || sequence_length > model.config().max_seq_len {
+        return Err(TrainingError::InvalidConfig(
+            "evaluation sequence length is outside model context".into(),
+        ));
+    }
+    if tokenizer.vocab_size() != model.config().vocab_size {
+        return Err(TrainingError::InvalidConfig(
+            "tokenizer vocabulary size must match model vocabulary size".into(),
+        ));
+    }
+    let mut tokens = Vec::new();
+    for line in corpus.lines() {
+        if !line.trim().is_empty() {
+            tokens.push(BOS_ID);
+            tokens.extend(tokenizer.encode(line));
+            tokens.push(crate::tokenizer::EOS_ID);
+        }
+    }
+    if tokens.len() < 2 {
+        return Err(TrainingError::InsufficientCorpus);
+    }
+    let mut weighted_loss = 0.0f64;
+    let mut tokens_evaluated = 0usize;
+    let mut samples = 0usize;
+    let mut start = 0usize;
+    while start + 1 < tokens.len() {
+        let end = (start + sequence_length + 1).min(tokens.len());
+        let input = &tokens[start..end - 1];
+        let target = &tokens[start + 1..end];
+        if !input.is_empty() {
+            let loss = model.loss(input, target)?;
+            weighted_loss += loss as f64 * input.len() as f64;
+            tokens_evaluated += input.len();
+            samples += 1;
+        }
+        start += sequence_length;
+    }
+    if tokens_evaluated == 0 {
+        return Err(TrainingError::InsufficientCorpus);
+    }
+    let mean_loss = (weighted_loss / tokens_evaluated as f64) as f32;
+    let perplexity = (mean_loss as f64).exp().min(f64::MAX);
+    Ok(EvaluationReport {
+        samples,
+        tokens_evaluated,
+        mean_loss,
+        perplexity,
+    })
+}
+
+/// Evaluate a held-out corpus using the quantized inference-only forward path.
+pub fn evaluate_quantized_corpus(
+    model: &QuantizedNativeTransformer,
     tokenizer: &BpeTokenizer,
     corpus: &str,
     sequence_length: usize,
@@ -745,6 +807,38 @@ mod tests {
     fn chat_sft_rejects_unsupported_tool_roles_instead_of_silently_mislearning() {
         let corpus = r#"{"messages":[{"role":"user","content":"run"},{"role":"tool","content":"done"},{"role":"assistant","content":"done"}]}"#;
         assert!(chat_corpus_text(corpus).is_err());
+    }
+
+    #[test]
+    fn quantized_corpus_evaluation_tracks_fp32_quality() {
+        let corpus = "AOIは独自の知能モデルです。低電力推論を検証します。\n".repeat(3);
+        let tokenizer = BpeTokenizer::train(&corpus, 270).unwrap();
+        let model = NativeTransformer::new(
+            ModelConfig {
+                vocab_size: tokenizer.vocab_size(),
+                hidden_size: 16,
+                num_layers: 1,
+                num_heads: 2,
+                intermediate_size: 32,
+                max_seq_len: 32,
+                rms_norm_epsilon: 1.0e-5,
+            },
+            441,
+        )
+        .unwrap();
+        let fp32 = evaluate_corpus(&model, &tokenizer, &corpus, 16).unwrap();
+        let quantized_model = model.quantized_inference().unwrap();
+        let quantized = evaluate_quantized_corpus(&quantized_model, &tokenizer, &corpus, 16)
+            .unwrap();
+        assert!(quantized.mean_loss.is_finite());
+        assert!(quantized.perplexity.is_finite());
+        assert_eq!(fp32.tokens_evaluated, quantized.tokens_evaluated);
+        assert!(
+            (fp32.mean_loss - quantized.mean_loss).abs() < 0.1,
+            "FP32 loss={} Q8 loss={}",
+            fp32.mean_loss,
+            quantized.mean_loss
+        );
     }
 
     #[test]
