@@ -426,7 +426,7 @@ pub fn analyze(input: &str, history: &[String], learning: &LearningState) -> Cog
     let structure_score = if parsed.clauses.iter().any(|c| c.subject.is_some()) { 0.35 } else { 0.0 };
     let history_score = if history.is_empty() { 0.0 } else { 0.1 };
     let confidence = (0.25 + token_coverage * 0.25 + structure_score + history_score
-        + (learning.reliability("parse") - 0.5) * 0.2).clamp(0.0, 0.9);
+        + (learning.reliability("response_quality") - 0.5) * 0.2).clamp(0.0, 0.9);
     let response = generate_response(&parsed, &knowledge, &inferred_facts, plan.as_ref(), confidence);
     CognitiveResult { parsed, concepts, knowledge, inferred_facts, plan, confidence, response }
 }
@@ -533,4 +533,17 @@ mod tests {
         assert!(state.reliability("response") > 0.5);
         assert_eq!(state.revision_count, 3);
     }
+    #[test]
+    fn learning_calibration_survives_restart() {
+        let path = std::env::temp_dir().join(format!("aoi-native-learning-{}.json",
+            std::process::id()));
+        let mut state = LearningState::open_file(&path).unwrap();
+        state.observe("response_quality", true);
+        state.persist().unwrap();
+        let restored = LearningState::open_file(&path).unwrap();
+        assert_eq!(restored.revision_count, 1);
+        assert!(restored.reliability("response_quality") > 0.5);
+        std::fs::remove_file(path).unwrap();
+    }
+
 }
