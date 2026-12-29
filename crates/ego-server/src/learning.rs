@@ -303,6 +303,7 @@ impl LearningMemoryStore {
                     existing.updated_at_ms = now;
                     existing.source_message_id = source_message_id.to_owned();
                     existing.evidence_quote = candidate.evidence_quote.trim().to_owned();
+                    existing.feedback_rating = None;
                     if !tags.is_empty() {
                         existing.tags = tags;
                     }
@@ -315,6 +316,8 @@ impl LearningMemoryStore {
                     existing.updated_at_ms = now;
                     existing.source_message_id = source_message_id.to_owned();
                     existing.evidence_quote = candidate.evidence_quote.trim().to_owned();
+                    existing.usefulness_feedback = 0.0;
+                    existing.feedback_rating = None;
                     existing.reinforcement_count = existing.reinforcement_count.saturating_add(1);
                 }
                 changed += 1;
