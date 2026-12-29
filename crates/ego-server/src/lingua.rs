@@ -1207,15 +1207,38 @@ fn resolve_references(
     let mut ranked: Vec<(String, f32)> = candidates.into_iter().collect();
     ranked.sort_by(|left, right| right.1.total_cmp(&left.1));
     ranked.truncate(MAX_CANDIDATES);
+    let source_frames = frames.to_vec();
     let mut references = Vec::new();
-    for frame in frames.iter_mut() {
+    for (frame_index, frame) in frames.iter_mut().enumerate() {
+        let mut local_candidates: BTreeMap<String, f32> = ranked.iter().cloned().collect();
+        for (distance, prior_frame) in source_frames.iter().take(frame_index).rev().enumerate() {
+            for argument in &prior_frame.arguments {
+                let value = argument.text.trim().to_owned();
+                if value.len() < 2 || is_pronoun(&value) {
+                    continue;
+                }
+                let role_weight = match argument.role {
+                    SemanticRole::Topic => 5.0,
+                    SemanticRole::Agent => 4.5,
+                    SemanticRole::Theme => 2.5,
+                    SemanticRole::Goal | SemanticRole::Location => 1.7,
+                    _ => 1.2,
+                };
+                let score = role_weight + 2.2 - distance as f32 * 0.35;
+                let entry = local_candidates.entry(value).or_insert(0.0);
+                *entry = entry.max(score);
+            }
+        }
+        let mut local_ranked: Vec<(String, f32)> = local_candidates.into_iter().collect();
+        local_ranked.sort_by(|left, right| right.1.total_cmp(&left.1));
+        local_ranked.truncate(MAX_CANDIDATES);
         for argument in frame.arguments.iter_mut() {
             if !is_pronoun(argument.text.trim()) {
                 continue;
             }
             let expression = argument.text.clone();
-            let best = ranked.first().cloned();
-            let second = ranked.get(1).cloned();
+            let best = local_ranked.first().cloned();
+            let second = local_ranked.get(1).cloned();
             let gap = best.as_ref().map(|item| item.1).unwrap_or(0.0)
                 - second.as_ref().map(|item| item.1).unwrap_or(0.0);
             let accepted = best.as_ref().is_some_and(|item| item.1 >= 4.0)
@@ -1231,18 +1254,14 @@ fn resolve_references(
                     resolved: true,
                 });
             } else {
-                let alternatives: Vec<String> = ranked
-                    .iter()
-                    .take(3)
-                    .map(|(name, _)| name.clone())
-                    .collect();
+                let alternatives: Vec<String> = local_ranked.iter().take(3)
+                    .map(|(name, _)| name.clone()).collect();
                 ambiguities.push(Ambiguity {
                     kind: AmbiguityKind::Coreference,
                     expression: expression.clone(),
-                    alternatives: alternatives.clone(),
+                    alternatives,
                     score_gap: gap,
-                    explanation: "先行詞候補の優位性が不足しているため、照応先を確定しない。"
-                        .into(),
+                    explanation: "先行詞候補の優位性が不足しているため、照応先を確定しない。".into(),
                 });
                 references.push(ReferenceCandidate {
                     expression,
