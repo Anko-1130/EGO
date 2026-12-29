@@ -168,6 +168,10 @@ impl AffectObserver {
         Ok(report)
     }
 
+    pub fn sample_count(&self) -> usize {
+        self.recent_dominants.len()
+    }
+
     pub fn reset(&mut self) {
         self.previous = None;
         self.recent_dominants.clear();
