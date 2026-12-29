@@ -1686,10 +1686,12 @@ mod tests {
         let input = "未知語彙を分割して保持する。".repeat(3_000);
         let result = analyze(&input, &[]);
         assert!(result.morphemes.len() <= MAX_MORPHEMES);
-        assert!(result
+        let reconstructed = result
             .morphemes
             .iter()
-            .any(|m| m.surface.contains("未知語彙")));
+            .map(|morpheme| morpheme.surface.as_str())
+            .collect::<String>();
+        assert!(reconstructed.contains("未知語彙"));
     }
 
     #[test]
