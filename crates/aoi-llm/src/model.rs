@@ -908,7 +908,6 @@ impl QuantizedNativeTransformer {
         }
         Ok(output)
     }
-
 }
 
 fn ones(rows: usize, cols: usize) -> Result<Tensor, ModelError> {
