@@ -8,8 +8,8 @@ use crate::dynamics::{AffectDynamics, DynamicsConfig, DynamicsError};
 use crate::event::{AffectEvent, EventValidationError};
 use crate::model::{AffectState, EmotionChannels};
 use crate::neuro::OutcomeFeedback;
-use crate::MetaCognitiveFeedback;
 use crate::personality::{PersonalityError, PersonalityProfile, PersonalityTraits};
+use crate::MetaCognitiveFeedback;
 
 #[derive(Debug, Clone, Copy)]
 pub struct EngineConfig {
