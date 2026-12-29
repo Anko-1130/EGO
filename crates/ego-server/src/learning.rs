@@ -549,49 +549,44 @@ pub fn extract_dialogue_learning(
         result.domain_tags.push("dialogue".into());
     }
 
-    let mut signals = DialogueSignals::default();
-    signals.novelty = if lower.contains("初めて") || lower.contains("新しく") {
-        0.7
-    } else {
-        0.25
-    };
-    signals.goal_relevance =
-        if lower.contains("目標") || lower.contains("方針") || lower.contains("実装") {
+    let mut signals = DialogueSignals {
+        novelty: if lower.contains("初めて") || lower.contains("新しく") {
+            0.7
+        } else {
+            0.25
+        },
+        goal_relevance: if lower.contains("目標") || lower.contains("方針") || lower.contains("実装") {
             0.85
         } else {
             0.55
-        };
-    signals.information_gain = if message.contains('?') || message.contains('？') {
-        0.45
-    } else {
-        0.2
-    };
-    signals.uncertainty = if message.contains('?') || message.contains('？') {
-        0.65
-    } else {
-        0.35
-    };
-    signals.urgency = if lower.contains("今すぐ") || lower.contains("至急") {
-        0.8
-    } else {
-        0.0
-    };
-    signals.obstruction =
-        if lower.contains("できない") || lower.contains("失敗") || lower.contains("問題") {
+        },
+        information_gain: if message.contains('?') || message.contains('？') {
+            0.45
+        } else {
+            0.2
+        },
+        uncertainty: if message.contains('?') || message.contains('？') {
+            0.65
+        } else {
+            0.35
+        },
+        urgency: if lower.contains("今すぐ") || lower.contains("至急") {
+            0.8
+        } else {
+            0.0
+        },
+        obstruction: if lower.contains("できない") || lower.contains("失敗") || lower.contains("問題") {
             0.55
         } else {
             0.0
-        };
-    signals.progress = if lower.contains("完成") || lower.contains("実装した") {
-        0.55
-    } else {
-        0.0
+        },
+        progress: if lower.contains("完成") || lower.contains("実装した") {
+            0.55
+        } else {
+            0.0
+        },
+        ..DialogueSignals::default()
     };
-    signals.social_evidence_confidence = 0.0;
-    signals.observed_distress = 0.0;
-    signals.vulnerability = 0.0;
-    signals.consequence_severity = 0.0;
-    signals.interaction_relevance = 0.0;
     signals.sanitize();
     result.signals = signals;
 
