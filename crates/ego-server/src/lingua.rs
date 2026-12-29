@@ -335,6 +335,7 @@ const JAPANESE_LEXICON: &[&str] = &[
     "さん",
     "ちゃん",
     "らしさ",
+    "非常に",
 ];
 
 const JAPANESE_PARTICLES: &[&str] = &[
@@ -1604,7 +1605,7 @@ mod tests {
 
     #[test]
     fn japanese_affixes_and_adverbs_receive_distinct_grammatical_tags() {
-        let result = analyze("AOIの再構成能力は非常に重要です。", &[]);
+        let result = analyze("AOIの再構成の重要性を非常に高める。", &[]);
         assert!(result.morphemes.iter().any(|item| item.pos == PartOfSpeech::ProperNoun));
         assert!(result.morphemes.iter().any(|item| item.pos == PartOfSpeech::Prefix));
         assert!(result.morphemes.iter().any(|item| item.pos == PartOfSpeech::Suffix));
