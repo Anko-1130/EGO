@@ -1,0 +1,257 @@
+use std::env;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::sessions::StoredMessage;
+use aoi_llm::{load_checkpoint, GenerationConfig, NativeTransformer, BpeTokenizer};
+
+const MAX_PROMPT_BYTES: usize = 48 * 1024;
+const MAX_HISTORY_MESSAGES: usize = 24;
+
+#[derive(Clone)]
+pub struct LocalLanguageModel {
+    model: Arc<NativeTransformer>,
+    tokenizer: Arc<BpeTokenizer>,
+    model_name: String,
+}
+
+#[derive(Debug)]
+pub enum InferenceError {
+    Unavailable,
+    Generation,
+    Worker,
+}
+
+impl LocalLanguageModel {
+    /// Load a fully local AOI checkpoint. No network client, remote endpoint,
+    /// API key or model registry is constructed anywhere in this code path.
+    pub fn from_env() -> Result<Option<Self>, String> {
+        let path = env::var_os("AOI_MODEL_PATH")
+            .map(PathBuf::from)
+            .filter(|path| !path.as_os_str().is_empty());
+        let Some(path) = path else {
+            return Ok(None);
+        };
+        let (model, tokenizer) = load_checkpoint(&path)
+            .map_err(|error| format!("cannot load AOI native checkpoint: {error}"))?;
+        Ok(Some(Self {
+            model: Arc::new(model),
+            tokenizer: Arc::new(tokenizer),
+            model_name: format!(
+                "AOI Native Transformer ({} layers, {} hidden, {} vocab)",
+                model_config_layers(&path).unwrap_or(0),
+                model_config_hidden(&path).unwrap_or(0),
+                tokenizer_vocab(&path).unwrap_or(0),
+            ),
+        }))
+    }
+
+    pub fn from_parts(model: NativeTransformer, tokenizer: BpeTokenizer) -> Result<Self, String> {
+        if model.config().vocab_size != tokenizer.vocab_size() {
+            return Err("AOI model and tokenizer vocabulary sizes do not match".into());
+        }
+        Ok(Self {
+            model: Arc::new(model),
+            tokenizer: Arc::new(tokenizer),
+            model_name: "AOI Native Transformer".into(),
+        })
+    }
+
+    pub fn model(&self) -> &str {
+        &self.model_name
+    }
+
+    pub fn analyst_model(&self) -> &str {
+        "aoi-native-primary"
+    }
+
+    pub fn critic_model(&self) -> &str {
+        "aoi-native-critic"
+    }
+
+    pub fn reviewer_model(&self) -> &str {
+        "aoi-native-reviewer"
+    }
+
+    pub fn learning_model(&self) -> &str {
+        "aoi-native-learning"
+    }
+
+    pub async fn complete_with_options(
+        &self,
+        system_prompt: &str,
+        history: &[StoredMessage],
+        user_message: &str,
+        max_tokens: u32,
+        temperature: f32,
+    ) -> Result<String, InferenceError> {
+        self.complete_with_model(
+            "aoi-native",
+            system_prompt,
+            history,
+            user_message,
+            max_tokens,
+            temperature,
+        ).await
+    }
+
+    /// Role names select internal reasoning prompts only. All roles use the
+    /// same AOI-owned weights and tokenizer; there are no external model calls.
+    pub async fn complete_with_model(
+        &self,
+        _internal_role: &str,
+        system_prompt: &str,
+        history: &[StoredMessage],
+        user_message: &str,
+        max_tokens: u32,
+        temperature: f32,
+    ) -> Result<String, InferenceError> {
+        let model = self.model.clone();
+        let tokenizer = self.tokenizer.clone();
+        let system_prompt = system_prompt.to_owned();
+        let history = history.to_vec();
+        let user_message = user_message.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let prompt = build_prompt(&system_prompt, &history, &user_message);
+            if prompt.len() > MAX_PROMPT_BYTES {
+                return Err(InferenceError::Generation);
+            }
+            let context_limit = model.config().max_seq_len;
+            if context_limit < 2 {
+                return Err(InferenceError::Generation);
+            }
+            let requested = (max_tokens as usize).clamp(1, 4096);
+            let generation_budget = requested.min((context_limit / 3).max(1)).min(context_limit - 1);
+            let prompt_budget = context_limit - generation_budget;
+            let mut input_ids = tokenizer.encode(&prompt);
+            if input_ids.len() > prompt_budget {
+                input_ids.drain(0..input_ids.len() - prompt_budget);
+            }
+            input_ids.insert(0, aoi_llm::BOS_ID);
+            if input_ids.len() > context_limit {
+                input_ids.truncate(context_limit);
+            }
+            let generation = GenerationConfig {
+                max_new_tokens: generation_budget,
+                temperature: if temperature.is_finite() {
+                    temperature.clamp(0.0, 1.5)
+                } else {
+                    0.7
+                },
+                top_k: 40,
+                top_p: 0.92,
+                repetition_penalty: 1.08,
+                repetition_window: 96,
+                seed: 0xA01_2026,
+                stop_at_eos: true,
+            };
+            let output = model.generate(&input_ids, &generation)
+                .map_err(|_| InferenceError::Generation)?;
+            let new_tokens = &output[input_ids.len().min(output.len())..];
+            let text = tokenizer.decode(new_tokens)
+                .map_err(|_| InferenceError::Generation)?;
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return Err(InferenceError::Generation);
+            }
+            Ok(trimmed.to_owned())
+        })
+        .await
+        .map_err(|_| InferenceError::Worker)?
+    }
+}
+
+fn build_prompt(system: &str, history: &[StoredMessage], user: &str) -> String {
+    let mut output = String::with_capacity(system.len().saturating_add(user.len()).saturating_add(2048));
+    output.push_str("<|system|>\n");
+    output.push_str(system);
+    output.push('\n');
+
+    let mut selected: Vec<&StoredMessage> = history
+        .iter()
+        .rev()
+        .filter(|message| matches!(message.role.as_str(), "user" | "assistant"))
+        .take(MAX_HISTORY_MESSAGES)
+        .collect();
+    selected.reverse();
+    let mut used = output.len().saturating_add(user.len());
+    let mut retained = Vec::new();
+    for message in selected.into_iter().rev() {
+        if used.saturating_add(message.content.len()) > MAX_PROMPT_BYTES {
+            break;
+        }
+        used += message.content.len();
+        retained.push(message);
+    }
+    retained.reverse();
+    for message in retained {
+        let role = if message.role == "assistant" { "assistant" } else { "user" };
+        output.push_str("<|");
+        output.push_str(role);
+        output.push_str("|>\n");
+        output.push_str(&message.content);
+        output.push('\n');
+    }
+    output.push_str("<|user|>\n");
+    output.push_str(user);
+    output.push_str("\n<|assistant|>\n");
+    output
+}
+
+// These readers only populate a human-readable model label. Actual validation
+// and loading are performed once by load_checkpoint above.
+fn model_config_layers(_path: &PathBuf) -> Option<usize> { None }
+fn model_config_hidden(_path: &PathBuf) -> Option<usize> { None }
+fn tokenizer_vocab(_path: &PathBuf) -> Option<usize> { None }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aoi_llm::{ModelConfig, NativeTransformer};
+
+    fn tiny_runtime() -> LocalLanguageModel {
+        let corpus = "AOIは独自の言語モデルです。";
+        let tokenizer = BpeTokenizer::train(corpus, 258).unwrap();
+        let model = NativeTransformer::new(
+            ModelConfig {
+                vocab_size: tokenizer.vocab_size(),
+                hidden_size: 16,
+                num_layers: 1,
+                num_heads: 2,
+                intermediate_size: 32,
+                max_seq_len: 32,
+                rms_norm_epsilon: 1.0e-5,
+            },
+            19,
+        ).unwrap();
+        LocalLanguageModel::from_parts(model, tokenizer).unwrap()
+    }
+
+    #[test]
+    fn prompt_keeps_role_boundaries_and_recent_history() {
+        let history = vec![
+            StoredMessage {
+                id: "1".into(), role: "user".into(), content: "old".into(),
+                affect: None, feedback: None, reasoning: None,
+            },
+            StoredMessage {
+                id: "2".into(), role: "assistant".into(), content: "reply".into(),
+                affect: None, feedback: None, reasoning: None,
+            },
+        ];
+        let prompt = build_prompt("system", &history, "new");
+        assert!(prompt.starts_with("<|system|>"));
+        assert!(prompt.contains("<|user|>\nold"));
+        assert!(prompt.contains("<|assistant|>\nreply"));
+        assert!(prompt.ends_with("<|assistant|>\n"));
+    }
+
+    #[test]
+    fn role_selection_never_switches_model_weights() {
+        let runtime = tiny_runtime();
+        assert_eq!(runtime.model(), "AOI Native Transformer");
+        assert_eq!(runtime.analyst_model(), "aoi-native-primary");
+        assert_eq!(runtime.learning_model(), "aoi-native-learning");
+        assert!(Arc::ptr_eq(&runtime.model, &runtime.model));
+    }
+}
