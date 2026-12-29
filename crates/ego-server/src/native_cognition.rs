@@ -83,6 +83,11 @@ pub enum RelationKind {
     DependsOn,
     Contradicts,
     PartOf,
+    CausedBy,
+    Generates,
+    Requires,
+    Uses,
+    Contains,
     RelatedTo,
 }
 
@@ -493,15 +498,31 @@ fn extract_english_triplet(text: &str) -> (Option<String>, Option<String>, Optio
                 Some(words[then_pos + 1..].join(" ")));
         }
     }
+    let joined = lower.join(" ");
+    for (phrase, relation) in [(" is a type of ", "is_a"), (" is a kind of ", "is_a"),
+        (" is part of ", "part_of"), (" depends on ", "depends_on")] {
+        if let Some(position) = lower.join(" ").find(phrase) {
+            let source = text;
+            let subject = source[..position].trim();
+            let object = source[position + phrase.len()..].trim();
+            if !subject.is_empty() && !object.is_empty() {
+                return (Some(subject.into()), Some(relation.into()), Some(object.into()));
+            }
+        }
+    }
+    let _ = joined;
     for (i, word) in lower.iter().enumerate().skip(1) {
-        if ["is", "are", "was", "were", "causes", "caused", "depends", "contains", "has", "becomes"]
+        if ["is", "are", "was", "were", "causes", "caused", "depends", "contains", "has", "becomes", "requires", "uses"]
             .contains(&word.as_str()) {
             if i + 1 >= words.len() { break; }
             let subject = words[..i].join(" ");
             let relation = match word.as_str() {
                 "causes" | "caused" => "causes",
                 "depends" => "depends_on",
-                "contains" | "has" => "has",
+                "contains" => "contains",
+                "has" => "has",
+                "requires" => "requires",
+                "uses" => "uses",
                 "becomes" => "becomes",
                 _ => "is",
             };
@@ -592,11 +613,16 @@ pub fn form_concepts(parsed: &ParsedUtterance) -> ConceptGraph {
         if let (Some(subject), Some(object)) = (&clause.subject, &clause.object) {
             let predicate = clause.predicate.as_deref().unwrap_or("");
             let kind = if clause.negated { RelationKind::Contradicts }
-                else if predicate.contains("原因") || predicate.contains("ため") { RelationKind::Causes }
-                else if predicate.contains("依存") { RelationKind::DependsOn }
-                else if predicate.contains("一部") || predicate.contains("構成") { RelationKind::PartOf }
+                else if predicate.contains("原因") || predicate == "causes" { RelationKind::Causes }
+                else if predicate == "caused_by" { RelationKind::CausedBy }
+                else if predicate.contains("依存") || predicate == "depends_on" { RelationKind::DependsOn }
+                else if predicate.contains("一部") || predicate.contains("構成") || predicate == "part_of" { RelationKind::PartOf }
                 else if predicate.contains("属性") || predicate.contains("性質") { RelationKind::HasProperty }
-                else if predicate.contains("種類") || predicate.contains("分類") || predicate == "is_a" { RelationKind::IsA }
+                else if predicate.contains("種類") || predicate.contains("分類") || predicate == "is_a" || predicate == "is" { RelationKind::IsA }
+                else if predicate == "generates" { RelationKind::Generates }
+                else if predicate == "requires" { RelationKind::Requires }
+                else if predicate == "uses" { RelationKind::Uses }
+                else if predicate == "contains" || predicate == "has" { RelationKind::Contains }
                 else { RelationKind::RelatedTo };
             graph.relations.insert(Relation { from: concept_id(subject), kind, to: concept_id(object) });
         }
