@@ -360,6 +360,12 @@ fn bounded_control(control: ReasoningControl) -> ReasoningControl {
         curiosity: bounded(control.curiosity),
         alarm: bounded(control.alarm),
         cognitive_tension: bounded(control.cognitive_tension),
+        epistemic_pressure: bounded(control.epistemic_pressure),
+        memory_confidence: bounded(control.memory_confidence),
+        self_monitoring_need: bounded(control.self_monitoring_need),
+        prediction_error: bounded(control.prediction_error),
+        cognitive_load: bounded(control.cognitive_load),
+        attention_precision: bounded(control.attention_precision),
     }
 }
 
@@ -369,12 +375,19 @@ fn drive_requests_deliberation(control: ReasoningControl) -> bool {
         || control.replanning >= 0.58
         || control.exploration >= 0.78
         || control.cognitive_tension >= 0.72
+        || control.epistemic_pressure >= 0.48
+        || control.self_monitoring_need >= 0.62
+        || control.prediction_error >= 0.48
+        || (control.memory_confidence < 0.20 && control.cognitive_load >= 0.35)
 }
 
 fn selected_review_budget(control: ReasoningControl) -> u8 {
     if control.verification >= 0.65
         || control.protection >= 0.65
         || control.cognitive_tension >= 0.78
+        || control.epistemic_pressure >= 0.72
+        || control.self_monitoring_need >= 0.78
+        || control.prediction_error >= 0.72
     {
         MAX_REVIEW_ROUNDS
     } else {
@@ -383,7 +396,14 @@ fn selected_review_budget(control: ReasoningControl) -> u8 {
 }
 
 fn explorer_temperature(control: ReasoningControl) -> f32 {
-    (0.30 + control.exploration * 0.35 + control.curiosity * 0.15).clamp(0.25, 0.8)
+    (0.28
+        + control.exploration * 0.28
+        + control.curiosity * 0.12
+        + control.epistemic_pressure * 0.10
+        + control.attention_precision * 0.08
+        + control.prediction_error * 0.08
+        - control.cognitive_load * 0.12)
+        .clamp(0.25, 0.8)
 }
 
 pub fn complexity_score(text: &str) -> u8 {
