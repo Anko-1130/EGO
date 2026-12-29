@@ -6,8 +6,6 @@
 
 mod qubo;
 
-pub use qubo::{
-    AnnealingConfig, IsingModel, QuboError, QuboModel, QuboSolution, QuboTerm,
-};
+pub use qubo::{AnnealingConfig, IsingModel, QuboError, QuboModel, QuboSolution, QuboTerm};
 
 pub const ENGINE_NAME: &str = "AOI Quantum-Inspired Classical Optimizer";
