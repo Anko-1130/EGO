@@ -547,21 +547,23 @@ impl Tensor {
             }
             Op::CrossEntropy { targets } => {
                 let vocab = parents[0].cols();
-                let mut logits_grad = vec![0.0; rows * vocab];
-                for row in 0..rows {
+                let logits_rows = parents[0].rows();
+                let logits = parents[0].data();
+                let mut logits_grad = vec![0.0; logits_rows * vocab];
+                for row in 0..logits_rows {
                     let base = row * vocab;
-                    let maximum = data[base..base + vocab]
+                    let maximum = logits[base..base + vocab]
                         .iter()
                         .copied()
                         .fold(f32::NEG_INFINITY, f32::max);
-                    let denominator = data[base..base + vocab]
+                    let denominator = logits[base..base + vocab]
                         .iter()
                         .map(|value| (*value - maximum).exp())
                         .sum::<f32>();
                     for col in 0..vocab {
-                        let probability = (data[base + col] - maximum).exp() / denominator;
+                        let probability = (logits[base + col] - maximum).exp() / denominator;
                         logits_grad[base + col] =
-                            (probability - f32::from(col == targets[row])) / rows as f32;
+                            (probability - if col == targets[row] { 1.0 } else { 0.0 }) / rows as f32;
                     }
                 }
                 accumulate(&parents[0], &logits_grad);
