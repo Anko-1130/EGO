@@ -447,11 +447,7 @@ impl LearningMemoryStore {
         Ok(changed)
     }
 
-    fn record_feedback(
-        &mut self,
-        source_message_id: &str,
-        rating: i8,
-    ) -> Result<usize, String> {
+    fn record_feedback(&mut self, source_message_id: &str, rating: i8) -> Result<usize, String> {
         if source_message_id.is_empty() || source_message_id.len() > 64 {
             return Err("invalid source message id".into());
         }
