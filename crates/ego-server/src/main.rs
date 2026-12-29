@@ -67,10 +67,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             "/api/v1/memory/consent/challenge",
             post(api::memory_consent_challenge),
         )
-        .route(
-            "/api/v1/memory/consent",
-            post(api::update_memory_consent),
-        )
+        .route("/api/v1/memory/consent", post(api::update_memory_consent))
         .fallback_service(ServeDir::new(web_dir).append_index_html_on_directories(true))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
         .with_state(state.clone());
