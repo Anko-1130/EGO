@@ -258,12 +258,13 @@ pub(crate) async fn chat(
                 "入力経験を記録できませんでした。",
             )
         })?;
-        let (prompt, affect, control) = build_system_prompt(&core, &learning.signals).map_err(|_| {
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "認知状態を構成できませんでした。",
-            )
-        })?;
+        let (prompt, affect, control) =
+            build_system_prompt(&core, &learning.signals).map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "認知状態を構成できませんでした。",
+                )
+            })?;
         let snapshot = core.snapshot();
         let observation = state
             .affect_observer
@@ -281,7 +282,12 @@ pub(crate) async fn chat(
                     "情動状態を観測できませんでした。",
                 )
             })?;
-        (prompt, affect, control, AffectObservationTelemetry::from(observation))
+        (
+            prompt,
+            affect,
+            control,
+            AffectObservationTelemetry::from(observation),
+        )
     };
     if !memory_context.is_empty() {
         system_prompt.push_str("\n\n");
