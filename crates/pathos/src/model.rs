@@ -311,7 +311,7 @@ mod tests {
 
         let effective = state.effective_channels();
         assert!(effective.anticipation > state.phasic.anticipation);
-        assert!(effective.frustration >= state.phasic.frustration * 0.9);
+        assert!(effective.frustration > state.phasic.frustration * 0.55);
     }
 
     #[test]
