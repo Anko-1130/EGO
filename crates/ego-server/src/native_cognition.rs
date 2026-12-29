@@ -761,32 +761,89 @@ pub fn analyze(input: &str, history: &[String], learning: &LearningState) -> Cog
 
 pub fn generate_response(parsed: &ParsedUtterance, kb: &KnowledgeBase,
     inferred: &[Proposition], plan: Option<&Plan>, confidence: f32) -> String {
+    if parsed.language == Language::English {
+        return generate_english_response(parsed, kb, inferred, plan, confidence);
+    }
+    let contradictions = detect_contradictions(&kb.facts);
+    let mut parts = Vec::new();
     match parsed.intent {
-        Intent::Greeting => "こんにちは。入力を受け取り、ローカルの言語解析・意味表現を開始しました。".into(),
+        Intent::Greeting => parts.push("こんにちは。入力を文脈と意味構造に分解しました。".to_owned()),
         Intent::Question => {
             if let Some(fact) = kb.facts.first() {
-                format!("文中から「{}」と「{}」の関係を抽出しました。現時点で確認できる根拠は入力文そのものです。外部知識で未確認の事実を補わず、確信度は {:.0}% と評価しています。",
-                    fact.subject, fact.object, confidence * 100.0)
+                parts.push(format!("質問内の命題として「{} — {} — {}」を抽出しました。",
+                    fact.subject, fact.relation, fact.object));
             } else {
-                format!("質問として解析しましたが、対象と関係を命題として確定できませんでした。前提を追加すれば検証可能な形に分解できます（解析確信度 {:.0}%）。", confidence * 100.0)
+                parts.push("質問として認識しましたが、対象・関係を十分に特定できませんでした。".into());
             }
         }
         Intent::Request => {
+            parts.push(format!("目標を「{}」として解釈しました。", parsed.goals.first().map(String::as_str).unwrap_or("未特定")));
             if let Some(plan) = plan {
-                let steps = plan.steps.iter().map(|s| format!("{}. {}", s.id + 1, s.description)).collect::<Vec<_>>().join("。");
-                format!("要求を計画対象として表現しました。暫定手順は次の通りです。{}。制約は保持し、未解決の条件を実行済みとは扱いません。", steps)
-            } else { "要求を認識しましたが、計画化できる目標を抽出できませんでした。".into() }
+                let steps = plan.steps.iter().map(|s| format!("{}. {}", s.id + 1, s.description))
+                    .collect::<Vec<_>>().join("。");
+                parts.push(format!("依存関係を考慮した初期計画です。{}", steps));
+            }
         }
-        Intent::Correction => "訂正候補として扱います。既存知識との不一致を確認し、根拠が一致した場合にのみ更新します。".into(),
+        Intent::Correction => parts.push("訂正として扱います。既存の命題と根拠を比較し、矛盾があれば保留状態にします。".into()),
         Intent::Assertion => {
             if let Some(fact) = kb.facts.first() {
-                format!("入力から命題「{} — {} — {}」を形成しました。これは発話由来の候補知識であり、外部検証済みの事実ではありません。導出候補は {} 件です。",
-                    fact.subject, fact.relation, fact.object, inferred.len())
-            } else { "発話を受け取りました。文構造を抽出できる情報が不足しているため、現段階では知識として確定しません。".into() }
+                parts.push(format!("命題「{} — {} — {}」を候補知識として表現しました。根拠は入力文であり、独立検証済みではありません。",
+                    fact.subject, fact.relation, fact.object));
+            } else {
+                parts.push("発話を解析しましたが、確定可能な命題は抽出できませんでした。".into());
+            }
         }
-        Intent::Unknown => "入力が空、または解析対象を特定できませんでした。".into(),
+        Intent::Unknown => parts.push("解析対象の入力がありません。".into()),
+    }
+    if !parsed.references.is_empty() {
+        let refs = parsed.references.iter().map(|r| format!("「{}」を「{}」として解釈", r.expression, r.antecedent))
+            .collect::<Vec<_>>().join("、");
+        parts.push(format!("照応解決: {}。", refs));
+    }
+    if !inferred.is_empty() {
+        let facts = inferred.iter().take(3).map(|f| format!("{} {} {}", f.subject, f.relation, f.object))
+            .collect::<Vec<_>>().join("、");
+        parts.push(format!("規則から導出した候補: {}。", facts));
+    }
+    if !contradictions.is_empty() {
+        parts.push(format!("注意: 入力内に相反する命題を{}組検出したため、真偽を確定せず矛盾として保持します。", contradictions.len()));
+    }
+    parts.push(format!("解析確信度の暫定値は{:.0}%です。これは文構造の確からしさであり、命題の真実性を示す値ではありません。", confidence * 100.0));
+    parts.join("")
+}
+
+fn generate_english_response(parsed: &ParsedUtterance, kb: &KnowledgeBase,
+    inferred: &[Proposition], plan: Option<&Plan>, confidence: f32) -> String {
+    match parsed.intent {
+        Intent::Greeting => "Hello. I have parsed the input into contextual and semantic structures.".into(),
+        Intent::Question => {
+            if let Some(fact) = kb.facts.first() {
+                format!("I extracted the proposition “{} — {} — {}” from the question. Its current evidence is the supplied text; it has not been independently verified. Parse confidence: {:.0}%.",
+                    fact.subject, fact.relation, fact.object, confidence * 100.0)
+            } else {
+                format!("I recognized a question, but could not identify a sufficiently complete subject–relation structure. Parse confidence: {:.0}%.",
+                    confidence * 100.0)
+            }
+        }
+        Intent::Request => {
+            let goal = parsed.goals.first().map(String::as_str).unwrap_or("unspecified goal");
+            let steps = plan.map(|p| p.steps.iter().map(|s| format!("{}. {}", s.id + 1, s.description))
+                .collect::<Vec<_>>().join("\n")).unwrap_or_default();
+            format!("I interpreted the goal as: {goal}\nProposed dependency-aware plan:\n{steps}\nNo task is considered completed without an explicit outcome.")
+        }
+        Intent::Correction => "I will treat this as a correction candidate and compare it with existing propositions and their evidence. Conflicts remain unresolved until evidence supports a revision.".into(),
+        Intent::Assertion => {
+            if let Some(fact) = kb.facts.first() {
+                format!("I represented “{} — {} — {}” as a candidate proposition. The source is your statement, not independent verification. I derived {} additional candidate(s).",
+                    fact.subject, fact.relation, fact.object, inferred.len())
+            } else {
+                "I parsed the statement, but could not extract a sufficiently grounded proposition.".into()
+            }
+        }
+        Intent::Unknown => "There is no input to analyze.".into(),
     }
 }
+
 
 fn _assert_bounded() {
     debug_assert!(MAX_CONCEPTS <= 512);
