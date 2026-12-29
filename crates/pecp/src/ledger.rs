@@ -429,8 +429,18 @@ impl ExperienceRecord {
         self.actual_outcome_valence
     }
 
+    /// Forecast supplied before memory influence.
     pub fn predicted_outcome_valence(&self) -> f32 {
         self.source_context.expected_outcome_valence
+    }
+
+    /// Forecast actually consumed by PATHOS after bounded memory influence.
+    pub fn effective_predicted_outcome_valence(&self) -> f32 {
+        self.effective_context.expected_outcome_valence
+    }
+
+    pub fn effective_forecast_confidence(&self) -> f32 {
+        self.effective_context.forecast_confidence
     }
 
     pub fn source_context(&self) -> AppraisalContext {
@@ -443,6 +453,24 @@ impl ExperienceRecord {
 
     pub fn event(&self) -> AffectEvent {
         self.event.clone().into()
+    }
+
+    /// Reconstruct the original validated input for deterministic replay of
+    /// derived memory indices. No data is inferred from the memory-adjusted
+    /// context or from later observations.
+    pub fn as_input(&self) -> ExperienceInput {
+        ExperienceInput {
+            event: self.event(),
+            context: self.source_context(),
+            domain_tags: self.domain_tags.clone(),
+            actual_outcome_valence: self.actual_outcome_valence,
+            predicted_risk: self.predicted_risk,
+            actual_risk: self.actual_risk,
+            explored: self.explored,
+            verified: self.verified,
+            continued_after_obstruction: self.continued_after_obstruction,
+            replanned: self.replanned,
+        }
     }
 
     pub fn predicted_risk(&self) -> f32 {

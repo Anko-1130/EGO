@@ -2,9 +2,11 @@ use std::collections::VecDeque;
 use std::path::Path;
 
 use pathos::{
-    AffectEngine, AffectSnapshot, EmotionChannels, EngineError, IngestResult, OutcomeFeedback,
+    AffectEngine, AffectSnapshot, EmotionChannels, EngineError, IngestResult,
+    MetaCognitiveFeedback, OutcomeFeedback,
 };
 
+use crate::hippocampus::{HippocampalMemory, HippocampalSnapshot};
 use crate::ledger::{
     AffectVector, ExperienceInput, ExperienceLedger, ExperienceRecord, LedgerError,
     MemoryRecallStats,
@@ -32,6 +34,7 @@ pub struct PecpCore {
     affect: AffectEngine,
     ledger: ExperienceLedger,
     memory: AssociativeMemory,
+    hippocampus: HippocampalMemory,
     reflection: SelfReflection,
     history_window: VecDeque<ExperienceRecord>,
     last_assessment: SelfAssessment,
@@ -51,11 +54,17 @@ impl PecpCore {
         let mut affect = AffectEngine::default();
         let mut history_window = VecDeque::with_capacity(reflection.window_size);
         let mut last_assessment = reflection.evaluate(&[]);
+        let mut hippocampus = HippocampalMemory::default();
 
         // Rebuild affect, personality, and mood from the verified immutable
         // journal. The stored effective context makes replay independent from
         // future changes to the associative recall algorithm.
         for record in ledger.records() {
+            // Re-run the same pre-event hippocampal retrieval against the
+            // reconstructed prior PATHOS state. This restores replay telemetry
+            // and reconsolidation diagnostics, not just the affect snapshot.
+            let replay_input = record.as_input();
+            hippocampus.replay(&replay_input, affect.snapshot().state.effective_channels());
             affect.prime_from_memory(
                 record.memory_affect().to_channels(),
                 record.memory_stats().confidence,
@@ -73,6 +82,15 @@ impl PecpCore {
                 actual_valence: record.actual_outcome_valence(),
                 confidence: event.reliability * event.outcome_confidence,
             })?;
+            affect.observe_metacognitive_feedback(MetaCognitiveFeedback {
+                predicted_valence: effective_context.expected_outcome_valence,
+                actual_valence: record.actual_outcome_valence(),
+                forecast_confidence: effective_context.forecast_confidence,
+                observation_confidence: event.reliability * event.outcome_confidence,
+                predicted_risk: record.predicted_risk(),
+                actual_risk: record.actual_risk(),
+            })?;
+            hippocampus.observe_record(record);
             history_window.push_back(record.clone());
             while history_window.len() > reflection.window_size {
                 history_window.pop_front();
@@ -86,6 +104,7 @@ impl PecpCore {
             affect,
             ledger,
             memory: AssociativeMemory::default(),
+            hippocampus,
             reflection,
             history_window,
             last_assessment,
@@ -113,8 +132,43 @@ impl PecpCore {
             &input,
             prior_snapshot.state.effective_channels(),
         );
-        let effective_context = recall.influence_context(input.context);
-        staged_affect.prime_from_memory(recall.remembered_affect(), recall.summary.confidence)?;
+        let hippocampal_recall = self
+            .hippocampus
+            .replay(&input, prior_snapshot.state.effective_channels());
+        let mut memory_stats = recall.summary;
+        let associative_confidence = memory_stats.confidence;
+        let hippocampal_confidence = hippocampal_recall.confidence;
+        let memory_confidence =
+            (1.0 - (1.0 - associative_confidence) * (1.0 - hippocampal_confidence)).clamp(0.0, 1.0);
+        let memory_affect = blend_affect(
+            recall.remembered_affect(),
+            hippocampal_recall.remembered_affect(),
+            associative_confidence,
+            hippocampal_confidence,
+        );
+        let total_memory_weight = associative_confidence + hippocampal_confidence;
+        if total_memory_weight > f32::EPSILON {
+            memory_stats.remembered_outcome_valence = ((memory_stats.remembered_outcome_valence
+                * associative_confidence
+                + hippocampal_recall.remembered_outcome_valence * hippocampal_confidence)
+                / total_memory_weight)
+                .clamp(-1.0, 1.0);
+            memory_stats.prediction_calibration = ((memory_stats.prediction_calibration
+                * associative_confidence
+                + hippocampal_recall.prediction_calibration * hippocampal_confidence)
+                / total_memory_weight)
+                .clamp(0.0, 1.0);
+        }
+        memory_stats.confidence = memory_confidence;
+        // Keep this legacy field semantically accurate: it counts episodic
+        // records, while semantic prototypes are exposed separately.
+        memory_stats.matched_records = memory_stats
+            .matched_records
+            .saturating_add(hippocampal_recall.matched_episodes);
+
+        let effective_context =
+            recall.influence_context(hippocampal_recall.influence_context(input.context));
+        staged_affect.prime_from_memory(memory_affect, memory_confidence)?;
 
         match staged_affect.ingest_with_context(input.event.clone(), effective_context)? {
             IngestResult::Applied(_) => {}
@@ -127,11 +181,18 @@ impl PecpCore {
             actual_valence: input.actual_outcome_valence,
             confidence: input.event.reliability * input.event.outcome_confidence,
         })?;
+        staged_affect.observe_metacognitive_feedback(MetaCognitiveFeedback {
+            predicted_valence: effective_context.expected_outcome_valence,
+            actual_valence: input.actual_outcome_valence,
+            forecast_confidence: effective_context.forecast_confidence,
+            observation_confidence: input.event.reliability * input.event.outcome_confidence,
+            predicted_risk: input.predicted_risk,
+            actual_risk: input.actual_risk,
+        })?;
 
-        let memory_stats = recall.summary;
         let affect =
             AffectVector::from_channels(staged_affect.snapshot().state.effective_channels());
-        let memory_affect = AffectVector::from_channels(recall.remembered_affect());
+        let memory_affect = AffectVector::from_channels(memory_affect);
         let record = ExperienceRecord::from_input(
             &input,
             effective_context,
@@ -150,10 +211,14 @@ impl PecpCore {
         let assessment = self.reflection.evaluate(&history);
         let personality_updated = Self::apply_reflection(&mut staged_affect, &assessment)?;
 
+        let mut staged_hippocampus = self.hippocampus.clone();
+        staged_hippocampus.observe_record(&record);
+
         // Append is the commit point. File-backed ledgers sync_data before
-        // returning; a storage failure leaves the live affect state untouched.
+        // returning; a storage failure leaves all live cognitive state untouched.
         self.ledger.append(record)?;
         self.affect = staged_affect;
+        self.hippocampus = staged_hippocampus;
         self.history_window = staged_history;
         self.last_assessment = assessment;
 
@@ -194,6 +259,10 @@ impl PecpCore {
 
     pub fn record_count(&self) -> usize {
         self.ledger.len()
+    }
+
+    pub fn hippocampal_snapshot(&self) -> HippocampalSnapshot {
+        self.hippocampus.snapshot()
     }
 
     pub fn ledger_head_hash(&self) -> &str {
@@ -254,6 +323,33 @@ impl From<EngineError> for CoreError {
 impl From<pathos::PersonalityError> for CoreError {
     fn from(value: pathos::PersonalityError) -> Self {
         Self::Personality(value)
+    }
+}
+
+fn blend_affect(
+    left: EmotionChannels,
+    right: EmotionChannels,
+    left_weight: f32,
+    right_weight: f32,
+) -> EmotionChannels {
+    let total = left_weight + right_weight;
+    if !total.is_finite() || total <= f32::EPSILON {
+        return EmotionChannels::ZERO;
+    }
+    EmotionChannels {
+        curiosity: ((left.curiosity * left_weight + right.curiosity * right_weight) / total)
+            .clamp(0.0, 1.0),
+        boredom: ((left.boredom * left_weight + right.boredom * right_weight) / total)
+            .clamp(0.0, 1.0),
+        alarm: ((left.alarm * left_weight + right.alarm * right_weight) / total).clamp(0.0, 1.0),
+        frustration: ((left.frustration * left_weight + right.frustration * right_weight) / total)
+            .clamp(0.0, 1.0),
+        satisfaction: ((left.satisfaction * left_weight + right.satisfaction * right_weight)
+            / total)
+            .clamp(0.0, 1.0),
+        anticipation: ((left.anticipation * left_weight + right.anticipation * right_weight)
+            / total)
+            .clamp(0.0, 1.0),
     }
 }
 
@@ -380,7 +476,7 @@ mod tests {
     }
 
     #[test]
-    fn persisted_ledger_replays_affect_and_personality() {
+    fn persisted_ledger_replays_affect_personality_and_hippocampal_index() {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -389,21 +485,76 @@ mod tests {
             "ego-pecp-replay-{}-{unique}.jsonl",
             std::process::id()
         ));
-        let original = {
+        let (original, original_hippocampus) = {
             let mut pecp = PecpCore::open_file(&path, 100).unwrap();
-            for index in 0..12 {
-                pecp.process_experience(experience(&format!("e{index}"), index + 1))
-                    .unwrap();
+            for index in 0..24 {
+                let mut item = experience(&format!("e{index}"), index + 1);
+                item.domain_tags = if index % 3 == 0 {
+                    vec!["reasoning".into(), "mathematics".into()]
+                } else {
+                    vec!["reasoning".into(), "planning".into()]
+                };
+                item.actual_outcome_valence = if index % 4 == 0 { -0.7 } else { 0.7 };
+                item.context.expected_outcome_valence = 0.2;
+                pecp.process_experience(item).unwrap();
             }
-            pecp.snapshot()
+            (pecp.snapshot(), pecp.hippocampal_snapshot())
         };
         {
             let restored = PecpCore::open_file(&path, 100).unwrap();
-            assert_eq!(restored.record_count(), 12);
+            assert_eq!(restored.record_count(), 24);
             assert_eq!(restored.snapshot(), original);
+            assert_eq!(restored.hippocampal_snapshot(), original_hippocampus);
             assert!(restored.verify_memory().is_ok());
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn reliable_forecast_misses_raise_metacognitive_monitoring_need() {
+        let mut pecp = PecpCore::in_memory(20).unwrap();
+        let mut item = experience("overconfident", 1_000);
+        item.context.expected_outcome_valence = 0.95;
+        item.context.forecast_confidence = 0.98;
+        item.actual_outcome_valence = -0.95;
+        item.event.outcome_confidence = 1.0;
+        pecp.process_experience(item).unwrap();
+
+        let meta = pecp.snapshot().state.neuro.metacognition;
+        assert!(meta.confidence_bias > 0.0);
+        assert!(meta.confidence_calibration_error > 0.2);
+        assert!(meta.self_monitoring_need > 0.5);
+        assert_eq!(meta.observations, 1);
+    }
+
+    #[test]
+    fn hippocampal_replay_and_semantic_consolidation_are_connected() {
+        let mut pecp = PecpCore::in_memory(200).unwrap();
+        for index in 0..20 {
+            let mut item = experience(&format!("episode-{index}"), index + 1);
+            item.domain_tags = vec!["shared-domain".into()];
+            item.event.novelty = 0.9;
+            item.event.information_gain = 0.9;
+            item.actual_outcome_valence = if index % 2 == 0 { -0.5 } else { 0.7 };
+            pecp.process_experience(item).unwrap();
+        }
+        let before = pecp.hippocampal_snapshot();
+        assert!(before.working_traces > 0);
+        assert!(before.episodic_traces > 0);
+        assert!(before.semantic_concepts > 0);
+
+        let mut next = experience("episode-next", 21);
+        next.domain_tags = vec!["shared-domain".into()];
+        let result = pecp.process_experience(next).unwrap();
+        match result {
+            ExperienceProcessResult::Applied { memory, .. } => {
+                assert!(memory.matched_records > 0);
+                assert!(memory.confidence > 0.0);
+            }
+            ExperienceProcessResult::Duplicate { .. } => panic!("unexpected duplicate"),
+        }
+        let after = pecp.hippocampal_snapshot();
+        assert!(after.last_replay_count > 0);
     }
 
     #[test]

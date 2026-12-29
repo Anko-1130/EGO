@@ -1,4 +1,5 @@
 use crate::appraisal::AppraisalResult;
+use crate::cognition::{HierarchicalPredictionState, MetaCognitiveFeedback, MetaCognitiveState};
 use crate::context::AppraisalContext;
 use crate::event::AffectEvent;
 use crate::model::{finite_unit, lerp};
@@ -81,6 +82,10 @@ impl OutcomeFeedback {
 pub struct NeuroState {
     pub homeostasis: HomeostaticState,
     pub modulators: NeuromodulatorState,
+    /// Four-level top-down / bottom-up prediction hierarchy.
+    pub predictive: HierarchicalPredictionState,
+    /// Confidence calibration and self-monitoring state.
+    pub metacognition: MetaCognitiveState,
     /// Smoothed signed confidence-weighted reward prediction error in [-1, 1].
     pub reward_prediction_error: f32,
     /// Precision-weighted surprise from the latest accepted observation.
@@ -92,6 +97,8 @@ impl Default for NeuroState {
         Self {
             homeostasis: HomeostaticState::default(),
             modulators: NeuromodulatorState::default(),
+            predictive: HierarchicalPredictionState::default(),
+            metacognition: MetaCognitiveState::default(),
             reward_prediction_error: 0.0,
             precision_weighted_surprise: 0.0,
         }
@@ -102,12 +109,24 @@ impl NeuroState {
     /// Apply prior internal gains before the new event updates those gains.
     /// This prevents an observation from amplifying itself.
     pub(crate) fn modulate_appraisal(&self, mut appraisal: AppraisalResult) -> AppraisalResult {
-        let attention = 0.8 + 0.4 * finite_unit(self.modulators.attention_precision);
-        let alerting = 0.8 + 0.4 * finite_unit(self.modulators.alerting_gain);
+        let meta = self.metacognition;
+        let attention = (0.8
+            + 0.4 * finite_unit(self.modulators.attention_precision)
+            + 0.08 * finite_unit(meta.metacognitive_confidence))
+        .clamp(0.8, 1.28);
+        let alerting = (0.8
+            + 0.4 * finite_unit(self.modulators.alerting_gain)
+            + 0.10 * finite_unit(meta.self_monitoring_need))
+        .clamp(0.8, 1.30);
         let reward = 0.8 + 0.4 * finite_unit(self.modulators.reward_learning);
 
         appraisal.impulses.curiosity = finite_unit(appraisal.impulses.curiosity * attention);
-        appraisal.impulses.alarm = finite_unit(appraisal.impulses.alarm * alerting);
+        appraisal.impulses.alarm = finite_unit(
+            appraisal.impulses.alarm * alerting + 0.06 * finite_unit(meta.self_monitoring_need),
+        );
+        appraisal.impulses.anticipation = finite_unit(
+            appraisal.impulses.anticipation + 0.05 * finite_unit(meta.self_monitoring_need),
+        );
         appraisal.impulses.frustration =
             finite_unit(appraisal.impulses.frustration * (0.9 + 0.2 * alerting));
         appraisal.impulses.satisfaction = finite_unit(appraisal.impulses.satisfaction * reward);
@@ -125,13 +144,20 @@ impl NeuroState {
         context: &AppraisalContext,
         appraisal: &AppraisalResult,
     ) {
+        let hierarchical_surprise = self.predictive.observe(event, context);
         let risk = event.threat_estimate * event.potential_impact;
-        let uncertainty = event.uncertainty * (1.0 - context.forecast_confidence);
-        let surprise = event.prediction_error * event.reliability;
-        let cognitive_load = (0.40 * appraisal.dimension_targets.arousal
-            + 0.20 * event.uncertainty
-            + 0.20 * appraisal.impulses.frustration
-            + 0.20 * appraisal.impulses.alarm)
+        let forecast_uncertainty = event.uncertainty * (1.0 - context.forecast_confidence);
+        let uncertainty = (0.75 * forecast_uncertainty
+            + 0.25 * self.predictive.mean_absolute_error
+            + 0.10 * self.metacognition.self_monitoring_need)
+            .clamp(0.0, 1.0);
+        let surprise =
+            (0.65 * event.prediction_error + 0.35 * hierarchical_surprise) * event.reliability;
+        let cognitive_load = (0.36 * appraisal.dimension_targets.arousal
+            + 0.18 * event.uncertainty
+            + 0.18 * appraisal.impulses.frustration
+            + 0.18 * appraisal.impulses.alarm
+            + 0.10 * self.metacognition.self_monitoring_need)
             .clamp(0.0, 1.0);
         let exploration_need = (context.information_gap
             * (1.0 - context.learning_progress)
@@ -140,13 +166,18 @@ impl NeuroState {
             + 0.15 * appraisal.impulses.boredom)
             .clamp(0.0, 1.0);
         let stability_need = (0.55 * risk + 0.45 * uncertainty).clamp(0.0, 1.0);
-        let attention_target = (0.25 * event.reliability
-            + 0.30 * event.novelty
-            + 0.25 * context.information_gap
-            + 0.20 * context.learnability)
+        let attention_target = (0.20 * event.reliability
+            + 0.25 * event.novelty
+            + 0.20 * context.information_gap
+            + 0.15 * context.learnability
+            + 0.20 * self.predictive.hierarchy_confidence)
             .clamp(0.0, 1.0);
-        let alerting_target =
-            (0.45 + 0.25 * surprise + 0.20 * uncertainty + 0.10 * stability_need).clamp(0.0, 1.0);
+        let alerting_target = (0.40
+            + 0.22 * surprise
+            + 0.18 * uncertainty
+            + 0.10 * stability_need
+            + 0.10 * self.metacognition.self_monitoring_need)
+            .clamp(0.0, 1.0);
 
         self.homeostasis.cognitive_load =
             lerp(self.homeostasis.cognitive_load, cognitive_load, 0.20);
@@ -172,6 +203,11 @@ impl NeuroState {
         let prediction_error = ((feedback.actual_valence - feedback.predicted_valence) * 0.5)
             .clamp(-1.0, 1.0)
             * finite_unit(feedback.confidence);
+        self.predictive.observe_outcome(
+            feedback.predicted_valence,
+            feedback.actual_valence,
+            feedback.confidence,
+        );
         self.reward_prediction_error =
             lerp(self.reward_prediction_error, prediction_error, 0.35).clamp(-1.0, 1.0);
         let learning_target = (0.35 + 0.65 * prediction_error.abs()).clamp(0.0, 1.0);
@@ -180,6 +216,15 @@ impl NeuroState {
         self.precision_weighted_surprise =
             finite_unit(self.precision_weighted_surprise.max(prediction_error.abs()));
         prediction_error
+    }
+
+    /// Compare forecast confidence with independently observed outcome and
+    /// risk calibration. The feedback must be validated by the PECP pipeline.
+    pub(crate) fn observe_metacognition(
+        &mut self,
+        feedback: MetaCognitiveFeedback,
+    ) -> Result<(), &'static str> {
+        self.metacognition.observe(feedback)
     }
 
     /// Relax internal regulatory signals during inactivity without snapping
@@ -207,6 +252,8 @@ impl NeuroState {
             relax_signed(self.reward_prediction_error, 0.0, elapsed_ms, 45_000);
         self.precision_weighted_surprise =
             relax(self.precision_weighted_surprise, 0.0, elapsed_ms, 20_000);
+        self.predictive.advance(elapsed_ms);
+        self.metacognition.advance(elapsed_ms);
     }
 }
 

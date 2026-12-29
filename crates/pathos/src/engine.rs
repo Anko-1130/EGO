@@ -9,6 +9,7 @@ use crate::event::{AffectEvent, EventValidationError};
 use crate::model::{AffectState, EmotionChannels};
 use crate::neuro::OutcomeFeedback;
 use crate::personality::{PersonalityError, PersonalityProfile, PersonalityTraits};
+use crate::MetaCognitiveFeedback;
 
 #[derive(Debug, Clone, Copy)]
 pub struct EngineConfig {
@@ -56,6 +57,7 @@ pub enum EngineError {
     InvalidPersonality(PersonalityError),
     InvalidMemoryFeedback(&'static str),
     InvalidOutcomeFeedback(&'static str),
+    InvalidMetaCognitiveFeedback(&'static str),
     Dynamics(DynamicsError),
 }
 
@@ -70,6 +72,9 @@ impl std::fmt::Display for EngineError {
             }
             Self::InvalidOutcomeFeedback(field) => {
                 write!(formatter, "invalid outcome feedback field '{field}'")
+            }
+            Self::InvalidMetaCognitiveFeedback(field) => {
+                write!(formatter, "invalid metacognitive feedback field '{field}'")
             }
             Self::Dynamics(error) => write!(formatter, "{error}"),
         }
@@ -284,6 +289,21 @@ impl AffectEngine {
         self.state.dimensions.arousal =
             (self.state.dimensions.arousal + prediction_error.abs() * 0.08).clamp(0.0, 1.0);
         Ok(prediction_error)
+    }
+
+    /// Update confidence calibration and self-monitoring from PECP-validated
+    /// outcome evidence. Invalid feedback is rejected before internal state moves.
+    pub fn observe_metacognitive_feedback(
+        &mut self,
+        feedback: MetaCognitiveFeedback,
+    ) -> Result<(), EngineError> {
+        feedback
+            .validate()
+            .map_err(EngineError::InvalidMetaCognitiveFeedback)?;
+        self.state
+            .neuro
+            .observe_metacognition(feedback)
+            .map_err(EngineError::InvalidMetaCognitiveFeedback)
     }
 
     /// Prime the sustained affect episode from a bounded associative-memory

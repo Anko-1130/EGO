@@ -157,6 +157,16 @@ pub enum ReasonCode {
     VerificationPressure,
 }
 
+/// Explainable interactions among simultaneously active affect channels.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct EmotionInteractionProfile {
+    pub cautious_curiosity: f32,
+    pub ambivalence: f32,
+    pub productive_frustration: f32,
+    pub replan_pressure: f32,
+    pub consolidation_readiness: f32,
+}
+
 /// Full internal affect state, split into transient, episode, and baseline layers.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AffectState {
@@ -190,9 +200,46 @@ impl Default for AffectState {
 }
 
 impl AffectState {
-    /// Weighted state consumed by drive generation.
+    /// Weighted and interaction-resolved state consumed by drive generation.
+    /// Co-activation is retained as ambivalence or cautious curiosity rather
+    /// than treating emotions as mutually exclusive alternatives.
     pub fn effective_channels(&self) -> EmotionChannels {
-        EmotionChannels::mix(self.phasic, self.episode, self.mood_baseline)
+        let mut mixed = EmotionChannels::mix(self.phasic, self.episode, self.mood_baseline);
+        let interactions = self.interaction_profile();
+        mixed.curiosity = finite_unit(
+            mixed.curiosity
+                * (1.0 - 0.12 * mixed.alarm * (1.0 - finite_unit(self.dimensions.agency)))
+                + 0.04 * interactions.productive_frustration,
+        );
+        mixed.anticipation =
+            finite_unit(mixed.anticipation + 0.08 * interactions.cautious_curiosity);
+        mixed.frustration = finite_unit(
+            mixed.frustration * (1.0 - 0.08 * interactions.consolidation_readiness)
+                + 0.08 * interactions.replan_pressure
+                + 0.04 * interactions.ambivalence,
+        );
+        mixed
+    }
+
+    /// Explainable coupling signals for simultaneous affective channels.
+    pub fn interaction_profile(&self) -> EmotionInteractionProfile {
+        let mixed = EmotionChannels::mix(self.phasic, self.episode, self.mood_baseline);
+        let uncertainty = finite_unit(self.dimensions.uncertainty);
+        let confidence = finite_unit(self.evidence_confidence);
+        let cognitive_load = finite_unit(self.neuro.homeostasis.cognitive_load);
+        EmotionInteractionProfile {
+            cautious_curiosity: finite_unit(mixed.curiosity * mixed.alarm * uncertainty),
+            ambivalence: finite_unit(
+                mixed.satisfaction.min(mixed.frustration) * (1.0 - confidence),
+            ),
+            productive_frustration: finite_unit(
+                mixed.frustration * mixed.curiosity * self.neuro.modulators.attention_precision,
+            ),
+            replan_pressure: finite_unit(mixed.frustration * mixed.boredom),
+            consolidation_readiness: finite_unit(
+                mixed.satisfaction * confidence * (1.0 - cognitive_load),
+            ),
+        }
     }
 
     /// Consolidate a small, externally evaluated affective tendency into baseline.
@@ -226,6 +273,44 @@ pub(crate) fn lerp(start: f32, end: f32, amount: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simultaneous_emotions_produce_explainable_interactions() {
+        let state = AffectState {
+            phasic: EmotionChannels {
+                curiosity: 0.8,
+                alarm: 0.8,
+                frustration: 0.7,
+                satisfaction: 0.6,
+                boredom: 0.5,
+                ..EmotionChannels::ZERO
+            },
+            dimensions: AffectDimensions {
+                uncertainty: 0.9,
+                agency: 0.2,
+                ..AffectDimensions::resting()
+            },
+            evidence_confidence: 0.2,
+            ..AffectState::default()
+        };
+        let profile = state.interaction_profile();
+        assert!(profile.cautious_curiosity > 0.0);
+        assert!(profile.ambivalence > 0.0);
+        assert!(profile.replan_pressure > 0.0);
+        assert!([
+            profile.cautious_curiosity,
+            profile.ambivalence,
+            profile.productive_frustration,
+            profile.replan_pressure,
+            profile.consolidation_readiness,
+        ]
+        .iter()
+        .all(|value| value.is_finite() && (0.0..=1.0).contains(value)));
+
+        let effective = state.effective_channels();
+        assert!(effective.anticipation > state.phasic.anticipation);
+        assert!(effective.frustration > state.phasic.frustration * 0.55);
+    }
 
     #[test]
     fn effective_channels_are_bounded_and_weighted() {

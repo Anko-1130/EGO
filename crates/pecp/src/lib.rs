@@ -5,6 +5,7 @@
 //! consolidation, and the only route to the injected executor.
 mod core;
 mod executor;
+mod hippocampus;
 mod ledger;
 mod memory;
 mod reflection;
@@ -17,6 +18,7 @@ pub use executor::{
     Executor, ExecutorError, GateError, MonotonicClock, OperationAction, ResourceClassification,
     ResourceScope, TrustedPermissionAuthority,
 };
+pub use hippocampus::{HippocampalMemory, HippocampalRecall, HippocampalSnapshot};
 pub use ledger::{
     AffectVector, ExperienceInput, ExperienceLedger, ExperienceRecord, LedgerError,
     MemoryRecallStats,
