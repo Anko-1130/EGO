@@ -285,7 +285,8 @@ pub(crate) async fn chat(
             )
         })
         .collect();
-    let (plan_context, plan_id) = if parsed_request.intent == native_cognition::Intent::Request {
+    let (plan_context, plan_id, plan_valid) =
+        if parsed_request.intent == native_cognition::Intent::Request {
         let plan = planner::decompose_adaptive(
             message,
             &parsed_request.constraints,
@@ -294,6 +295,7 @@ pub(crate) async fn chat(
             learning_state.reliability("plan_execution"),
         );
         let id = plan.id.clone();
+        let valid = plan.valid;
         let rendered = format!(
             "PLAN STATE (proposed; no steps are marked completed):\n{}",
             plan.steps
@@ -325,9 +327,9 @@ pub(crate) async fn chat(
                     "計画を永続化できませんでした。",
                 )
             })?;
-        (rendered, Some(id))
+        (rendered, Some(id), valid)
     } else {
-        (String::new(), None)
+        (String::new(), None, false)
     };
 
     let memory_context = {
@@ -376,6 +378,7 @@ pub(crate) async fn chat(
         &memory_context,
         &knowledge_context,
         &plan_context,
+        plan_valid,
         reasoning_control,
         &learning_state,
     );
