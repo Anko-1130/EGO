@@ -51,6 +51,9 @@ pub struct HierarchicalPredictionState {
     pub contextual: PredictionLevel,
     pub task: PredictionLevel,
     pub goal: PredictionLevel,
+    /// Calibration of the system's own forecast-confidence estimates.
+    pub self_model: PredictionLevel,
+    pub last_forecast_confidence: f32,
     pub mean_absolute_error: f32,
     pub hierarchy_confidence: f32,
     pub observations: u64,
@@ -63,6 +66,8 @@ impl Default for HierarchicalPredictionState {
             contextual: PredictionLevel::default(),
             task: PredictionLevel::default(),
             goal: PredictionLevel::default(),
+            self_model: PredictionLevel::default(),
+            last_forecast_confidence: 0.5,
             mean_absolute_error: 0.0,
             hierarchy_confidence: 0.5,
             observations: 0,
@@ -86,6 +91,7 @@ impl HierarchicalPredictionState {
                 .clamp(0.0, 1.0),
             ((context.expected_outcome_valence + 1.0) * 0.5).clamp(0.0, 1.0),
         ];
+        self.last_forecast_confidence = finite_unit(context.forecast_confidence);
         let confidence = (event.reliability * (1.0 - event.uncertainty * 0.5)).clamp(0.0, 1.0);
         if confidence <= 0.0 {
             return 0.0;
@@ -148,11 +154,24 @@ impl HierarchicalPredictionState {
         let error = self.goal.update(actual, predicted, confidence);
         self.mean_absolute_error =
             lerp(self.mean_absolute_error, error.abs(), 0.20).clamp(0.0, 1.0);
+        let actual_accuracy = (1.0 - (predicted - actual).abs()).clamp(0.0, 1.0);
+        let self_model_error = self.self_model.update(
+            actual_accuracy,
+            self.last_forecast_confidence,
+            confidence,
+        );
+        self.mean_absolute_error = lerp(
+            self.mean_absolute_error,
+            (error.abs() + self_model_error.abs()) * 0.5,
+            0.20,
+        )
+        .clamp(0.0, 1.0);
         let mean_precision = (self.sensory.precision
             + self.contextual.precision
             + self.task.precision
-            + self.goal.precision)
-            * 0.25;
+            + self.goal.precision
+            + self.self_model.precision)
+            * 0.20;
         self.hierarchy_confidence =
             (mean_precision * (1.0 - self.mean_absolute_error * 0.5)).clamp(0.0, 1.0);
         (error.abs() * finite_unit(confidence)).clamp(0.0, 1.0)
@@ -165,6 +184,8 @@ impl HierarchicalPredictionState {
         self.contextual.absolute_error = (self.contextual.absolute_error * decay).clamp(0.0, 1.0);
         self.task.absolute_error = (self.task.absolute_error * decay).clamp(0.0, 1.0);
         self.goal.absolute_error = (self.goal.absolute_error * decay).clamp(0.0, 1.0);
+        self.self_model.absolute_error =
+            (self.self_model.absolute_error * decay).clamp(0.0, 1.0);
     }
 }
 
@@ -316,6 +337,21 @@ mod tests {
             learning_progress: 0.4,
             task_value: 0.9,
         }
+    }
+
+    #[test]
+    fn self_model_learns_forecast_confidence_from_observed_accuracy() {
+        let mut state = HierarchicalPredictionState::default();
+        let before = state.self_model.prediction;
+        let event = event();
+        let mut context = context();
+        context.forecast_confidence = 0.95;
+        state.observe(&event, &context);
+        assert_eq!(state.self_model.prediction, before);
+
+        state.observe_outcome(0.9, -0.9, 1.0);
+        assert!(state.self_model.prediction < before);
+        assert!(state.self_model.absolute_error > 0.0);
     }
 
     #[test]
