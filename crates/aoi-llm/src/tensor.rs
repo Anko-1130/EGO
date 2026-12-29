@@ -21,14 +21,29 @@ enum Op {
     MatMul,
     Transpose,
     Embedding(Vec<usize>),
-    SliceCols { start: usize, end: usize },
-    ConcatCols { left_cols: usize },
+    SliceCols {
+        start: usize,
+        end: usize,
+    },
+    ConcatCols {
+        left_cols: usize,
+    },
     CausalSoftmax,
-    RmsNorm { epsilon: f32 },
+    RmsNorm {
+        epsilon: f32,
+    },
     Silu,
-    Rope { start_position: usize },
-    CrossEntropy { targets: Vec<usize> },
-    MaskedCrossEntropy { targets: Vec<usize>, mask: Vec<bool>, active_rows: usize },
+    Rope {
+        start_position: usize,
+    },
+    CrossEntropy {
+        targets: Vec<usize>,
+    },
+    MaskedCrossEntropy {
+        targets: Vec<usize>,
+        mask: Vec<bool>,
+        active_rows: usize,
+    },
     Scale(f32),
 }
 
@@ -384,7 +399,10 @@ impl Tensor {
         mask: &[bool],
     ) -> Result<Tensor, String> {
         let (rows, vocab) = (logits.rows(), logits.cols());
-        if targets.len() != rows || mask.len() != rows || targets.iter().any(|target| *target >= vocab) {
+        if targets.len() != rows
+            || mask.len() != rows
+            || targets.iter().any(|target| *target >= vocab)
+        {
             return Err("masked cross entropy target or mask shape is invalid".into());
         }
         let active_rows = mask.iter().filter(|active| **active).count();
@@ -394,16 +412,31 @@ impl Tensor {
         let values = logits.data();
         let mut loss = 0.0f32;
         for row in 0..rows {
-            if !mask[row] { continue; }
+            if !mask[row] {
+                continue;
+            }
             let start = row * vocab;
-            let maximum = values[start..start + vocab].iter().copied().fold(f32::NEG_INFINITY, f32::max);
-            let sum = values[start..start + vocab].iter().map(|value| (*value - maximum).exp()).sum::<f32>();
+            let maximum = values[start..start + vocab]
+                .iter()
+                .copied()
+                .fold(f32::NEG_INFINITY, f32::max);
+            let sum = values[start..start + vocab]
+                .iter()
+                .map(|value| (*value - maximum).exp())
+                .sum::<f32>();
             loss += maximum + sum.ln() - values[start + targets[row]];
         }
         loss /= active_rows as f32;
         Self::operation(
-            vec![loss], 1, 1, vec![logits.clone()],
-            Op::MaskedCrossEntropy { targets: targets.to_vec(), mask: mask.to_vec(), active_rows },
+            vec![loss],
+            1,
+            1,
+            vec![logits.clone()],
+            Op::MaskedCrossEntropy {
+                targets: targets.to_vec(),
+                mask: mask.to_vec(),
+                active_rows,
+            },
         )
     }
 
@@ -640,24 +673,35 @@ impl Tensor {
                     for col in 0..vocab {
                         let probability = (logits[base + col] - maximum).exp() / denominator;
                         logits_grad[base + col] = output_gradient
-                            * (probability
-                                - if col == targets[row] { 1.0 } else { 0.0 })
+                            * (probability - if col == targets[row] { 1.0 } else { 0.0 })
                             / logits_rows as f32;
                     }
                 }
                 accumulate(&parents[0], &logits_grad);
             }
-            Op::MaskedCrossEntropy { targets, mask, active_rows } => {
+            Op::MaskedCrossEntropy {
+                targets,
+                mask,
+                active_rows,
+            } => {
                 let vocab = parents[0].cols();
                 let logits_rows = parents[0].rows();
                 let output_gradient = grad[0];
                 let logits = parents[0].data();
                 let mut logits_grad = vec![0.0; logits_rows * vocab];
                 for row in 0..logits_rows {
-                    if !mask[row] { continue; }
+                    if !mask[row] {
+                        continue;
+                    }
                     let base = row * vocab;
-                    let maximum = logits[base..base + vocab].iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                    let denominator = logits[base..base + vocab].iter().map(|value| (*value - maximum).exp()).sum::<f32>();
+                    let maximum = logits[base..base + vocab]
+                        .iter()
+                        .copied()
+                        .fold(f32::NEG_INFINITY, f32::max);
+                    let denominator = logits[base..base + vocab]
+                        .iter()
+                        .map(|value| (*value - maximum).exp())
+                        .sum::<f32>();
                     for col in 0..vocab {
                         let probability = (logits[base + col] - maximum).exp() / denominator;
                         logits_grad[base + col] = output_gradient
