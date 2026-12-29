@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
-use pathos::AffectiveComplexes;
+use pathos::{AffectObservation, AffectObserver, AffectiveComplexes};
 use pecp::PecpCore;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -19,6 +19,7 @@ pub struct AppState {
     pub model: Option<LocalLanguageModel>,
     pub reasoning_policy: ReasoningPolicy,
     pub cognitive: Mutex<PecpCore>,
+    pub affect_observer: Mutex<AffectObserver>,
     pub learning_memory: Mutex<LearningMemoryStore>,
     pub sessions: SessionStore,
 }
@@ -80,11 +81,43 @@ impl From<AffectiveComplexes> for AffectTelemetry {
 }
 
 #[derive(Serialize)]
+pub struct AffectObservationTelemetry {
+    observed_at_ms: u64,
+    dominant_affect: String,
+    active_channel_count: u8,
+    effective_intensity: f32,
+    baseline_deviation: f32,
+    affect_drive_coupled: bool,
+    state_change: f32,
+    dominant_affect_persistence: u32,
+    sample_count: u32,
+    subjective_experience: String,
+}
+
+impl From<AffectObservation> for AffectObservationTelemetry {
+    fn from(value: AffectObservation) -> Self {
+        Self {
+            observed_at_ms: value.observed_at_ms,
+            dominant_affect: format!("{:?}", value.dominant_affect),
+            active_channel_count: value.active_channel_count,
+            effective_intensity: value.effective_intensity,
+            baseline_deviation: value.baseline_deviation,
+            affect_drive_coupled: value.affect_drive_coupled,
+            state_change: value.state_change,
+            dominant_affect_persistence: value.dominant_affect_persistence,
+            sample_count: value.sample_count,
+            subjective_experience: format!("{:?}", value.subjective_experience),
+        }
+    }
+}
+
+#[derive(Serialize)]
 pub struct ChatResponse {
     conversation_id: String,
     message_id: String,
     reply: String,
     affect: AffectTelemetry,
+    affect_observation: AffectObservationTelemetry,
     reasoning: ReasoningTelemetry,
 }
 
@@ -97,6 +130,7 @@ pub(crate) struct HealthResponse {
     model: Option<String>,
     ledger_records: usize,
     persistent_memories: usize,
+    affect_observation_samples: usize,
 }
 
 #[derive(Serialize)]
@@ -120,6 +154,11 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<HealthRes
         ),
         Err(_) => (0, None),
     };
+    let affect_observation_samples = state
+        .affect_observer
+        .lock()
+        .map(|observer| observer.sample_count())
+        .unwrap_or(0);
     let persistent_memories = state
         .learning_memory
         .lock()
@@ -134,6 +173,7 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<HealthRes
         model,
         ledger_records,
         persistent_memories,
+        affect_observation_samples,
     })
 }
 
@@ -205,7 +245,7 @@ pub(crate) async fn chat(
         memory.context_for(message, &learning.domain_tags)
     };
 
-    let (mut system_prompt, affect, reasoning_control) = {
+    let (mut system_prompt, affect, reasoning_control, affect_observation) = {
         let mut core = state.cognitive.lock().map_err(|_| {
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -218,12 +258,30 @@ pub(crate) async fn chat(
                 "入力経験を記録できませんでした。",
             )
         })?;
-        build_system_prompt(&core, &learning.signals).map_err(|_| {
+        let (prompt, affect, control) = build_system_prompt(&core, &learning.signals).map_err(|_| {
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "認知状態を構成できませんでした。",
             )
-        })?
+        })?;
+        let snapshot = core.snapshot();
+        let observation = state
+            .affect_observer
+            .lock()
+            .map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "情動観測器のロックに失敗しました。",
+                )
+            })?
+            .observe_next(&snapshot)
+            .map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "情動状態を観測できませんでした。",
+                )
+            })?;
+        (prompt, affect, control, AffectObservationTelemetry::from(observation))
     };
     if !memory_context.is_empty() {
         system_prompt.push_str("\n\n");
@@ -291,6 +349,7 @@ pub(crate) async fn chat(
         message_id: assistant_message_id,
         reply,
         affect: affect.into(),
+        affect_observation,
         reasoning: reasoning_telemetry,
     }))
 }
@@ -453,6 +512,7 @@ mod tests {
             model: None,
             reasoning_policy: ReasoningPolicy::Auto,
             cognitive: Mutex::new(PecpCore::in_memory(10).unwrap()),
+            affect_observer: Mutex::new(AffectObserver::default()),
             learning_memory: Mutex::new(LearningMemoryStore::open_file(&memory_path).unwrap()),
             sessions: SessionStore::load(root.join("conversations")).unwrap(),
         });
@@ -460,6 +520,7 @@ mod tests {
         assert_eq!(response.0.status, "ok");
         assert!(!response.0.inference_ready);
         assert_eq!(response.0.persistent_memories, 0);
+        assert_eq!(response.0.affect_observation_samples, 0);
         std::fs::remove_dir_all(root).unwrap();
     }
 }
