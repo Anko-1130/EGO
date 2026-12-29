@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
-use std::fmt;
 use std::collections::VecDeque;
+use std::fmt;
 
 use crate::tensor::Tensor;
 use crate::tokenizer::{BOS_ID, EOS_ID};
@@ -373,12 +373,7 @@ impl NativeTransformer {
         let mut rng = DeterministicRng(generation.seed.max(1));
         for _ in 0..max_new {
             let recent_start = output.len().saturating_sub(generation.repetition_window);
-            let next = sample_next(
-                &next_logits,
-                &output[recent_start..],
-                generation,
-                &mut rng,
-            );
+            let next = sample_next(&next_logits, &output[recent_start..], generation, &mut rng);
             if generation.stop_at_eos && next == EOS_ID {
                 break;
             }
@@ -562,9 +557,7 @@ impl InferenceWeights {
 }
 
 fn empty_kv_caches(layer_count: usize) -> Vec<LayerKvCache> {
-    (0..layer_count)
-        .map(|_| LayerKvCache::default())
-        .collect()
+    (0..layer_count).map(|_| LayerKvCache::default()).collect()
 }
 
 fn linear(input: &[f32], weights: &[f32], input_width: usize, output_width: usize) -> Vec<f32> {
@@ -700,8 +693,7 @@ fn incremental_forward(
             *value += residual;
         }
 
-        let normalized =
-            rms_norm_vector(&hidden, &layer_weights.mlp_norm, config.rms_norm_epsilon);
+        let normalized = rms_norm_vector(&hidden, &layer_weights.mlp_norm, config.rms_norm_epsilon);
         let mut gated = linear(
             &normalized,
             &layer_weights.gate,
@@ -736,8 +728,7 @@ fn incremental_forward(
     for (token, logit) in logits.iter_mut().enumerate() {
         let row_start = token * hidden_size;
         for dimension in 0..hidden_size {
-            *logit += normalized[dimension]
-                * weights.token_embedding[row_start + dimension];
+            *logit += normalized[dimension] * weights.token_embedding[row_start + dimension];
         }
     }
     if logits.iter().any(|value| !value.is_finite()) {
@@ -955,8 +946,8 @@ mod tests {
             )
             .unwrap();
             let full_logits = model.forward_logits(&tokens[..=position]).unwrap();
-            let expected = &full_logits[position * model.config.vocab_size
-                ..(position + 1) * model.config.vocab_size];
+            let expected = &full_logits
+                [position * model.config.vocab_size..(position + 1) * model.config.vocab_size];
             assert_eq!(cached_logits.len(), expected.len());
             for (actual, expected) in cached_logits.iter().zip(expected.iter()) {
                 assert!(
