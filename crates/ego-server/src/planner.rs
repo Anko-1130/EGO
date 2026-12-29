@@ -76,11 +76,13 @@ impl PlanStore {
             return Err("invalid execution result".into());
         }
         let plan = self.plans.get_mut(plan_id).ok_or("plan not found")?;
-        let step = plan.steps.iter_mut().find(|s| s.id == step_id).ok_or("step not found")?;
-        if step.depends_on.iter().any(|id| plan.steps.iter().find(|s| s.id == *id)
+        let dependencies = plan.steps.iter().find(|s| s.id == step_id)
+            .ok_or("step not found")?.depends_on.clone();
+        if dependencies.iter().any(|id| plan.steps.iter().find(|s| s.id == *id)
             .map(|dependency| dependency.status != StepStatus::Succeeded).unwrap_or(true)) {
             return Err("task dependencies are not satisfied".into());
         }
+        let step = plan.steps.iter_mut().find(|s| s.id == step_id).ok_or("step not found")?;
         step.status = if succeeded { StepStatus::Succeeded } else { StepStatus::Failed };
         step.result = Some(result.to_owned());
         plan.revision = plan.revision.saturating_add(1);
