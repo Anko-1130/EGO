@@ -277,6 +277,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn simultaneous_emotions_produce_explainable_interactions() {
+        let state = AffectState {
+            phasic: EmotionChannels {
+                curiosity: 0.8,
+                alarm: 0.8,
+                frustration: 0.7,
+                satisfaction: 0.6,
+                boredom: 0.5,
+                ..EmotionChannels::ZERO
+            },
+            dimensions: AffectDimensions {
+                uncertainty: 0.9,
+                agency: 0.2,
+                ..AffectDimensions::resting()
+            },
+            evidence_confidence: 0.2,
+            ..AffectState::default()
+        };
+        let profile = state.interaction_profile();
+        assert!(profile.cautious_curiosity > 0.0);
+        assert!(profile.ambivalence > 0.0);
+        assert!(profile.replan_pressure > 0.0);
+        assert!([
+            profile.cautious_curiosity,
+            profile.ambivalence,
+            profile.productive_frustration,
+            profile.replan_pressure,
+            profile.consolidation_readiness,
+        ]
+        .iter()
+        .all(|value| value.is_finite() && (0.0..=1.0).contains(value)));
+
+        let effective = state.effective_channels();
+        assert!(effective.anticipation > state.phasic.anticipation);
+        assert!(effective.frustration >= state.phasic.frustration * 0.9);
+    }
+
+    #[test]
     fn effective_channels_are_bounded_and_weighted() {
         let state = AffectState {
             phasic: EmotionChannels {
