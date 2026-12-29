@@ -77,17 +77,30 @@ pub struct ReasoningTelemetry {
     pub review_status: &'static str,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct ReasoningInput<'a> {
+    pub history: &'a [StoredMessage],
+    pub user_message: &'a str,
+    pub memory_context: &'a str,
+    pub knowledge_context: &'a str,
+    pub plan_context: &'a str,
+    pub plan_valid: bool,
+}
+
 pub fn generate(
     policy: ReasoningPolicy,
-    history: &[StoredMessage],
-    user_message: &str,
-    memory_context: &str,
-    knowledge_context: &str,
-    plan_context: &str,
-    plan_valid: bool,
+    input: ReasoningInput<'_>,
     control: ReasoningControl,
     learning: &LearningState,
 ) -> (String, ReasoningTelemetry) {
+    let ReasoningInput {
+        history,
+        user_message,
+        memory_context,
+        knowledge_context,
+        plan_context,
+        plan_valid,
+    } = input;
     let history_text: Vec<String> = history
         .iter()
         .rev()
@@ -404,6 +417,24 @@ fn truncate(value: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
 
+    fn input<'a>(
+        history: &'a [StoredMessage],
+        user_message: &'a str,
+        memory_context: &'a str,
+        knowledge_context: &'a str,
+        plan_context: &'a str,
+        plan_valid: bool,
+    ) -> ReasoningInput<'a> {
+        ReasoningInput {
+            history,
+            user_message,
+            memory_context,
+            knowledge_context,
+            plan_context,
+            plan_valid,
+        }
+    }
+
     fn control() -> ReasoningControl {
         ReasoningControl::default()
     }
@@ -412,12 +443,7 @@ mod tests {
     fn native_path_never_calls_a_provider() {
         let (_, telemetry) = generate(
             ReasoningPolicy::Auto,
-            &[],
-            "こんにちは",
-            "",
-            "",
-            "",
-            false,
+            input(&[], "こんにちは", "", "", "", false),
             control(),
             &LearningState::default(),
         );
@@ -431,12 +457,7 @@ mod tests {
         let memory = "PERSISTENT USER MEMORY\n- [project] AOIは独自の認知システムです。 (confidence 0.90, reinforced 2, source quote: AOIは独自の認知システムです。)\n";
         let (_, telemetry) = generate(
             ReasoningPolicy::Direct,
-            &history,
-            "それは学習します。",
-            memory,
-            "",
-            "",
-            false,
+            input(&history, "それは学習します。", memory, "", "", false),
             control(),
             &LearningState::default(),
         );
@@ -447,12 +468,14 @@ mod tests {
     fn retrieved_knowledge_is_labelled_and_proposed_plan_is_exposed() {
         let (reply, _) = generate(
             ReasoningPolicy::Direct,
-            &[],
-            "計画を作ってください。",
-            "",
-            "AOI uses local inference [status=Disputed, confidence=0.35, evidence=2, support=1, counter=1, legacy_unknown=0]",
-            "PLAN STATE (proposed; no steps are marked completed):\n1. [Pending] Verify the repository state | dependencies=[] | preconditions=[]",
-            true,
+            input(
+                &[],
+                "計画を作ってください。",
+                "",
+                "AOI uses local inference [status=Disputed, confidence=0.35, evidence=2, support=1, counter=1, legacy_unknown=0]",
+                "PLAN STATE (proposed; no steps are marked completed):\n1. [Pending] Verify the repository state | dependencies=[] | preconditions=[]",
+                true,
+            ),
             control(),
             &LearningState::default(),
         );
@@ -485,12 +508,7 @@ mod tests {
         ] {
             let (_, telemetry) = generate(
                 ReasoningPolicy::Auto,
-                &[],
-                "少し複雑な課題を検討します。",
-                "",
-                "",
-                "",
-                false,
+                input(&[], "少し複雑な課題を検討します。", "", "", "", false),
                 control,
                 &LearningState::default(),
             );
@@ -507,12 +525,7 @@ mod tests {
         };
         let (_, telemetry) = generate(
             ReasoningPolicy::Auto,
-            &[],
-            "計画を検証してください",
-            "",
-            "",
-            "",
-            false,
+            input(&[], "計画を検証してください", "", "", "", false),
             c,
             &LearningState::default(),
         );
