@@ -84,12 +84,27 @@ aoi-server (127.0.0.1:3030)
 
 モデルを分離すると役割間の視点差を利用できます。すべて同じモデルでも並列処理は動きますが、独立した知識源になるわけではありません。
 
+### PATHOS駆動の適応型推論制御
+
+PATHOSのDriveを単なるプロンプト表示で終わらせず、推論実行ポリシーへ接続します。Driveの強度と確信度を掛け合わせた値をReasoningControlへ渡し、現在の好奇心・警戒・認知的緊張も併用します。
+
+- **Auto**: 通常は複雑度スコアで推論経路を選びます。さらにExplore 0.78以上、Verify 0.55以上、Protect 0.62以上、Replan 0.58以上、またはCognitive Tension 0.72以上なら、短い入力でも多段階推論を起動します。
+- **Direct**: 明示的な直接モードを優先し、Driveによる多段階化は行いません。
+- **Deep**: 常に多段階推論を行います。
+- **Creative Explorer**: Explore DriveとCuriosityが高いほど探索系統の温度を上げます（0.25〜0.8に制限）。
+- **Audit budget**: Verify、Protect、Cognitive Tensionが強い場合は最大2回の監査・修正機会を割り当て、それ以外の多段階推論では1回を基本とします。
+
+すべての制御値は有限な0〜1へクランプしてから使用します。情動が事実判断を上書きするのではなく、どれだけ探索し、どれだけ検証工程へ資源を割り当てるかを調整します。
+
 ### UI telemetry
 
 各回答に以下を返し、サーバー会話JSONとブラウザー履歴へ保存します。
 
 - mode: direct または deliberative
 - complexity_score: ルーティング用ヒューリスティック値（モデル能力の評価値ではありません）
+- drive_triggered_deliberation: PATHOSのDriveがAuto経路を多段階推論へ切り替えたか
+- review_budget: 現在の情動・動機状態から割り当てた監査回数
+- exploration_pressure / verification_pressure / protection_pressure / replanning_pressure: 推論実行へ渡した各制御圧力
 - provider_calls: 実際に試行したプロバイダー呼び出し数
 - plan_valid: タスク計画JSONの検証結果
 - parallel_analysis、analysis_tracks: 並列分析の実行有無と成功系統数
