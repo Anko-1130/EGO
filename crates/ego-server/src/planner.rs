@@ -65,17 +65,20 @@ impl PlanStore {
 
     pub fn upsert(&mut self, plan: TaskPlan) -> Result<(), String> {
         if !validate_plan(&plan) { return Err("plan graph failed validation".into()); }
+        let previous = self.plans.clone();
         self.plans.insert(plan.id.clone(), plan);
         while self.plans.len() > MAX_PLANS {
             if let Some(key) = self.plans.keys().next().cloned() { self.plans.remove(&key); }
         }
-        self.persist()
+        if let Err(error) = self.persist() { self.plans = previous; return Err(error); }
+        Ok(())
     }
 
     pub fn record_outcome(&mut self, plan_id: &str, step_id: usize, succeeded: bool, result: &str) -> Result<(), String> {
         if result.trim().is_empty() || result.len() > 2_000 || result.chars().any(char::is_control) {
             return Err("invalid execution result".into());
         }
+        let previous = self.plans.clone();
         let plan = self.plans.get_mut(plan_id).ok_or("plan not found")?;
         let dependencies = plan.steps.iter().find(|s| s.id == step_id)
             .ok_or("step not found")?.depends_on.clone();
@@ -89,7 +92,8 @@ impl PlanStore {
         step.result_source = Some("user_reported".into());
         plan.revision = plan.revision.saturating_add(1);
         refresh_ready(plan);
-        self.persist()
+        if let Err(error) = self.persist() { self.plans = previous; return Err(error); }
+        Ok(())
     }
 
     pub fn latest_context(&self) -> String {
@@ -156,11 +160,15 @@ pub fn decompose(goal: &str, constraints: &[String], context: &[String], now_ms:
 }
 
 pub fn validate_plan(plan: &TaskPlan) -> bool {
-    if plan.id.is_empty() || plan.id.len() > 128 || plan.goal.is_empty()
-        || plan.steps.is_empty() || plan.steps.len() > MAX_STEPS { return false; }
+    if plan.id.is_empty() || plan.id.len() > 128 || plan.goal.is_empty() || plan.goal.len() > 2_000
+        || plan.steps.is_empty() || plan.steps.len() > MAX_STEPS
+        || plan.unresolved_constraints.len() > 32 || plan.assumptions.len() > 8 { return false; }
     let mut ids = BTreeSet::new();
     for step in &plan.steps {
         if step.id >= plan.steps.len() || !ids.insert(step.id) || step.description.is_empty()
+            || step.description.len() > 2_000 || step.depends_on.len() > MAX_STEPS
+            || step.preconditions.len() > 16 || step.constraints.len() > 32
+            || step.result.as_ref().map(|r| r.len() > 2_000).unwrap_or(false)
             || step.depends_on.iter().any(|dependency| *dependency >= plan.steps.len()
                 || *dependency == step.id) { return false; }
     }
