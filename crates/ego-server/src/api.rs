@@ -322,6 +322,14 @@ pub(crate) async fn feedback(
         ));
     }
 
+    let source_user_message_id = index.checked_sub(1).and_then(|previous_index| {
+        conversation
+            .messages
+            .get(previous_index)
+            .filter(|message| message.role == "user")
+            .map(|message| message.id.clone())
+    });
+
     {
         let mut core = state.cognitive.lock().map_err(|_| {
             api_error(
@@ -341,6 +349,25 @@ pub(crate) async fn feedback(
                 "評価経験を記録できませんでした。",
             )
         })?;
+    }
+
+    if let Some(source_message_id) = source_user_message_id {
+        state
+            .learning_memory
+            .lock()
+            .map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "長期記憶ストアのロックに失敗しました。",
+                )
+            })?
+            .record_feedback(&source_message_id, request.rating)
+            .map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "長期記憶の有用性評価を保存できませんでした。",
+                )
+            })?;
     }
 
     let previous_updated_at_ms = conversation.updated_at_ms;
