@@ -1,7 +1,7 @@
 use pathos::{AppraisalContext, EmotionChannels};
 
 use crate::ledger::{
-    AffectVector, ExperienceInput, ExperienceLedger, ExperienceRecord, MemoryRecallStats,
+    AffectVector, ExperienceInput, ExperienceLedger, MemoryRecallStats,
 };
 
 #[derive(Debug, Clone, PartialEq)]
