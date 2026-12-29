@@ -10,6 +10,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::cognition::{build_system_prompt, record_explicit_feedback, record_user_observation};
+use crate::learning::{self, DialogueLearning, LearningMemoryStore};
 use crate::provider::{OpenAiCompatibleProvider, ProviderError};
 use crate::reasoning::{self, ReasoningPolicy, ReasoningTelemetry};
 use crate::sessions::{SessionError, SessionStore, StoredMessage};
@@ -18,6 +19,7 @@ pub struct AppState {
     pub provider: Option<OpenAiCompatibleProvider>,
     pub reasoning_policy: ReasoningPolicy,
     pub cognitive: Mutex<PecpCore>,
+    pub learning_memory: Mutex<LearningMemoryStore>,
     pub sessions: SessionStore,
 }
 
@@ -82,6 +84,7 @@ pub(crate) struct HealthResponse {
     provider_configured: bool,
     model: Option<String>,
     ledger_records: usize,
+    persistent_memories: usize,
 }
 
 #[derive(Serialize)]
@@ -108,6 +111,12 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<HealthRes
         ),
         Err(_) => (0, None),
     };
+    let persistent_memories = state
+        .learning_memory
+        .lock()
+        .map(|memory| memory.len())
+        .unwrap_or(0);
+
     Json(HealthResponse {
         status: "ok",
         engine: "AOI",
@@ -115,6 +124,7 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<HealthRes
         provider_configured: state.provider.is_some(),
         model,
         ledger_records,
+        persistent_memories,
     })
 }
 
@@ -146,15 +156,40 @@ pub(crate) async fn chat(
         .await
         .map_err(session_error)?;
     let mut conversation = session.lock().await;
+    let user_message_id = Uuid::new_v4().to_string();
 
-    let (system_prompt, affect) = {
+    // One semantic pass supplies both PATHOS appraisal and durable memory
+    // candidates. If it fails, the ordinary chat path remains available.
+    let learning = learning::extract_dialogue_learning(provider, message)
+        .await
+        .unwrap_or_else(|_| DialogueLearning::fallback());
+
+    let memory_context = {
+        let mut memory = state.learning_memory.lock().map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "長期記憶ストアのロックに失敗しました。",
+            )
+        })?;
+        memory
+            .remember(&learning.memories, &user_message_id)
+            .map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "長期記憶を保存できませんでした。",
+                )
+            })?;
+        memory.context_for(message)
+    };
+
+    let (mut system_prompt, affect) = {
         let mut core = state.cognitive.lock().map_err(|_| {
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "認知コアのロックに失敗しました。",
             )
         })?;
-        record_user_observation(&mut core, message).map_err(|_| {
+        record_user_observation(&mut core, message, &learning).map_err(|_| {
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "入力経験を記録できませんでした。",
@@ -167,6 +202,10 @@ pub(crate) async fn chat(
             )
         })?
     };
+    if !memory_context.is_empty() {
+        system_prompt.push_str("\n\n");
+        system_prompt.push_str(&memory_context);
+    }
 
     let (reply, reasoning_telemetry) = reasoning::generate(
         provider,
@@ -179,7 +218,7 @@ pub(crate) async fn chat(
     .map_err(provider_error)?;
 
     let user_message = StoredMessage {
-        id: Uuid::new_v4().to_string(),
+        id: user_message_id,
         role: "user".into(),
         content: message.to_owned(),
         affect: None,
@@ -364,17 +403,20 @@ mod tests {
     use crate::sessions::SessionStore;
 
     #[tokio::test]
-    async fn health_reports_missing_provider_without_faking_chat_readiness() {
+    async fn health_reports_memory_count_and_provider_readiness() {
         let root = std::env::temp_dir().join(format!("aoi-health-{}", Uuid::new_v4()));
+        let memory_path = root.join("learning-memory.json");
         let state = Arc::new(AppState {
             provider: None,
             reasoning_policy: ReasoningPolicy::Auto,
             cognitive: Mutex::new(PecpCore::in_memory(10).unwrap()),
-            sessions: SessionStore::load(&root).unwrap(),
+            learning_memory: Mutex::new(LearningMemoryStore::open_file(&memory_path).unwrap()),
+            sessions: SessionStore::load(&root.join("conversations")).unwrap(),
         });
         let response = health(State(state)).await;
         assert_eq!(response.0.status, "ok");
         assert!(!response.0.provider_configured);
+        assert_eq!(response.0.persistent_memories, 0);
         std::fs::remove_dir_all(root).unwrap();
     }
 }
