@@ -29,6 +29,14 @@ EGO（Emergent Generative Organism）は、情と理を不可分の中核とし�
 - 経験窓に基づく自己評価と、PECP評価後の緩やかな性格・気分基線の更新
 - Executor結果から経験記憶までの接続と、状態・記憶のステージング更新
 - 経験台帳のファイルサイズ上限（64 MiB）と、追記失敗時のロールバック／書込停止
+- 高次情動合成（Wonder / Awe-like / Determination / Relief / Epistemic Humility / Cognitive Tension）を既存状態から純粋関数で導出
+- 明示的な根拠と確信度を要求する社会的配慮信号（Empathic Resonance / Care Motivation / Interpersonal Caution）
+
+## Web対話インターフェース
+
+web/ に黒基調・白アクセントのレスポンシブ対話UIを追加しました。PCは左側の会話履歴＋中央チャット、モバイルはスライド式履歴ドロワーへ切り替わります。ブラウザー内の会話履歴、会話検索、Enter送信、クイックプロンプト、PATHOS高次情動メトリクス表示に対応します。
+
+現時点ではフロントエンドとAPI契約までです。Rust HTTPサーバーとLLM推論プロバイダーはまだ接続していないため、Core未接続時に架空の返答は生成しません。API仕様と公開前のセキュリティ要件は web/README.md を参照してください。
 
 ## リポジトリ構成
 
@@ -111,4 +119,4 @@ PATHOSは外部crateに依存しないRust標準ライブラリ中心の実装�
 
 PECPのJSONL台帳は現時点で平文保存です。ファイル権限・暗号化・鍵管理・バックアップ・クラッシュ後のロック回復、および実OSの権限サービスや同意UIとの接続はデプロイ先のTrusted Adapterで実装・検証する必要があります。SHA-256連鎖は改ざん検出用であり、記録者の真正性を単独では保証しません。観測入力の信頼度は出所認証ではないため、人格形成に使う観測イベントは信頼できるSensor / Observation Adapterから供給する必要があります。
 
-詳細仕様：[PATHOS_AFFECT_PERSONALITY.md](docs/PATHOS_AFFECT_PERSONALITY.md) / [PECP_INTEGRATION.md](docs/PECP_INTEGRATION.md)
+詳細仕様：[PATHOS_AFFECT_PERSONALITY.md](docs/PATHOS_AFFECT_PERSONALITY.md) / [PECP_INTEGRATION.md](docs/PECP_INTEGRATION.md) / [AFFECTIVE_COMPLEXES.md](docs/AFFECTIVE_COMPLEXES.md)
