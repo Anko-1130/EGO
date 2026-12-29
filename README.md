@@ -25,12 +25,16 @@ EGO（Emergent Generative Organism）は、情と理を不可分の中核とし�
 - 作業記憶・重要度選択型エピソード記憶・意味記憶プロトタイプを持つ海馬着想の記憶階層
 - 重要エピソードの優先再生、現在の証拠との照合、矛盾時の再評価（元の追記記録は変更しない）
 - 複数感情の同時活性を保ちながら、慎重な好奇心・両価性・再計画圧力などを説明可能に調停
+- 高次情動合成（Wonder / Awe-like / Determination / Relief / Epistemic Humility / Cognitive Tension）を既存状態から純粋関数で導出
+- 明示的な根拠と確信度を要求する社会的配慮信号（Empathic Resonance / Care Motivation / Interpersonal Caution）
 - 記憶された情動パターンを持続エピソードへ最大12%の信頼度比例で反映し、再起動時も同じベクトルで再生
 - 経験窓に基づく自己評価と、PECP評価後の緩やかな性格・気分基線の更新
 - Executor結果から経験記憶までの接続と、状態・記憶のステージング更新
+- 高い予測誤差を未解決シグナルとして保持し、反復するドメイン別結果から反証可能な相関仮説を生成
+- 発見用データと後続検証データを分離し、支持・中立・反証の重みで仮説状態を更新
+- PATHOSのExplore / Verify / Replan / Consolidate Driveを認知上の必要性と統合し、次の知識獲得行動を提案
+- 知識索引を追記型経験台帳から決定論的に再構築し、状態更新を台帳コミットと原子的に統合
 - 経験台帳のファイルサイズ上限（64 MiB）と、追記失敗時のロールバック／書込停止
-- 高次情動合成（Wonder / Awe-like / Determination / Relief / Epistemic Humility / Cognitive Tension）を既存状態から純粋関数で導出
-- 明示的な根拠と確信度を要求する社会的配慮信号（Empathic Resonance / Care Motivation / Interpersonal Caution）
 
 ## Web対話インターフェース
 
@@ -52,6 +56,7 @@ web/ に黒基調・白アクセントのレスポンシブ対話UIを追加し�
 │   │       ├── boundary.rs
 │   │       ├── context.rs
 │   │       ├── cognition.rs
+│   │       ├── complex.rs
 │   │       ├── drive.rs
 │   │       ├── dynamics.rs
 │   │       ├── engine.rs
@@ -66,6 +71,7 @@ web/ に黒基調・白アクセントのレスポンシブ対話UIを追加し�
 │           ├── core.rs
 │           ├── executor.rs
 │           ├── hippocampus.rs
+│           ├── knowledge.rs
 │           ├── ledger.rs
 │           ├── memory.rs
 │           ├── reflection.rs
@@ -74,7 +80,8 @@ web/ に黒基調・白アクセントのレスポンシブ対話UIを追加し�
 ├── docs/
 │   ├── PATHOS_FOUNDATION.md
 │   ├── PATHOS_AFFECT_PERSONALITY.md
-│   └── PECP_INTEGRATION.md
+│   ├── PECP_INTEGRATION.md
+│   └── AUTONOMOUS_KNOWLEDGE_ACQUISITION.md
 └── .github/
     └── workflows/
         └── pathos.yml
@@ -94,6 +101,7 @@ web/ に黒基調・白アクセントのレスポンシブ対話UIを追加し�
 10. **Append-only experience commit** — 元の入力・実際に使った予測コンテキスト・記憶由来の影響・結果を追記型台帳へ記録します。
 11. **Hippocampal / semantic consolidation** — 重要エピソードを索引化し、ドメイン概念の意味記憶プロトタイプを更新します。
 12. **Self-reflection** — 経験窓から予測誤差・リスク校正・確信度校正・学習成果・行動傾向を評価し、十分な根拠がある場合だけ人格と気分基線を緩やかに更新します。
+13. **Knowledge acquisition** — 大きな予測誤差を未解決課題として保持し、ドメイン別の反復観測から相関仮説を提案します。発見後の観測だけで仮説を検証し、証拠の状態に応じてExplore / Verify / Replan / Consolidateを提案します。
 
 ## 人格と感情の分離
 
@@ -119,4 +127,4 @@ PATHOSは外部crateに依存しないRust標準ライブラリ中心の実装�
 
 PECPのJSONL台帳は現時点で平文保存です。ファイル権限・暗号化・鍵管理・バックアップ・クラッシュ後のロック回復、および実OSの権限サービスや同意UIとの接続はデプロイ先のTrusted Adapterで実装・検証する必要があります。SHA-256連鎖は改ざん検出用であり、記録者の真正性を単独では保証しません。観測入力の信頼度は出所認証ではないため、人格形成に使う観測イベントは信頼できるSensor / Observation Adapterから供給する必要があります。
 
-詳細仕様：[PATHOS_AFFECT_PERSONALITY.md](docs/PATHOS_AFFECT_PERSONALITY.md) / [PECP_INTEGRATION.md](docs/PECP_INTEGRATION.md) / [AFFECTIVE_COMPLEXES.md](docs/AFFECTIVE_COMPLEXES.md)
+詳細仕様：[PATHOS_AFFECT_PERSONALITY.md](docs/PATHOS_AFFECT_PERSONALITY.md) / [PECP_INTEGRATION.md](docs/PECP_INTEGRATION.md) / [AFFECTIVE_COMPLEXES.md](docs/AFFECTIVE_COMPLEXES.md) / [AUTONOMOUS_KNOWLEDGE_ACQUISITION.md](docs/AUTONOMOUS_KNOWLEDGE_ACQUISITION.md)
