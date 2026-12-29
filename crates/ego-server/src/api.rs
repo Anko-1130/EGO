@@ -179,7 +179,7 @@ pub(crate) async fn chat(
                     "長期記憶を保存できませんでした。",
                 )
             })?;
-        memory.context_for(message)
+        memory.context_for(message, &learning.domain_tags)
     };
 
     let (mut system_prompt, affect) = {
