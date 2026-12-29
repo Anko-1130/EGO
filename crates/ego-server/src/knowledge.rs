@@ -281,7 +281,7 @@ impl KnowledgeStore {
         }
         let temp = self.path.with_extension("tmp");
         fs::write(&temp, bytes).map_err(|_| "cannot write knowledge store")?;
-        fs::rename(&temp, &self.path).map_err(|_| "cannot commit knowledge store")
+        fs::rename(&temp, &self.path).map_err(|_| "cannot commit knowledge store".to_owned())
     }
 }
 
