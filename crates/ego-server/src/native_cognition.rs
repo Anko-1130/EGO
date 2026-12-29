@@ -498,7 +498,6 @@ fn extract_english_triplet(text: &str) -> (Option<String>, Option<String>, Optio
                 Some(words[then_pos + 1..].join(" ")));
         }
     }
-    let joined = lower.join(" ");
     for (phrase, relation) in [(" is a type of ", "is_a"), (" is a kind of ", "is_a"),
         (" is part of ", "part_of"), (" depends on ", "depends_on")] {
         if let Some(position) = lower.join(" ").find(phrase) {
@@ -510,7 +509,6 @@ fn extract_english_triplet(text: &str) -> (Option<String>, Option<String>, Optio
             }
         }
     }
-    let _ = joined;
     for (i, word) in lower.iter().enumerate().skip(1) {
         if ["is", "are", "was", "were", "causes", "caused", "depends", "contains", "has", "becomes", "requires", "uses"]
             .contains(&word.as_str()) {
@@ -546,7 +544,7 @@ fn extract_japanese_triplet(text: &str) -> (Option<String>, Option<String>, Opti
     for marker in ["は", "が"] {
         if let Some((left, right)) = text.split_once(marker) {
             let subject = left.trim();
-            let mut value = right.trim().trim_end_matches(|c| matches!(c, '。' | '！' | '!' | '？' | '?')).trim();
+            let value = right.trim().trim_end_matches(|c| matches!(c, '。' | '！' | '!' | '？' | '?')).trim();
             if subject.is_empty() || value.is_empty() { continue; }
 
             let negative_copulas = ["ではありません", "ではない", "じゃありません", "じゃない"];
@@ -984,10 +982,6 @@ fn generate_english_response(parsed: &ParsedUtterance, kb: &KnowledgeBase,
 }
 
 
-fn _assert_bounded() {
-    debug_assert!(MAX_CONCEPTS <= 512);
-    debug_assert!(MAX_RULES <= 256);
-}
 
 
 #[cfg(test)]
