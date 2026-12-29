@@ -661,6 +661,10 @@ mod tests {
         assert!(store
             .context_for("AOI", &["認知".into()])
             .contains("AIの名称はAOI"));
+        let reopened = LearningMemoryStore::open_file(&path).unwrap();
+        assert!(reopened
+            .context_for("AOI", &["認知".into()])
+            .contains("AIの名称はAOI"));
         let _ = fs::remove_file(path);
     }
 
@@ -675,9 +679,15 @@ mod tests {
         let mut inferred = candidate("x", "推測された好み", MemoryKind::Preference);
         inferred.explicitly_stated = false;
         let sensitive = candidate("credential", "APIキーはsecret-value", MemoryKind::Fact);
+        let mut unanchored = candidate("unanchored", "記憶候補", MemoryKind::Preference);
+        unanchored.evidence_quote = "発話にはない引用".into();
         assert_eq!(
             store
-                .remember(&[inferred, sensitive], "message-1", "推測された好みとAPIキーはsecret-value")
+                .remember(
+                    &[inferred, sensitive, unanchored],
+                    "message-1",
+                    "推測された好みとAPIキーはsecret-value"
+                )
                 .unwrap(),
             0
         );
