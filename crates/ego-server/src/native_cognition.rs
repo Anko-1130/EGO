@@ -1972,7 +1972,6 @@ mod tests {
         assert_eq!(result[0].object, "wet");
     }
 
-
     #[test]
     fn retrieved_user_memory_supports_reference_resolution_below_dialogue_salience() {
         let memory = vec!["AOIは独自の認知システムです。".to_owned()];
