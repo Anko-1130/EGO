@@ -879,7 +879,7 @@ impl QuantizedNativeTransformer {
                 context.push(next);
                 next_logits = incremental_forward(
                     &self.config,
-                    &weights,
+                    &self.weights,
                     &mut caches,
                     next,
                     position,
@@ -892,11 +892,11 @@ impl QuantizedNativeTransformer {
                 // window rather than keeping hidden states that saw evicted tokens.
                 context.push(next);
                 context.remove(0);
-                caches = empty_kv_caches(self.layers.len());
+                caches = empty_kv_caches(self.weights.layers.len());
                 for (new_position, token_id) in context.iter().copied().enumerate() {
                     next_logits = incremental_forward(
                         &self.config,
-                        &weights,
+                        &self.weights,
                         &mut caches,
                         token_id,
                         new_position,
