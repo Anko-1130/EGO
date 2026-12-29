@@ -2,8 +2,8 @@ use pathos_core::{AffectEvent, AppraisalContext};
 
 use crate::core::{CoreError, ExperienceProcessResult, PecpCore};
 use crate::executor::{
-    ExecutionFeedback, ExecutionGateway, ExecutionRequest, ExecutedOperation, Executor,
-    GateError, MonotonicClock, TrustedPermissionAuthority,
+    ExecutedOperation, ExecutionFeedback, ExecutionGateway, ExecutionRequest, Executor, GateError,
+    MonotonicClock, TrustedPermissionAuthority,
 };
 use crate::ledger::ExperienceInput;
 
@@ -30,9 +30,7 @@ impl ExecutionExperiencePlan {
         }
         if self.domain_tags.len() > 32
             || self.domain_tags.iter().any(|tag| {
-                tag.trim().is_empty()
-                    || tag.trim().len() > 64
-                    || tag.chars().any(char::is_control)
+                tag.trim().is_empty() || tag.trim().len() > 64 || tag.chars().any(char::is_control)
             })
         {
             return Err(RuntimePlanError::InvalidDomainTags);
@@ -143,7 +141,8 @@ where
         request: ExecutionRequest,
         plan: ExecutionExperiencePlan,
     ) -> Result<ExecutionAndLearning<E::Output>, GateError> {
-        plan.validate().map_err(|_| GateError::InvalidRequestEncoding)?;
+        plan.validate()
+            .map_err(|_| GateError::InvalidRequestEncoding)?;
 
         // The gate is the only route to the executor. A denial means no
         // execution has happened and therefore no execution memory is written.
@@ -152,13 +151,18 @@ where
         // Once an operation has executed, never hide that fact behind a later
         // memory error. The caller receives the execution result and a separate
         // learning result describing whether PECP recorded the experience.
-        let learning = execution.feedback.validate().map_err(|_| {
-            CoreError::Ledger(crate::ledger::LedgerError::InvalidRecord(
-                "executor returned invalid feedback after execution",
-            ))
-        }).and_then(|()| {
-            self.cognitive.process_experience(build_experience(&execution, plan))
-        });
+        let learning = execution
+            .feedback
+            .validate()
+            .map_err(|_| {
+                CoreError::Ledger(crate::ledger::LedgerError::InvalidRecord(
+                    "executor returned invalid feedback after execution",
+                ))
+            })
+            .and_then(|()| {
+                self.cognitive
+                    .process_experience(build_experience(&execution, plan))
+            });
 
         Ok(ExecutionAndLearning {
             execution,
@@ -198,11 +202,10 @@ fn build_experience<T>(
     event.occurred_at_ms = execution.completed_at_ms;
     event.reliability = (event.reliability * feedback.outcome_confidence).clamp(0.0, 1.0);
     event.novelty = feedback.novelty;
-    event.prediction_error = ((plan.appraisal_context.expected_outcome_valence
-        - feedback.actual_outcome_valence)
-        .abs()
-        * 0.5)
-        .clamp(0.0, 1.0);
+    event.prediction_error =
+        ((plan.appraisal_context.expected_outcome_valence - feedback.actual_outcome_valence).abs()
+            * 0.5)
+            .clamp(0.0, 1.0);
     event.information_gain = feedback.information_gain;
     event.threat_estimate = plan.predicted_risk;
     event.progress = feedback.progress;
@@ -279,11 +282,7 @@ mod tests {
             }))
         }
 
-        fn verify_receipt(
-            &self,
-            _challenge: &ConsentChallenge,
-            receipt: &ConsentReceipt,
-        ) -> bool {
+        fn verify_receipt(&self, _challenge: &ConsentChallenge, receipt: &ConsentReceipt) -> bool {
             receipt.authenticator == b"trusted"
         }
 
