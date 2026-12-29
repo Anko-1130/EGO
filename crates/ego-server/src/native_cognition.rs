@@ -441,7 +441,7 @@ fn extract_japanese_triplet(text: &str) -> (Option<String>, Option<String>, Opti
     for marker in ["は", "が"] {
         if let Some((left, right)) = text.split_once(marker) {
             let subject = left.trim();
-            let mut value = right.trim().trim_end_matches(['。', '！', '!', '？', '?']).trim();
+            let mut value = right.trim().trim_end_matches(|c| matches!(c, '。' | '！' | '!' | '？' | '?')).trim();
             if subject.is_empty() || value.is_empty() { continue; }
 
             let negative_copulas = ["ではありません", "ではない", "じゃありません", "じゃない"];
@@ -512,7 +512,7 @@ pub fn form_concepts(parsed: &ParsedUtterance) -> ConceptGraph {
                 else if predicate.contains("依存") { RelationKind::DependsOn }
                 else if predicate.contains("一部") || predicate.contains("構成") { RelationKind::PartOf }
                 else if predicate.contains("属性") || predicate.contains("性質") { RelationKind::HasProperty }
-                else if predicate.contains("種類") || predicate.contains("分類") { RelationKind::IsA }
+                else if predicate.contains("種類") || predicate.contains("分類") || predicate == "is_a" { RelationKind::IsA }
                 else { RelationKind::RelatedTo };
             graph.relations.insert(Relation { from: concept_id(subject), kind, to: concept_id(object) });
         }
