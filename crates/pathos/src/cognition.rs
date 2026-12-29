@@ -28,6 +28,9 @@ impl PredictionLevel {
         let observation = finite_unit(observation);
         let prior = finite_unit(prior);
         let confidence = finite_unit(confidence);
+        if confidence <= 0.0 {
+            return 0.0;
+        }
         let signed_error = observation - prior;
         let absolute_error = signed_error.abs();
         let precision_target = confidence * (1.0 - absolute_error * 0.5);
@@ -90,6 +93,9 @@ impl HierarchicalPredictionState {
         ];
         let confidence = (event.reliability * (1.0 - event.uncertainty * 0.5))
             .clamp(0.0, 1.0);
+        if confidence <= 0.0 {
+            return 0.0;
+        }
 
         // Top-down priors are formed before any level consumes this event.
         let priors = [
@@ -145,6 +151,10 @@ impl HierarchicalPredictionState {
         actual_valence: f32,
         confidence: f32,
     ) -> f32 {
+        let confidence = finite_unit(confidence);
+        if confidence <= 0.0 {
+            return 0.0;
+        }
         let predicted = ((predicted_valence + 1.0) * 0.5).clamp(0.0, 1.0);
         let actual = ((actual_valence + 1.0) * 0.5).clamp(0.0, 1.0);
         let error = self.goal.update(actual, predicted, confidence);
@@ -356,6 +366,19 @@ mod tests {
         let first_error = state.mean_absolute_error;
         state.observe(&event(), &context());
         assert!(state.mean_absolute_error <= first_error + 0.01);
+    }
+
+    #[test]
+    fn zero_confidence_does_not_advance_prediction_levels() {
+        let mut state = HierarchicalPredictionState::default();
+        let before = state;
+        let mut unreliable = event();
+        unreliable.reliability = 0.0;
+        assert_eq!(state.observe(&unreliable, &context()), 0.0);
+        assert_eq!(state, before);
+
+        assert_eq!(state.observe_outcome(0.9, -0.9, 0.0), 0.0);
+        assert_eq!(state, before);
     }
 
     #[test]
