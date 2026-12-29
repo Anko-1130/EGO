@@ -1,10 +1,10 @@
-# EGO
+# AOI
 
-EGO（Emergent Generative Organism）は、情と理を不可分の中核として、自律的な学習・認識・創造へ向かう知能システムの開発プロジェクトです。
+AOIは、情と理を不可分の中核として、自律的な学習・認識・創造へ向かう知能システムの開発プロジェクトです。
 
 ## 現在の開発対象
 
-最初の実装対象は、EGOの情動エンジン **PATHOS** です。PATHOSは感情ラベルを出す分類器ではなく、出来事を評価し、複数の情動を同時に形成・持続・変化させ、内発的動機へつなぐ制御層です。
+最初の実装対象は、AOIの情動エンジン **PATHOS** です。PATHOSは感情ラベルを出す分類器ではなく、出来事を評価し、複数の情動を同時に形成・持続・変化させ、内発的動機へつなぐ制御層です。
 
 現在の実装範囲：
 
@@ -47,14 +47,19 @@ AOI対話ランタイムを追加し、Rust HTTPサーバー・OpenAI Chat Compl
 Rust stableで次を実行します。
 
 ```bash
-export EGO_LLM_API_KEY="your-provider-api-key"
-export EGO_LLM_MODEL="your-chat-completions-model"
+export AOI_API_KEY="your-provider-api-key"
+export AOI_MODEL="your-chat-completions-model"
 # 互換APIを使う場合のみ変更。既定値は https://api.openai.com/v1
-export EGO_LLM_BASE_URL="https://api.openai.com/v1"
-cargo run -p ego-server
+export AOI_BASE_URL="https://api.openai.com/v1"
+export AOI_REASONING_MODE="auto" # auto / deep / direct
+# 任意: 役割別モデル
+export AOI_ANALYST_MODEL="analysis-model-id"
+export AOI_CRITIC_MODEL="critic-model-id"
+export AOI_REVIEW_MODEL="review-model-id"
+cargo run -p aoi-server
 ```
 
-ブラウザーで `http://127.0.0.1:3030` を開きます。APIキーは環境変数だけで読み込み、ソースコード・ブラウザー・会話履歴へ保存しません。データは既定で `./data/` に保存されます。変更する場合は `EGO_DATA_DIR`、待受ポートを変える場合は `EGO_BIND_ADDRESS`（loopbackアドレス限定）、Webファイルの場所を変える場合は `EGO_WEB_DIR` を指定します。
+ブラウザーで `http://127.0.0.1:3030` を開きます。APIキーは環境変数だけで読み込み、ソースコード・ブラウザー・会話履歴へ保存しません。データは既定で `./data/` に保存されます。変更する場合は `AOI_DATA_DIR`、待受ポートを変える場合は `AOI_BIND_ADDRESS`（loopbackアドレス限定）、Webファイルの場所を変える場合は `AOI_WEB_DIR` を指定します。
 
 ### 対話時の認知ループ
 
@@ -66,24 +71,24 @@ cargo run -p ego-server
 6. 推論段階数・計画・レビュー・修正の実行結果をUIへ返し、会話ストアにも保存します。
 6. ユーザーが明示的に回答を評価した場合だけ、評価を独立した経験としてPECPへ記録します。モデル自身の自己採点は正解ラベルとして扱いません。
 
-### 適応型・多段階推論
+### 適応型・並列多段階推論
 
 AOIの推論経路を、複雑度に応じて切り替える構成へ拡張しました。
 
 - **direct**：短い単純な質問を1回の推論で処理
 - **auto（既定）**：日本語・英語の複雑度指標、コード記法、質問数、文章量から多段階推論の要否を決定
-- **deep**：全ての依頼で計画・解答・反証レビューを実行
+- **deep**：全ての依頼でタスク計画・並列分析・統合・反証監査を実行
 
-多段階経路は、タスク分解、候補回答、反証レビュー、必要時の修正を実行します。レビュー用モデルは EGO_LLM_REVIEW_MODEL で別モデルを指定できます。未指定時はメインモデルを再利用します。UIには実際に実行した段階数とレビュー・修正の有無を表示します。
+複雑な依頼では、タスク仕様化の後に主分析と独立チャレンジ分析を並列実行し、統合段階で不一致を解決します。その後、反証監査と最大2回の修正・再監査を行います。AOI_ANALYST_MODEL、AOI_CRITIC_MODEL、AOI_REVIEW_MODELで役割ごとのモデルを分離できます。未指定時はAOI_MODELを共有します。UIには実際のAPI呼び出し数、並列分析系統数、監査・修正回数を表示します。
 
 起動時の設定例：
 
 ```bash
-export EGO_REASONING_MODE="auto" # auto / deep / direct
-export EGO_LLM_REVIEW_MODEL="review-model-id" # optional
+export AOI_REASONING_MODE="auto" # auto / deep / direct
+export AOI_REVIEW_MODEL="review-model-id" # optional
 ```
 
-多段階推論は複雑な依頼で推論の抜け・矛盾・要件漏れを見つけやすくする構成です。ただし、同じモデルによる自己レビューは独立検証ではありません。別レビュー用モデルを指定しても、外部情報のファクトチェックやコード実行を代替するものではありません。複雑な依頼では最大4回の推論API呼び出しが発生するため、遅延と費用が増えます。
+多段階推論は複雑な依頼で推論の抜け・矛盾・要件漏れを見つけやすくする構成です。ただし、同じモデルによる自己レビューは独立検証ではありません。別レビュー用モデルを指定しても、外部情報のファクトチェックやコード実行を代替するものではありません。複雑な依頼では監査結果に応じて5〜8回の推論API呼び出しが発生します。分析2系統は並列実行するため、呼び出し数と逐次レイテンシは一致しませんが、トークン費用は増加します。
 
 ユーザー発話の観測記録では、正解・不正解や満足度を推定しません。回答評価も事実の正確性の証明ではなく、ユーザーが示した有用性フィードバックとして扱います。Web UIの評価操作は `POST /api/v1/feedback` に対応しています。
 
@@ -158,7 +163,7 @@ export EGO_LLM_REVIEW_MODEL="review-model-id" # optional
 
 ## 人格と感情の分離
 
-人格は一時的な情動状態や気分基線とは異なる、長期的な行動傾向として保持します。EGOの初期性格は探索性と持続性を高めつつ、慎重さと熟考性も備えた暫定プロファイルです。通常のイベント入力では変化せず、PECPが評価した十分な根拠を受け取った場合にだけ、小さく更新します。
+人格は一時的な情動状態や気分基線とは異なる、長期的な行動傾向として保持します。AOIの初期性格は探索性と持続性を高めつつ、慎重さと熟考性も備えた暫定プロファイルです。通常のイベント入力では変化せず、PECPが評価した十分な根拠を受け取った場合にだけ、小さく更新します。
 
 好奇心は探索の動機を生成できますが、アクセス権限や変更権限は付与しません。探索ポリシーは感情強度とは独立し、同意、対象範囲、有効期限、可逆性、明示確認を検証します。
 

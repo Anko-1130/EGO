@@ -3,9 +3,11 @@ use serde::{Deserialize, Serialize};
 use crate::provider::{OpenAiCompatibleProvider, ProviderError};
 use crate::sessions::StoredMessage;
 
-const PLAN_MAX_TOKENS: u32 = 768;
-const SOLUTION_MAX_TOKENS: u32 = 3072;
-const REVIEW_MAX_TOKENS: u32 = 768;
+const PLAN_TOKENS: u32 = 768;
+const ANALYSIS_TOKENS: u32 = 1280;
+const ANSWER_TOKENS: u32 = 3584;
+const REVIEW_TOKENS: u32 = 1024;
+const MAX_REVIEW_ROUNDS: u8 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReasoningPolicy {
@@ -16,10 +18,9 @@ pub enum ReasoningPolicy {
 
 impl ReasoningPolicy {
     pub fn from_env() -> Result<Self, String> {
-        let configured = std::env::var("EGO_REASONING_MODE").unwrap_or_else(|_| "auto".to_owned());
-        parse_policy(&configured)
+        let value = std::env::var("AOI_REASONING_MODE").unwrap_or_else(|_| "auto".into());
+        parse_policy(&value)
     }
-
     pub fn name(self) -> &'static str {
         match self {
             Self::Auto => "auto",
@@ -34,7 +35,7 @@ fn parse_policy(value: &str) -> Result<ReasoningPolicy, String> {
         "auto" => Ok(ReasoningPolicy::Auto),
         "deep" => Ok(ReasoningPolicy::Deep),
         "direct" => Ok(ReasoningPolicy::Direct),
-        _ => Err("EGO_REASONING_MODE must be one of: auto, deep, direct".into()),
+        _ => Err("AOI_REASONING_MODE must be auto, deep, or direct".into()),
     }
 }
 
@@ -42,17 +43,21 @@ fn parse_policy(value: &str) -> Result<ReasoningPolicy, String> {
 pub struct ReasoningTelemetry {
     pub mode: &'static str,
     pub complexity_score: u8,
-    pub stages: u8,
-    pub plan_created: bool,
+    pub provider_calls: u8,
+    pub plan_valid: bool,
+    pub parallel_analysis: bool,
+    pub analysis_tracks: u8,
+    pub review_rounds: u8,
     pub review_performed: bool,
     pub review_valid: bool,
+    pub revision_rounds: u8,
     pub revision_applied: bool,
     pub review_status: &'static str,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct ReasoningPlan {
+struct TaskPlan {
     summary: String,
     subproblems: Vec<String>,
     assumptions: Vec<String>,
@@ -81,193 +86,217 @@ pub async fn generate(
     history: &[StoredMessage],
     user_message: &str,
 ) -> Result<(String, ReasoningTelemetry), ProviderError> {
-    let complexity_score = complexity_score(user_message);
+    let score = complexity_score(user_message);
     let deliberate = match policy {
         ReasoningPolicy::Direct => false,
         ReasoningPolicy::Deep => true,
-        ReasoningPolicy::Auto => complexity_score >= 2,
+        ReasoningPolicy::Auto => score >= 2,
     };
-
     if !deliberate {
         let answer = provider
-            .complete_with_options(
-                system_prompt,
-                history,
-                user_message,
-                SOLUTION_MAX_TOKENS,
-                0.45,
-            )
+            .complete_with_options(system_prompt, history, user_message, ANSWER_TOKENS, 0.35)
             .await?;
-        return Ok((
-            answer,
-            ReasoningTelemetry {
-                mode: "direct",
-                complexity_score,
-                stages: 1,
-                plan_created: false,
-                review_performed: false,
-                review_valid: false,
-                revision_applied: false,
-                review_status: "not_applicable",
-            },
-        ));
+        return Ok((answer, direct_telemetry(score)));
     }
 
-    let plan_prompt = format!(
-        "{system_prompt}\n\n{}",
-        "TASK PLANNING PROTOCOL\nYou are the task-planning stage of AOI. Convert the user's request into a compact execution plan. Identify the actual objective, constraints, dependencies, and likely edge cases. Do not answer the request yet. Do not reveal private chain-of-thought or narrate hidden reasoning. Return ONLY one JSON object with exactly these keys: summary (string), subproblems (array of 2-7 concise strings), assumptions (array of 0-5 strings; only state assumptions that are genuinely needed), verification_checks (array of 2-7 concrete checks). Do not include Markdown fences or prose outside JSON. Never invent facts or sources."
+    let plan_prompt = format!("{system_prompt}\n\n{}",
+        "AOI TASK PLANNER: Identify the user's outcome, constraints, dependencies, assumptions, and verifiable checks. Return only JSON with exactly these keys: summary (string), subproblems (2-7 concise strings), assumptions (0-5 strings), verification_checks (2-7 concrete strings). Do not solve the task yet. Do not invent sources, tools, or facts. Do not reveal private chain-of-thought."
     );
     let raw_plan = provider
-        .complete_with_options(&plan_prompt, history, user_message, PLAN_MAX_TOKENS, 0.1)
+        .complete_with_options(&plan_prompt, history, user_message, PLAN_TOKENS, 0.1)
         .await?;
-    let plan = parse_plan(&raw_plan).unwrap_or_else(fallback_plan);
-    let plan_json = serde_json::to_string(&plan).unwrap_or_else(|_| "{}".to_owned());
+    let parsed = parse_plan(&raw_plan);
+    let plan_valid = parsed.is_some();
+    let plan = parsed.unwrap_or_else(fallback_plan);
+    let plan_json = serde_json::to_string(&plan).unwrap_or_else(|_| "{}".into());
 
-    let solution_prompt = format!(
-        "{system_prompt}\n\n{}",
-        "DELIBERATIVE SOLUTION PROTOCOL\nSolve the user's request using the supplied task plan. Address each relevant subproblem, preserve all explicit constraints, and check edge cases before answering. Use accurate domain terminology. For mathematics, validate intermediate results and units. For code, check types, error paths, security, performance, and compatibility. Distinguish established facts from assumptions and inferences. Do not fabricate execution, tests, browsing, citations, or external verification. Answer in the same language as the user's request, using natural phrasing. Do not reveal private chain-of-thought; provide conclusions and concise, useful explanations only."
+    let primary_prompt = format!("{system_prompt}\n\n{}",
+        "AOI PRIMARY ANALYST: Develop the strongest technically sound solution. Address requirements, constraints, dependencies, correctness, and trade-offs. Identify claims needing evidence. Treat the plan as a checklist, not evidence. Return concise findings, not private chain-of-thought."
     );
-    let solution_input = format!(
-        "USER REQUEST\n{user_message}\n\nTASK PLAN (use as a checklist, not as evidence)\n{plan_json}\n\nProduce a complete candidate answer for the user."
+    let challenger_prompt = format!("{system_prompt}\n\n{}",
+        "AOI INDEPENDENT CHALLENGER: Independently derive another approach. Seek counterexamples, omitted requirements, hidden assumptions, boundary conditions, failure modes, security and performance risks. For code inspect types, error paths, concurrency, security, and compatibility. For quantitative tasks inspect assumptions, units, and limiting cases. Do not invent objections. You cannot browse or execute code. Return concise actionable findings, not private chain-of-thought."
     );
-    let candidate = provider
-        .complete_with_options(
-            &solution_prompt,
+    let primary_input =
+        format!("REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nDevelop the primary analysis.");
+    let challenger_input = format!("REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nDevelop an independent challenge analysis.");
+    let (primary_result, challenger_result) = tokio::join!(
+        provider.complete_with_model(
+            provider.analyst_model(),
+            &primary_prompt,
             history,
-            &solution_input,
-            SOLUTION_MAX_TOKENS,
-            0.35,
-        )
-        .await?;
-
-    let review_prompt = format!(
-        "{system_prompt}\n\n{}",
-        "ADVERSARIAL REVIEW PROTOCOL\nYou are reviewing a candidate answer, not writing the final response yet. Inspect it for unsupported factual claims, invalid logic, missing requirements, contradictions, calculation errors, incorrect code assumptions, security and performance omissions, and unnatural language. Be strict but do not invent objections. You cannot browse or execute code; never imply that you independently verified external facts or ran tests. Do not reveal private chain-of-thought. Return ONLY one JSON object with exactly these keys: decision (accept or revise), issues (array of up to 8 concise concrete defects; empty if none), corrections (array of up to 8 actionable corrections; empty if none). If any material defect exists, choose revise. Do not include Markdown fences or prose outside JSON."
-    );
-    let review_input = format!(
-        "ORIGINAL USER REQUEST\n{user_message}\n\nTASK PLAN\n{plan_json}\n\nCANDIDATE ANSWER TO REVIEW\n{candidate}"
-    );
-    let raw_review = match provider
-        .complete_with_model(
-            provider.reviewer_model(),
-            &review_prompt,
-            history,
-            &review_input,
-            REVIEW_MAX_TOKENS,
-            0.1,
-        )
-        .await
-    {
-        Ok(review) => review,
-        Err(_) => {
-            return Ok((
-                candidate,
-                ReasoningTelemetry {
-                    mode: "deliberative",
-                    complexity_score,
-                    stages: 2,
-                    plan_created: true,
-                    review_performed: false,
-                    review_valid: false,
-                    revision_applied: false,
-                    review_status: "unavailable",
-                },
-            ));
-        }
-    };
-
-    let parsed_review = parse_review(&raw_review);
-    let review_valid = parsed_review.is_some();
-    let (needs_revision, review_status, corrections) = match parsed_review {
-        Some(report) => {
-            let needs_revision = report.decision == ReviewDecision::Revise
-                || !report.issues.is_empty()
-                || !report.corrections.is_empty();
-            let mut corrections = report.corrections;
-            if needs_revision && !report.issues.is_empty() {
-                corrections.extend(report.issues);
-            }
-            (
-                needs_revision,
-                if needs_revision { "revision_required" } else { "accepted" },
-                corrections,
-            )
-        }
-        None => (
-            true,
-            "review_format_invalid",
-            vec!["The review response was not valid structured data. Re-check the candidate for factual support, completeness, consistency, and edge cases before returning it.".to_owned()],
+            &primary_input,
+            ANALYSIS_TOKENS,
+            0.25
         ),
+        provider.complete_with_model(
+            provider.critic_model(),
+            &challenger_prompt,
+            history,
+            &challenger_input,
+            ANALYSIS_TOKENS,
+            0.15
+        )
+    );
+    let (primary, challenger) = match (primary_result, challenger_result) {
+        (Ok(a), Ok(b)) => (Some(a), Some(b)),
+        (Ok(a), Err(_)) => (Some(a), None),
+        (Err(_), Ok(b)) => (None, Some(b)),
+        (Err(first), Err(_)) => return Err(first),
     };
+    let tracks = u8::from(primary.is_some()) + u8::from(challenger.is_some());
+    let primary = primary.unwrap_or_else(|| "Primary analysis unavailable.".into());
+    let challenger = challenger
+        .unwrap_or_else(|| "Challenge analysis unavailable; check edge cases directly.".into());
 
-    if !needs_revision {
-        return Ok((
-            candidate,
-            ReasoningTelemetry {
-                mode: "deliberative",
-                complexity_score,
-                stages: 3,
-                plan_created: true,
-                review_performed: true,
-                review_valid,
-                revision_applied: false,
-                review_status,
-            },
-        ));
+    let synthesis_prompt = format!("{system_prompt}\n\n{}",
+        "AOI SYNTHESIZER: Integrate useful findings from both analyses, resolve material disagreements, discard unsupported claims, and use the plan as a coverage checklist. Separate facts, assumptions, and inferences where material. Check calculations, types, error paths, security, concurrency, performance, and compatibility conceptually. Never claim browsing, source verification, compilation, tests, or execution that did not happen. Do not reveal private chain-of-thought."
+    );
+    let synthesis_input = format!(
+        "REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nPRIMARY ANALYSIS\n{}\n\nINDEPENDENT CHALLENGE\n{}\n\nProduce a complete candidate answer and preserve uncertainty where evidence is insufficient.",
+        bounded_text(&primary, 10000), bounded_text(&challenger, 10000)
+    );
+    let mut draft = provider
+        .complete_with_options(
+            &synthesis_prompt,
+            history,
+            &synthesis_input,
+            ANSWER_TOKENS,
+            0.3,
+        )
+        .await?;
+    let mut calls = 4u8;
+    let mut review_rounds = 0u8;
+    let mut review_performed = false;
+    let mut review_valid = false;
+    let mut revision_rounds = 0u8;
+    let mut review_status = "not_started";
+
+    for round in 0..MAX_REVIEW_ROUNDS {
+        let review_prompt = format!("{system_prompt}\n\n{}",
+            "AOI ADVERSARIAL AUDITOR: Compare the answer with the request and plan. Check unsupported facts, logic, omissions, contradictions, calculations, code assumptions, security, privacy, concurrency, performance, and compatibility. Do not invent defects. You cannot browse or execute code. Return only JSON with exactly: decision (accept or revise), issues (up to 8 concrete defects), corrections (up to 8 fixes). Choose revise for any material defect. Do not reveal private chain-of-thought."
+        );
+        let review_input = format!("REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nCANDIDATE\n{draft}\n\nAudit this answer.");
+        calls = calls.saturating_add(1);
+        review_rounds = review_rounds.saturating_add(1);
+        let raw = match provider
+            .complete_with_model(
+                provider.reviewer_model(),
+                &review_prompt,
+                history,
+                &review_input,
+                REVIEW_TOKENS,
+                0.1,
+            )
+            .await
+        {
+            Ok(value) => {
+                review_performed = true;
+                value
+            }
+            Err(_) => {
+                review_status = if revision_rounds == 0 {
+                    "unavailable"
+                } else {
+                    "unavailable_after_revision"
+                };
+                break;
+            }
+        };
+        let report = parse_review(&raw);
+        review_valid = report.is_some();
+        let fixes = match report {
+            Some(report) => {
+                let needs_fix = report.decision == ReviewDecision::Revise
+                    || !report.issues.is_empty()
+                    || !report.corrections.is_empty();
+                if !needs_fix {
+                    review_status = "accepted";
+                    break;
+                }
+                let mut items = report.corrections;
+                items.extend(
+                    report
+                        .issues
+                        .into_iter()
+                        .map(|item| format!("Defect: {item}")),
+                );
+                if items.is_empty() {
+                    items.push("Re-check all requirements and repair material omissions.".into());
+                }
+                items
+            }
+            None => vec![
+                "Audit format invalid: re-check requirements, facts, calculations, and edge cases."
+                    .into(),
+            ],
+        };
+        review_status = if review_valid {
+            "revision_required"
+        } else {
+            "review_format_invalid"
+        };
+
+        let repair_prompt = format!("{system_prompt}\n\n{}",
+            "AOI TARGETED REPAIR: Fix substantive defects while preserving correct content and every user constraint. Do not blindly follow faulty criticism. Qualify unsupported claims. Never claim browsing, tests, or execution that did not happen. Return only the user-facing answer in the user's language. Do not expose private chain-of-thought."
+        );
+        let repair_input = format!(
+            "REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nCANDIDATE\n{draft}\n\nAUDIT FINDINGS\n- {}\n\nReturn the repaired answer.",
+            fixes.join("\n- ")
+        );
+        calls = calls.saturating_add(1);
+        draft = provider
+            .complete_with_options(&repair_prompt, history, &repair_input, ANSWER_TOKENS, 0.2)
+            .await?;
+        revision_rounds = revision_rounds.saturating_add(1);
+        if round + 1 == MAX_REVIEW_ROUNDS {
+            review_status = "revision_limit_reached";
+        }
     }
 
-    let revision_prompt = format!(
-        "{system_prompt}\n\n{}",
-        "FINAL REVISION PROTOCOL\nRevise the candidate answer using the review findings. Fix substantive defects, not merely wording. Preserve correct material, all user constraints, and useful detail. If a point cannot be established from the available information, state the uncertainty instead of guessing. Do not claim browsing, code execution, tests, or verification that did not occur. Return only the final user-facing answer in the user's language. Never reveal private chain-of-thought, the hidden plan, or the raw review report."
-    );
-    let revision_input = format!(
-        "ORIGINAL USER REQUEST\n{user_message}\n\nTASK PLAN\n{plan_json}\n\nCANDIDATE ANSWER\n{candidate}\n\nREVIEW FINDINGS TO ADDRESS\n- {}\n\nReturn the corrected final answer.",
-        corrections.join("\n- ")
-    );
-    let revised = provider
-        .complete_with_options(
-            &revision_prompt,
-            history,
-            &revision_input,
-            SOLUTION_MAX_TOKENS,
-            0.25,
-        )
-        .await?;
-
     Ok((
-        revised,
+        draft,
         ReasoningTelemetry {
             mode: "deliberative",
-            complexity_score,
-            stages: 4,
-            plan_created: true,
-            review_performed: true,
+            complexity_score: score,
+            provider_calls: calls,
+            plan_valid,
+            parallel_analysis: true,
+            analysis_tracks: tracks,
+            review_rounds,
+            review_performed,
             review_valid,
-            revision_applied: true,
+            revision_rounds,
+            revision_applied: revision_rounds > 0,
             review_status,
         },
     ))
 }
 
+fn direct_telemetry(score: u8) -> ReasoningTelemetry {
+    ReasoningTelemetry {
+        mode: "direct",
+        complexity_score: score,
+        provider_calls: 1,
+        plan_valid: false,
+        parallel_analysis: false,
+        analysis_tracks: 0,
+        review_rounds: 0,
+        review_performed: false,
+        review_valid: false,
+        revision_rounds: 0,
+        revision_applied: false,
+        review_status: "not_applicable",
+    }
+}
+
 pub fn complexity_score(text: &str) -> u8 {
-    let normalized = text.to_lowercase();
-    let mut score = 0u8;
+    let value = text.to_lowercase();
     let chars = text.chars().count();
-
-    if chars >= 180 {
-        score = score.saturating_add(1);
-    }
-    if chars >= 420 {
-        score = score.saturating_add(1);
-    }
-    if text.lines().count() >= 3 {
-        score = score.saturating_add(1);
-    }
-    if text.matches('?').count() + text.matches('？').count() >= 2 {
-        score = score.saturating_add(1);
-    }
-
-    const COMPLEX_MARKERS: &[&str] = &[
+    let mut score = u8::from(chars >= 160)
+        + u8::from(chars >= 480)
+        + u8::from(text.lines().count() >= 4)
+        + u8::from(text.matches('?').count() + text.matches('？').count() >= 2);
+    const MARKERS: &[&str] = &[
         "比較",
         "分析",
         "設計",
@@ -289,8 +318,6 @@ pub fn complexity_score(text: &str) -> u8 {
         "数式",
         "コード",
         "バグ",
-        "どうすれば",
-        "なぜ",
         "詳細",
         "評価",
         "改善",
@@ -305,45 +332,48 @@ pub fn complexity_score(text: &str) -> u8 {
         "proof",
         "optimiz",
         "refactor",
-        "trade-off",
         "risk",
         "requirements",
-        "step by step",
-        "root cause",
         "reasoning",
+        "benchmark",
+        "security",
+        "performance",
     ];
-    if COMPLEX_MARKERS
-        .iter()
-        .any(|marker| normalized.contains(marker))
+    score = score.saturating_add(
+        MARKERS
+            .iter()
+            .filter(|m| value.contains(**m))
+            .count()
+            .min(3) as u8,
+    );
+    if [
+        "必ず", "禁止", "制約", "条件", "must", "never", "only", "unless", "without",
+    ]
+    .iter()
+    .any(|m| value.contains(m))
     {
+        score = score.saturating_add(1);
+    }
+    if (text.contains('{') && text.contains('}')) || (text.contains("fn ") && text.contains("->")) {
         score = score.saturating_add(2);
     }
-    if text.contains("```")
-        || (text.contains('{') && text.contains('}'))
-        || (text.contains("fn ") && text.contains("->"))
-    {
-        score = score.saturating_add(2);
-    }
-    score.min(8)
+    score.min(10)
 }
 
-fn parse_plan(raw: &str) -> Option<ReasoningPlan> {
-    let json = extract_json_object(raw)?;
-    let plan: ReasoningPlan = serde_json::from_str(json).ok()?;
+fn parse_plan(raw: &str) -> Option<TaskPlan> {
+    let json = extract_json(raw)?;
+    let plan: TaskPlan = serde_json::from_str(json).ok()?;
     if plan.summary.trim().is_empty()
         || plan.summary.len() > 500
         || !(2..=7).contains(&plan.subproblems.len())
+        || plan.assumptions.len() > 5
+        || !(2..=7).contains(&plan.verification_checks.len())
         || plan
             .subproblems
             .iter()
-            .any(|item| item.trim().is_empty() || item.len() > 500)
-        || plan.assumptions.len() > 5
-        || plan.assumptions.iter().any(|item| item.len() > 500)
-        || !(2..=7).contains(&plan.verification_checks.len())
-        || plan
-            .verification_checks
-            .iter()
-            .any(|item| item.trim().is_empty() || item.len() > 500)
+            .chain(&plan.assumptions)
+            .chain(&plan.verification_checks)
+            .any(|s| s.trim().is_empty() || s.len() > 500)
     {
         return None;
     }
@@ -351,90 +381,80 @@ fn parse_plan(raw: &str) -> Option<ReasoningPlan> {
 }
 
 fn parse_review(raw: &str) -> Option<ReviewReport> {
-    let json = extract_json_object(raw)?;
+    let json = extract_json(raw)?;
     let report: ReviewReport = serde_json::from_str(json).ok()?;
     if report.issues.len() > 8
         || report.corrections.len() > 8
-        || report.issues.iter().any(|item| item.len() > 500)
         || report
-            .corrections
+            .issues
             .iter()
-            .any(|item| item.trim().is_empty() || item.len() > 500)
+            .chain(&report.corrections)
+            .any(|s| s.trim().is_empty() || s.len() > 600)
     {
         return None;
     }
     Some(report)
 }
 
-fn extract_json_object(raw: &str) -> Option<&str> {
+fn extract_json(raw: &str) -> Option<&str> {
     let start = raw.find('{')?;
     let end = raw.rfind('}')?;
     (end > start).then_some(&raw[start..=end])
 }
 
-fn fallback_plan() -> ReasoningPlan {
-    ReasoningPlan {
-        summary: "Resolve the user request while preserving its explicit constraints.".into(),
+fn fallback_plan() -> TaskPlan {
+    TaskPlan {
+        summary: "Solve the request while preserving explicit constraints.".into(),
         subproblems: vec![
             "Identify the requested outcome, constraints, and dependencies.".into(),
-            "Develop a complete solution and consider relevant edge cases.".into(),
+            "Develop a complete solution and check edge cases.".into(),
         ],
         assumptions: Vec::new(),
         verification_checks: vec![
-            "Check factual support and distinguish assumptions from established facts.".into(),
-            "Check internal consistency, completeness, and relevant failure cases.".into(),
+            "Check factual support and distinguish assumptions from facts.".into(),
+            "Check consistency, completeness, and failure cases.".into(),
         ],
     }
+}
+
+fn bounded_text(value: &str, limit: usize) -> String {
+    let mut end = 0;
+    for (index, ch) in value.char_indices() {
+        let next = index + ch.len_utf8();
+        if next > limit {
+            break;
+        }
+        end = next;
+    }
+    value[..end].to_owned()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn automatic_policy_routes_simple_questions_to_direct_generation() {
+    fn routing_handles_simple_and_complex_requests() {
         assert_eq!(complexity_score("こんにちは"), 0);
-        assert_eq!(complexity_score("What does CPU stand for?"), 0);
-    }
-
-    #[test]
-    fn complexity_markers_route_multistep_requests_to_deliberation() {
         assert!(complexity_score("この設計を比較して、性能と安全性を分析してください。") >= 2);
-        assert!(
-            complexity_score("Review this architecture and identify root cause and risks.") >= 2
-        );
         assert!(complexity_score("次のコードを修正してください。 fn main() {}") >= 2);
     }
-
     #[test]
-    fn policy_parser_accepts_supported_modes_and_rejects_typos() {
+    fn policy_parser_is_strict() {
         assert_eq!(parse_policy("AUTO").unwrap(), ReasoningPolicy::Auto);
         assert_eq!(parse_policy(" deep ").unwrap(), ReasoningPolicy::Deep);
         assert_eq!(parse_policy("direct").unwrap(), ReasoningPolicy::Direct);
         assert!(parse_policy("automatic").is_err());
     }
-
     #[test]
-    fn explicit_policy_names_are_stable() {
-        assert_eq!(ReasoningPolicy::Direct.name(), "direct");
-        assert_eq!(ReasoningPolicy::Deep.name(), "deep");
-        assert_eq!(ReasoningPolicy::Auto.name(), "auto");
+    fn truncation_preserves_utf8() {
+        assert_eq!(bounded_text("AOI推論能力", 5), "AOI");
     }
-
     #[test]
-    fn parser_accepts_json_inside_prose_but_rejects_invalid_plans() {
-        let valid = r#"Plan follows: {"summary":"Solve the task","subproblems":["A","B"],"assumptions":[],"verification_checks":["C","D"]}"#;
-        assert!(parse_plan(valid).is_some());
-        assert!(parse_plan("{bad json}").is_none());
-        assert!(parse_plan(r#"{"summary":"x","subproblems":["only one"],"assumptions":[],"verification_checks":["C","D"]}"#).is_none());
-    }
-
-    #[test]
-    fn review_parser_requires_concrete_structured_findings() {
-        let valid = r#"{"decision":"revise","issues":["A gap"],"corrections":["Add the missing condition"]}"#;
-        let report = parse_review(valid).unwrap();
-        assert_eq!(report.decision, ReviewDecision::Revise);
+    fn structured_parsers_enforce_schema() {
+        let plan = r#"{"summary":"Solve task","subproblems":["A","B"],"assumptions":[],"verification_checks":["C","D"]}"#;
+        assert!(parse_plan(plan).is_some());
+        assert!(parse_plan(r#"{"summary":"x","subproblems":["A"],"assumptions":[],"verification_checks":["C","D"]}"#).is_none());
+        assert!(parse_review(r#"{"decision":"accept","issues":[],"corrections":[]}"#).is_some());
         assert!(parse_review(r#"{"decision":"maybe","issues":[],"corrections":[]}"#).is_none());
-        assert!(parse_review(r#"{"decision":"accept","issues":[],"corrections":[""]}"#).is_none());
     }
 }

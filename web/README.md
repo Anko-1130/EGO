@@ -1,22 +1,24 @@
 # AOI Web対話UI
 
-黒基調・白アクセントのレスポンシブチャットUIです。Rustの `ego-server` がこのディレクトリを同一オリジンで配信し、`/api/v1/*` のAPIも同じホストで受け付けます。
+黒基調・白アクセントのレスポンシブチャットUIです。Rustの `aoi-server` がこのディレクトリを同一オリジンで配信し、`/api/v1/*` のAPIも同じホストで受け付けます。
 
 ## 起動
 
 リポジトリルートで、推論プロバイダーの環境変数を設定してから実行します。
 
 ```bash
-export EGO_LLM_API_KEY="your-provider-api-key"
-export EGO_LLM_MODEL="your-chat-completions-model"
-export EGO_LLM_BASE_URL="https://api.openai.com/v1"
-export EGO_REASONING_MODE="auto" # auto / deep / direct
+export AOI_API_KEY="your-provider-api-key"
+export AOI_MODEL="your-chat-completions-model"
+export AOI_BASE_URL="https://api.openai.com/v1"
+export AOI_REASONING_MODE="auto" # auto / deep / direct
 # 任意: 別モデルを反証レビューに使用
-export EGO_LLM_REVIEW_MODEL="review-model-id"
-cargo run -p ego-server
+export AOI_ANALYST_MODEL="analysis-model-id"
+export AOI_CRITIC_MODEL="critic-model-id"
+export AOI_REVIEW_MODEL="review-model-id"
+cargo run -p aoi-server
 ```
 
-ブラウザーで `http://127.0.0.1:3030` を開きます。EGO_LLM_BASE_URLはOpenAI Chat Completions互換のAPIベースURLです。HTTPSを必須とし、HTTPはlocalhostへの接続に限って許可します。APIキーとモデル名の両方が未設定ならサーバーは起動できますが、チャットAPIは503を返し、架空の返答は生成しません。
+ブラウザーで `http://127.0.0.1:3030` を開きます。AOI_BASE_URLはOpenAI Chat Completions互換のAPIベースURLです。HTTPSを必須とし、HTTPはlocalhostへの接続に限って許可します。APIキーとモデル名の両方が未設定ならサーバーは起動できますが、チャットAPIは503を返し、架空の返答は生成しません。
 
 ## API
 
@@ -27,7 +29,7 @@ cargo run -p ego-server
 ```json
 {
   "status": "ok",
-  "engine": "EGO",
+  "engine": "AOI",
   "assistant": "AOI",
   "provider_configured": true,
   "model": "configured-model",
@@ -56,12 +58,16 @@ cargo run -p ego-server
   "reasoning": {
     "mode": "deliberative",
     "complexity_score": 3,
-    "stages": 4,
-    "plan_created": true,
+    "provider_calls": 7,
+    "plan_valid": true,
+    "parallel_analysis": true,
+    "analysis_tracks": 2,
+    "review_rounds": 2,
     "review_performed": true,
     "review_valid": true,
+    "revision_rounds": 1,
     "revision_applied": true,
-    "review_status": "revision_required"
+    "review_status": "accepted"
   },
   "affect": {
     "wonder": 0.42,
@@ -93,16 +99,16 @@ cargo run -p ego-server
 
 ## 推論モード
 
-- EGO_REASONING_MODE=auto（既定）: 依頼の複雑度を評価し、単純な質問は直接生成、複雑な依頼は最大4段階で処理します。
-- EGO_REASONING_MODE=deep: すべての依頼で計画・回答・レビューを実行します。
-- EGO_REASONING_MODE=direct: すべての依頼を1回の生成で処理します。
-- EGO_LLM_REVIEW_MODEL: 任意。反証レビューで別のモデルIDを使います。未指定時はメインモデルを使います。同じAPIベースURLとAPIキーを共有します。
+- AOI_REASONING_MODE=auto（既定）: 依頼の複雑度を判定し、複雑な依頼では計画・並列分析・統合・反証監査を行います。
+- AOI_REASONING_MODE=deep: すべての依頼で並列分析・統合・監査を実行します。
+- AOI_REASONING_MODE=direct: すべての依頼を1回の生成で処理します。
+- AOI_ANALYST_MODEL / AOI_CRITIC_MODEL / AOI_REVIEW_MODEL: 任意。主分析・独立チャレンジ・反証監査を別モデルにできます。未指定時はAOI_MODELを共有します。
 
-多段階経路では、計画JSONを作り、回答案を生成し、別のレビュー指示で欠落・矛盾・根拠不足・計算ミス・コード上の問題を探し、必要なら回答を修正します。途中の内部思考文や計画原文はUIへ表示せず、実行した段階数と処理結果だけを示します。別レビュー用モデルを設定すればモデル間レビューになりますが、外部ソース照合や実行検証ではありません。
+多段階経路では、タスク計画の後に主分析と独立チャレンジ分析を並列実行し、候補回答を統合します。その後、最大2回の監査・修正を行います。途中の内部思考文や計画原文はUIへ表示せず、実際のプロバイダー呼び出し数、並列分析系統数、監査・修正回数だけを示します。役割別モデルを分離すると視点の独立性を高められますが、外部ソース照合や実行検証ではありません。
 
 ## 保存データ
 
-- `EGO_DATA_DIR`（既定 `./data`）にPECPの追記型経験台帳と会話JSONを保存します。
+- `AOI_DATA_DIR`（既定 `./data`）にPECPの追記型経験台帳と会話JSONを保存します。
 - ブラウザー側にもUI履歴を保存します。ブラウザー側の履歴とサーバー側会話は別の保存先です。
 - サーバー側の会話は平文JSONです。共有端末では使用しないでください。データディレクトリへのOSアクセスを制限し、必要なバックアップ・削除・暗号化を運用側で管理してください。
 - `.gitignore` で既定の `data/` はGit管理対象外です。

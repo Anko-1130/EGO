@@ -18,6 +18,8 @@ pub struct OpenAiCompatibleProvider {
     endpoint: Url,
     api_key: String,
     model: String,
+    analyst_model: Option<String>,
+    critic_model: Option<String>,
     reviewer_model: Option<String>,
 }
 
@@ -35,27 +37,24 @@ impl OpenAiCompatibleProvider {
     /// No credential is compiled into the binary. An absent key and model
     /// intentionally leaves the provider disabled while health remains usable.
     pub fn from_env() -> Result<Option<Self>, String> {
-        let Some((api_key, model)) = resolve_credentials(
-            env::var("EGO_LLM_API_KEY").ok(),
-            env::var("EGO_LLM_MODEL").ok(),
-        )?
+        let Some((api_key, model)) =
+            resolve_credentials(env::var("AOI_API_KEY").ok(), env::var("AOI_MODEL").ok())?
         else {
             return Ok(None);
         };
 
         let base =
-            env::var("EGO_LLM_BASE_URL").unwrap_or_else(|_| "https://api.openai.com/v1".to_owned());
+            env::var("AOI_BASE_URL").unwrap_or_else(|_| "https://api.openai.com/v1".to_owned());
         let endpoint = parse_provider_endpoint(&base)?;
-        let reviewer_model = env::var("EGO_LLM_REVIEW_MODEL")
-            .ok()
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty());
+        let analyst_model = read_optional_model("AOI_ANALYST_MODEL");
+        let critic_model = read_optional_model("AOI_CRITIC_MODEL");
+        let reviewer_model = read_optional_model("AOI_REVIEW_MODEL");
 
         let client = Client::builder()
             .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(90))
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("ego-server/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("aoi-runtime/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|_| "failed to initialize the inference HTTP client")?;
 
@@ -64,12 +63,22 @@ impl OpenAiCompatibleProvider {
             endpoint,
             api_key,
             model,
+            analyst_model,
+            critic_model,
             reviewer_model,
         }))
     }
 
     pub fn model(&self) -> &str {
         &self.model
+    }
+
+    pub fn analyst_model(&self) -> &str {
+        self.analyst_model.as_deref().unwrap_or(&self.model)
+    }
+
+    pub fn critic_model(&self) -> &str {
+        self.critic_model.as_deref().unwrap_or(&self.model)
     }
 
     pub fn reviewer_model(&self) -> &str {
@@ -179,6 +188,13 @@ impl OpenAiCompatibleProvider {
     }
 }
 
+fn read_optional_model(variable: &str) -> Option<String> {
+    env::var(variable)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
 fn resolve_credentials(
     api_key: Option<String>,
     model: Option<String>,
@@ -193,13 +209,12 @@ fn resolve_credentials(
     match (api_key, model) {
         (None, None) => Ok(None),
         (Some(api_key), Some(model)) => Ok(Some((api_key, model))),
-        _ => Err("set both EGO_LLM_API_KEY and EGO_LLM_MODEL, or leave both unset".into()),
+        _ => Err("set both AOI_API_KEY and AOI_MODEL, or leave both unset".into()),
     }
 }
 
 fn parse_provider_endpoint(raw: &str) -> Result<Url, String> {
-    let mut base_url =
-        Url::parse(raw).map_err(|_| "EGO_LLM_BASE_URL must be a valid absolute URL")?;
+    let mut base_url = Url::parse(raw).map_err(|_| "AOI_BASE_URL must be a valid absolute URL")?;
 
     let local_http = base_url.scheme() == "http"
         && matches!(
@@ -207,7 +222,7 @@ fn parse_provider_endpoint(raw: &str) -> Result<Url, String> {
             Some("localhost" | "127.0.0.1" | "[::1]")
         );
     if base_url.scheme() != "https" && !local_http {
-        return Err("EGO_LLM_BASE_URL must use HTTPS (HTTP is allowed only for localhost)".into());
+        return Err("AOI_BASE_URL must use HTTPS (HTTP is allowed only for localhost)".into());
     }
     if !base_url.username().is_empty()
         || base_url.password().is_some()
@@ -215,7 +230,7 @@ fn parse_provider_endpoint(raw: &str) -> Result<Url, String> {
         || base_url.fragment().is_some()
     {
         return Err(
-            "EGO_LLM_BASE_URL must not contain credentials, query parameters, or a fragment".into(),
+            "AOI_BASE_URL must not contain credentials, query parameters, or a fragment".into(),
         );
     }
 
