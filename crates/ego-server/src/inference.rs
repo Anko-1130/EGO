@@ -3,11 +3,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::sessions::StoredMessage;
+#[cfg(test)]
+use aoi_llm::NativeTransformer;
 use aoi_llm::{
     load_inference_checkpoint, BpeTokenizer, GenerationConfig, QuantizedNativeTransformer,
 };
-#[cfg(test)]
-use aoi_llm::NativeTransformer;
 
 const MAX_PROMPT_BYTES: usize = 48 * 1024;
 const MAX_HISTORY_MESSAGES: usize = 24;
