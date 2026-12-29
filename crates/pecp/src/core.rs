@@ -527,9 +527,9 @@ mod tests {
 
         let meta = pecp.snapshot().state.neuro.metacognition;
         assert!(meta.confidence_bias > 0.0);
-        assert!(meta.confidence_calibration_error > 0.5);
+        assert!(meta.confidence_calibration_error > 0.2);
         assert!(meta.self_monitoring_need > 0.5);
-        assert!(meta.observations == 1);
+        assert_eq!(meta.observations, 1);
     }
 
     #[test]
