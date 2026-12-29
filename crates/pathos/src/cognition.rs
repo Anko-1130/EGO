@@ -86,7 +86,7 @@ impl HierarchicalPredictionState {
                 + 0.25 * context.learning_progress
                 + 0.25 * context.learnability)
                 .clamp(0.0, 1.0),
-            (0.60 * event.goal_relevance + 0.40 * context.task_value).clamp(0.0, 1.0),
+            ((context.expected_outcome_valence + 1.0) * 0.5).clamp(0.0, 1.0),
         ];
         let confidence = (event.reliability * (1.0 - event.uncertainty * 0.5))
             .clamp(0.0, 1.0);
@@ -118,7 +118,7 @@ impl HierarchicalPredictionState {
         let goal_error = self.goal.update(
             observations[3],
             (priors[3] + task_error * 0.12).clamp(0.0, 1.0),
-            confidence,
+            confidence * finite_unit(context.forecast_confidence),
         );
 
         let error = (sensory_error.abs()
