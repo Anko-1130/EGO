@@ -258,21 +258,42 @@ pub(crate) async fn chat(
             )
         })?
         .clone();
-    let parsed_request = native_cognition::parse_with_context(
-        message,
-        &conversation
-            .messages
-            .iter()
-            .rev()
-            .take(32)
-            .map(|m| {
-                format!(
-                    "{}: {}",
-                    m.role,
-                    m.content.chars().take(300).collect::<String>()
+
+    let memory_context = {
+        let mut memory = state.learning_memory.lock().map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "長期記憶ストアのロックに失敗しました。",
+            )
+        })?;
+        memory
+            .remember(&learning.memories, &user_message_id, message)
+            .map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "長期記憶を保存できませんでした。",
                 )
-            })
-            .collect::<Vec<_>>(),
+            })?;
+        memory.context_for(message, &learning.domain_tags)
+    };
+    let recalled_memories = reasoning::extract_recalled_memory_items(&memory_context);
+    let dialogue_history: Vec<String> = conversation
+        .messages
+        .iter()
+        .rev()
+        .take(32)
+        .map(|m| {
+            format!(
+                "{}: {}",
+                m.role,
+                m.content.chars().take(300).collect::<String>()
+            )
+        })
+        .collect();
+    let parsed_request = native_cognition::parse_with_context_and_memory(
+        message,
+        &dialogue_history,
+        &recalled_memories,
     );
     let planning_context: Vec<String> = conversation
         .messages
@@ -333,24 +354,6 @@ pub(crate) async fn chat(
         } else {
             (String::new(), None, false)
         };
-
-    let memory_context = {
-        let mut memory = state.learning_memory.lock().map_err(|_| {
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "長期記憶ストアのロックに失敗しました。",
-            )
-        })?;
-        memory
-            .remember(&learning.memories, &user_message_id, message)
-            .map_err(|_| {
-                api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "長期記憶を保存できませんでした。",
-                )
-            })?;
-        memory.context_for(message, &learning.domain_tags)
-    };
 
     let (affect, reasoning_control) = {
         let mut core = state.cognitive.lock().map_err(|_| {
