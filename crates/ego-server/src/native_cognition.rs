@@ -424,6 +424,110 @@ pub struct CognitiveResult {
     pub response: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructuralReview {
+    pub checks: u8,
+    pub failures: Vec<String>,
+}
+
+impl StructuralReview {
+    pub fn passed(&self) -> bool {
+        self.failures.is_empty()
+    }
+}
+
+/// Re-checks a completed native analysis using bounded deterministic validators.
+/// This is a structural audit, not an independent semantic model or a truth oracle.
+pub fn review_result(result: &CognitiveResult) -> StructuralReview {
+    let mut checks = 0u8;
+    let mut failures = Vec::new();
+
+    let mut record = |valid: bool, label: &str| {
+        checks = checks.saturating_add(1);
+        if !valid {
+            failures.push(label.to_owned());
+        }
+    };
+
+    record(
+        result
+            .parsed
+            .tokens
+            .windows(2)
+            .all(|pair| pair[0].index < pair[1].index),
+        "token_indices_not_strictly_increasing",
+    );
+    record(
+        result.parsed.references.iter().all(|reference| {
+            !reference.expression.trim().is_empty()
+                && !reference.antecedent.trim().is_empty()
+                && !reference.source.trim().is_empty()
+        }),
+        "invalid_coreference_record",
+    );
+    record(
+        result.concepts.concepts.iter().all(|(key, concept)| {
+            key == &concept.id && !concept.label.trim().is_empty()
+        }) && result.concepts.relations.iter().all(|relation| {
+            result.concepts.concepts.contains_key(&relation.from)
+                && result.concepts.concepts.contains_key(&relation.to)
+        }),
+        "concept_graph_has_dangling_or_invalid_nodes",
+    );
+    record(
+        result
+            .knowledge
+            .facts
+            .iter()
+            .all(|fact| !fact.evidence.trim().is_empty()),
+        "knowledge_fact_without_evidence",
+    );
+
+    let mut reproduced = forward_chain(&result.knowledge, 64);
+    let mut conjunctive = forward_chain_conjunctive(
+        &result.knowledge.facts,
+        &result.knowledge.conjunctive_rules,
+        64,
+    );
+    reproduced.append(&mut conjunctive);
+    record(
+        reproduced == result.inferred_facts,
+        "inference_reproduction_mismatch",
+    );
+
+    let mut all_facts = result.knowledge.facts.clone();
+    all_facts.extend(result.inferred_facts.iter().cloned());
+    record(
+        detect_contradictions(&all_facts) == result.contradictions,
+        "contradiction_inventory_mismatch",
+    );
+    record(
+        result.confidence.is_finite() && (0.0..=1.0).contains(&result.confidence),
+        "confidence_out_of_range",
+    );
+
+    let plan_valid = result.plan.as_ref().is_none_or(|plan| {
+        if !plan.valid || plan.steps.is_empty() {
+            return false;
+        }
+        let mut seen = BTreeSet::new();
+        for step in &plan.steps {
+            if !seen.insert(step.id)
+                || step
+                    .depends_on
+                    .iter()
+                    .any(|dependency| !seen.contains(dependency) || dependency == &step.id)
+            {
+                return false;
+            }
+        }
+        true
+    });
+    record(plan_valid, "plan_dependency_graph_invalid");
+
+    StructuralReview { checks, failures }
+}
+
 pub fn tokenize(input: &str) -> Vec<Token> {
     const LEXICON: &[&str] = &[
         "自然言語",
