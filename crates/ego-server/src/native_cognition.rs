@@ -1975,8 +1975,20 @@ mod tests {
     #[test]
     fn retrieved_user_memory_supports_reference_resolution_below_dialogue_salience() {
         let memory = vec!["AOIは独自の認知システムです。".to_owned()];
+        assert_eq!(
+            extract_triplet(&memory[0], Language::Japanese).0.as_deref(),
+            Some("AOI")
+        );
+        assert_eq!(
+            extract_triplet("それは学習します。", Language::Japanese)
+                .0
+                .as_deref(),
+            Some("それ")
+        );
+        assert!(is_reference("それ"));
+
         let parsed = parse_with_context_and_memory("それは学習します。", &[], &memory);
-        assert_eq!(parsed.references.len(), 1);
+        assert_eq!(parsed.references.len(), 1, "resolved references: {:?}", parsed.references);
         assert_eq!(parsed.references[0].antecedent, "AOI");
         assert_eq!(parsed.references[0].source, "persistent_user_memory");
 
