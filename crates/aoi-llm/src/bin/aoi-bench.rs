@@ -25,6 +25,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     if iterations == 0 || max_new_tokens == 0 {
         return Err("iterations and max-new-tokens must be greater than zero".into());
     }
+    if iterations > 10_000 {
+        return Err("iterations must not exceed 10000".into());
+    }
 
     let checkpoint_bytes = std::fs::metadata(&model_path)?.len();
     let load_started = Instant::now();
@@ -55,7 +58,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let started = Instant::now();
         let output = model.generate(&prompt_ids, &generation)?;
         latencies.push(started.elapsed().as_nanos());
-        generated_tokens += output.len().saturating_sub(prompt_ids.len());
+        generated_tokens = generated_tokens.saturating_add(output.len().saturating_sub(prompt_ids.len()));
     }
 
     latencies.sort_unstable();
