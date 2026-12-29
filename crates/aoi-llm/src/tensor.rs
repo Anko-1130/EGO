@@ -562,7 +562,7 @@ impl Tensor {
                     for col in 0..vocab {
                         let probability = (logits[base + col] - maximum).exp() / denominator;
                         logits_grad[base + col] =
-                            (probability - if col == targets[row] { 1.0 } else { 0.0 }) / rows as f32;
+                            (probability - if col == targets[row] { 1.0 } else { 0.0 }) / logits_rows as f32;
                     }
                 }
                 accumulate(&parents[0], &logits_grad);
