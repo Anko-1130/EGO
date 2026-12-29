@@ -23,6 +23,35 @@ PATHOS separates three computational ideas that are often collapsed into a singl
 
 Three gain controls regulate subsequent inputs: reward-learning sensitivity, alerting gain, and attention precision. Their names are inspired by neuromodulatory functions but do not claim a one-to-one mapping to neurotransmitter concentrations or specific brain nuclei. The system uses bounded deterministic equations rather than biological simulation.
 
+### 2.1 Hierarchical predictive coding
+
+`HierarchicalPredictionState` maintains four coupled computational levels:
+
+| Level | Current abstraction |
+|---|---|
+| Sensory | Reliability and clarity of incoming evidence |
+| Contextual | Forecast confidence, learnability, and uncertainty |
+| Task | Task value, learning progress, and useful information |
+| Goal | Expected outcome valence, mapped to a bounded internal scale |
+
+Each cycle first forms top-down priors from the previous state. Incoming observations are compared with those priors at each level. The resulting residual is propagated upward with a bounded coupling term; it is not copied as an identical error at every level. Every level maintains its own prediction, precision estimate, absolute residual, and update count. Observation reliability and forecast confidence are separate: the goal-level prediction is weighted by both event reliability and forecast confidence.
+
+The aggregate precision-weighted residual contributes to surprise, uncertainty pressure, attention gain, and subsequent appraisal. Outcome feedback closes the goal-level loop after the outcome is observed. The hierarchy is deterministic for a fixed ordered evidence sequence. Its four levels are functional abstractions, not literal replicas of cortical layers or anatomical pathways.
+
+### 2.2 Metacognitive monitoring
+
+`MetaCognitiveState` compares forecast confidence with measured outcome accuracy and compares predicted with observed risk. It tracks:
+
+- Outcome accuracy and risk calibration.
+- Confidence calibration error (absolute confidence/accuracy gap).
+- Signed confidence bias (positive means overconfidence; negative means underconfidence).
+- Self-monitoring need, which rises when confidence is poorly calibrated or prediction/risk accuracy is low.
+- Metacognitive confidence, which depends on evidence depth, evidence quality, and calibration.
+
+A confident but inaccurate forecast is not treated as more reliable merely because it was stated confidently. Zero-confidence observations do not update metacognition; invalid values are rejected before mutation. The self-monitoring signal returns to later appraisal by changing alerting and verification-related signals. These values are estimates of the model's own predictive performance, not proof of introspective consciousness.
+
+The memory-adjusted forecast actually consumed by PATHOS is used for outcome calibration, and the original forecast remains stored separately for audit. On restart, PECP reapplies the same effective forecast and confidence from the immutable experience journal.
+
 ## 3. Six concurrent affect channels
 
 Each channel is represented by a bounded intensity and a public appraisal breakdown. More than one channel may be active at once.
@@ -136,10 +165,20 @@ PATHOS retains the affect-side distinction between desire and authority. The aut
 
 ## 7. Interaction and temporal behavior
 
-The six channels are allowed to coexist. Interactions adjust intensity without collapsing the state into one winner:
+The six channels are allowed to coexist. `EmotionInteractionProfile` makes important co-activations explicit instead of selecting a single winning emotion:
 
-- High alarm attenuates curiosity when a severe risk is present.
-- Satisfaction can reduce boredom and frustration without erasing them.
+- **Cautious curiosity** represents simultaneous curiosity and alarm under uncertainty. It preserves information-seeking while making exploration more careful.
+- **Ambivalence** represents concurrent satisfaction and frustration when evidence confidence is limited. A partial success therefore does not erase unresolved obstruction.
+- **Productive frustration** combines frustration with curiosity and attention precision, making a method change or targeted investigation more plausible than repeated identical attempts.
+- **Replan pressure** reflects frustration co-activated with boredom.
+- **Consolidation readiness** reflects satisfaction alongside confidence and manageable cognitive load.
+
+The coupled values are bounded and feed the same effective-channel vector used by Drive generation. They are not mutually exclusive categories and do not turn an affective preference into execution authority.
+
+The temporal rules remain intact:
+
+- High alarm attenuates curiosity when a severe risk is present, but does not erase the knowledge gap.
+- Satisfaction can reduce the relative influence of frustration without pretending the obstruction never occurred.
 - Positive anticipation does not cancel alarm.
 - Negative anticipation does not establish that a threat is real.
 - Uncertainty can ask for verification even when no concrete hazard has been established.
@@ -152,6 +191,8 @@ The Rust crate exposes:
 
 - AffectAppraisalBreakdown and its six per-channel breakdown structures.
 - AppraisalContext and ingest_with_context.
+- HierarchicalPredictionState, PredictionLevel, MetaCognitiveState, and MetaCognitiveFeedback.
+- EmotionInteractionProfile and AffectState::interaction_profile.
 - PersonalityTraits and PersonalityProfile.
 - ExplorationRequest, PermissionGrant, ExplorationPolicy, and AuthorizationDecision.
 
