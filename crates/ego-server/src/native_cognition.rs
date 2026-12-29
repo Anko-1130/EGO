@@ -440,18 +440,46 @@ fn split_clauses(input: &str) -> Vec<&str> {
 fn extract_japanese_triplet(text: &str) -> (Option<String>, Option<String>, Option<String>) {
     for marker in ["は", "が"] {
         if let Some((left, right)) = text.split_once(marker) {
-            let right = right.trim();
-            for end in ["です", "である", "だ", "になる", "となる"] {
-                if let Some((pred, obj)) = right.split_once(end) {
-                    let predicate = if pred.trim().is_empty() { "is" } else { pred.trim() };
-                    let object = obj.trim();
-                    return (Some(left.trim().to_owned()), Some(predicate.to_owned()),
-                        if object.is_empty() { Some(end.to_owned()) } else { Some(object.to_owned()) });
+            let subject = left.trim();
+            let mut value = right.trim().trim_end_matches(['。', '！', '!', '？', '?']).trim();
+            if subject.is_empty() || value.is_empty() { continue; }
+
+            let negative_copulas = ["ではありません", "ではない", "じゃありません", "じゃない"];
+            for suffix in negative_copulas {
+                if let Some(object) = value.strip_suffix(suffix) {
+                    return (Some(subject.to_owned()), Some("is_a".into()), Some(object.trim().to_owned()));
                 }
             }
-            let (pred, obj) = right.split_once('を').unwrap_or((right, ""));
-            return (Some(left.trim().to_owned()), Some(pred.trim().to_owned()),
-                if obj.trim().is_empty() { None } else { Some(obj.trim().to_owned()) });
+            for suffix in ["である", "です", "だ"] {
+                if let Some(object) = value.strip_suffix(suffix) {
+                    let object = object.trim();
+                    if !object.is_empty() {
+                        return (Some(subject.to_owned()), Some("is_a".into()), Some(object.to_owned()));
+                    }
+                }
+            }
+            if let Some((object, _)) = value.split_once("に依存") {
+                return (Some(subject.to_owned()), Some("depends_on".into()), Some(object.trim().to_owned()));
+            }
+            if let Some((object, _)) = value.split_once("が原因") {
+                return (Some(subject.to_owned()), Some("caused_by".into()), Some(object.trim().to_owned()));
+            }
+            if let Some((object, action)) = value.split_once('を') {
+                let relation = if action.contains("生成") { "generates" }
+                    else if action.contains("含") { "contains" }
+                    else if action.contains("必要") { "requires" }
+                    else if action.contains("使") { "uses" }
+                    else { action.trim() };
+                return (Some(subject.to_owned()), Some(relation.to_owned()), Some(object.trim().to_owned()));
+            }
+            for particle in ["から", "への", "に", "で"] {
+                if let Some((object, action)) = value.split_once(particle) {
+                    if !object.trim().is_empty() && !action.trim().is_empty() {
+                        return (Some(subject.to_owned()), Some(action.trim().to_owned()), Some(object.trim().to_owned()));
+                    }
+                }
+            }
+            return (Some(subject.to_owned()), Some("related_to".into()), Some(value.to_owned()));
         }
     }
     (None, None, None)
@@ -859,7 +887,7 @@ mod tests {
     fn tokenizer_preserves_japanese_and_bounds_output() {
         let tokens = tokenize("AOIは独自に推論する。");
         assert!(tokens.iter().any(|t| t.surface == "AOI"));
-        assert!(tokens.iter().any(|t| t.surface.contains("推論する")));
+        assert!(tokens.iter().any(|t| t.surface == "推論"));
         assert!(tokenize(&"あ".repeat(MAX_INPUT_CHARS + 20)).len() <= MAX_TOKENS);
     }
 
