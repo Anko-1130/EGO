@@ -6,6 +6,8 @@ use crate::sessions::StoredMessage;
 use aoi_llm::{
     load_inference_checkpoint, BpeTokenizer, GenerationConfig, QuantizedNativeTransformer,
 };
+#[cfg(test)]
+use aoi_llm::NativeTransformer;
 
 const MAX_PROMPT_BYTES: usize = 48 * 1024;
 const MAX_HISTORY_MESSAGES: usize = 24;
