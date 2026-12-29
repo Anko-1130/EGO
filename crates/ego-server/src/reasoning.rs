@@ -156,14 +156,15 @@ pub async fn generate(
     if primary.is_none() && challenger.is_none() && explorer.is_none() {
         return Err(ProviderError::Transport);
     }
-    let tracks = u8::from(primary.is_some())
-        + u8::from(challenger.is_some())
-        + u8::from(explorer.is_some());
+    let tracks =
+        u8::from(primary.is_some()) + u8::from(challenger.is_some()) + u8::from(explorer.is_some());
     let primary = primary.unwrap_or_else(|| "Primary analysis unavailable.".into());
-    let challenger = challenger
-        .unwrap_or_else(|| "Challenge analysis unavailable; check material edge cases directly.".into());
-    let explorer = explorer
-        .unwrap_or_else(|| "Creative exploration unavailable; continue with the available solution tracks.".into());
+    let challenger = challenger.unwrap_or_else(|| {
+        "Challenge analysis unavailable; check material edge cases directly.".into()
+    });
+    let explorer = explorer.unwrap_or_else(|| {
+        "Creative exploration unavailable; continue with the available solution tracks.".into()
+    });
 
     let synthesis_prompt = format!("{system_prompt}\n\n{}",
         "AOI SYNTHESIZER: Integrate the strongest useful findings from the primary solution, independent challenge, and creative exploration. Preserve the user's full target and explicit requirements. Do not downgrade scope merely because one route is difficult; choose or combine the strongest viable routes and explain how to overcome obstacles. Resolve material disagreements, discard unsupported factual claims, and use the plan as a coverage checklist. Separate facts, assumptions, and inferences where it materially matters. Check calculations, types, error paths, security, concurrency, performance, and compatibility conceptually. Never claim browsing, source verification, compilation, tests, or execution that did not happen. Do not reveal private chain-of-thought."
