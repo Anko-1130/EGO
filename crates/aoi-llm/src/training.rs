@@ -33,6 +33,14 @@ impl Default for TrainingConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvaluationReport {
+    pub samples: usize,
+    pub tokens_evaluated: usize,
+    pub mean_loss: f32,
+    pub perplexity: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrainingReport {
     pub steps: usize,
     pub tokens_seen: usize,
@@ -171,7 +179,7 @@ pub fn train_corpus(
             tokens.push(EOS_ID);
         }
     }
-    if tokens.len() < config.sequence_length + 1 {
+    if tokens.len() < 2 {
         return Err(TrainingError::InsufficientCorpus);
     }
 
@@ -180,7 +188,7 @@ pub fn train_corpus(
     let mut start = 0usize;
     while start + 1 < tokens.len() {
         let end = (start + stride + 1).min(tokens.len());
-        if end - start >= 3 {
+        if end - start >= 2 {
             examples.push((
                 tokens[start..end - 1].to_vec(),
                 tokens[start + 1..end].to_vec(),
@@ -195,13 +203,10 @@ pub fn train_corpus(
     let parameters = model.parameter_tensors();
     let mut optimizer = AdamW::new(&parameters);
     let steps_per_epoch = examples.len();
-    let planned_steps = config.max_steps.max(steps_per_epoch * config.epochs).min(
-        if config.max_steps == 0 {
-            usize::MAX
-        } else {
-            config.max_steps
-        },
-    );
+    let planned_steps = steps_per_epoch
+        .saturating_mul(config.epochs)
+        .min(if config.max_steps == 0 { usize::MAX } else { config.max_steps })
+        .max(1);
     let mut rng = ShuffleRng(config.seed);
     let mut total_loss = 0.0f64;
     let mut epoch_losses = Vec::new();
@@ -267,6 +272,59 @@ pub fn train_corpus(
         examples: examples.len(),
         mean_loss: (total_loss / steps as f64) as f32,
         epoch_losses,
+    })
+}
+
+/// Evaluate a held-out corpus without updating model parameters.
+pub fn evaluate_corpus(
+    model: &NativeTransformer,
+    tokenizer: &BpeTokenizer,
+    corpus: &str,
+    sequence_length: usize,
+) -> Result<EvaluationReport, TrainingError> {
+    if sequence_length == 0 || sequence_length > model.config().max_seq_len {
+        return Err(TrainingError::InvalidConfig("evaluation sequence length is outside model context".into()));
+    }
+    if tokenizer.vocab_size() != model.config().vocab_size {
+        return Err(TrainingError::InvalidConfig("tokenizer vocabulary size must match model vocabulary size".into()));
+    }
+    let mut tokens = Vec::new();
+    for line in corpus.lines() {
+        if !line.trim().is_empty() {
+            tokens.push(BOS_ID);
+            tokens.extend(tokenizer.encode(line));
+            tokens.push(crate::tokenizer::EOS_ID);
+        }
+    }
+    if tokens.len() < 2 {
+        return Err(TrainingError::InsufficientCorpus);
+    }
+    let mut weighted_loss = 0.0f64;
+    let mut tokens_evaluated = 0usize;
+    let mut samples = 0usize;
+    let mut start = 0usize;
+    while start + 1 < tokens.len() {
+        let end = (start + sequence_length + 1).min(tokens.len());
+        let input = &tokens[start..end - 1];
+        let target = &tokens[start + 1..end];
+        if !input.is_empty() {
+            let loss = model.loss(input, target)?;
+            weighted_loss += loss as f64 * input.len() as f64;
+            tokens_evaluated += input.len();
+            samples += 1;
+        }
+        start += sequence_length;
+    }
+    if tokens_evaluated == 0 {
+        return Err(TrainingError::InsufficientCorpus);
+    }
+    let mean_loss = (weighted_loss / tokens_evaluated as f64) as f32;
+    let perplexity = (mean_loss as f64).exp();
+    Ok(EvaluationReport {
+        samples,
+        tokens_evaluated,
+        mean_loss,
+        perplexity,
     })
 }
 
