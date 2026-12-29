@@ -53,6 +53,7 @@ pub enum EngineError {
     InvalidEvent(EventValidationError),
     InvalidContext(ContextValidationError),
     InvalidPersonality(PersonalityError),
+    InvalidMemoryFeedback(&'static str),
     Dynamics(DynamicsError),
 }
 
@@ -62,6 +63,9 @@ impl std::fmt::Display for EngineError {
             Self::InvalidEvent(error) => write!(formatter, "{error}"),
             Self::InvalidContext(error) => write!(formatter, "{error}"),
             Self::InvalidPersonality(error) => write!(formatter, "{error}"),
+            Self::InvalidMemoryFeedback(field) => {
+                write!(formatter, "invalid memory feedback field '{field}'")
+            }
             Self::Dynamics(error) => write!(formatter, "{error}"),
         }
     }
@@ -240,6 +244,39 @@ impl AffectEngine {
         }
 
         Ok(IngestResult::Applied(Box::new(self.snapshot())))
+    }
+
+    /// Prime the sustained affect episode from a bounded associative-memory
+    /// recall. Memory is a weak prior, not a new observation: it may bias the
+    /// episode layer but cannot directly create a phasic reaction or baseline.
+    pub fn prime_from_memory(
+        &mut self,
+        recalled: crate::EmotionChannels,
+        confidence: f32,
+    ) -> Result<(), EngineError> {
+        if !confidence.is_finite() || !(0.0..=1.0).contains(&confidence) {
+            return Err(EngineError::InvalidMemoryFeedback("confidence"));
+        }
+        let channels = [
+            ("curiosity", recalled.curiosity),
+            ("boredom", recalled.boredom),
+            ("alarm", recalled.alarm),
+            ("frustration", recalled.frustration),
+            ("satisfaction", recalled.satisfaction),
+            ("anticipation", recalled.anticipation),
+        ];
+        for (field, value) in channels {
+            if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+                return Err(EngineError::InvalidMemoryFeedback(field));
+            }
+        }
+
+        // At maximum recall confidence, a memory may move the episode state
+        // only 12% toward the remembered affect vector.
+        self.state
+            .episode
+            .approach(recalled, confidence.clamp(0.0, 1.0) * 0.12);
+        Ok(())
     }
 
     /// Advance affect decay without injecting a new event.
