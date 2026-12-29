@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const SCHEMA: u16 = 1;
+const SCHEMA: u16 = 2;
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_RECORDS: usize = 8_192;
 const MAX_EVIDENCE: usize = 8;
@@ -33,6 +33,10 @@ pub struct Evidence {
     pub kind: EvidenceKind,
     pub source_id: String,
     pub quote: String,
+    /// Polarity of the proposition carried by this evidence.
+    /// None is retained for records written by schema v1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposition_negated: Option<bool>,
     pub observed_at_ms: u64,
     pub reliability: f32,
 }
@@ -74,7 +78,7 @@ impl KnowledgeStore {
                 let bytes = fs::read(&path).map_err(|_| "cannot read knowledge store")?;
                 let file: KnowledgeFile =
                     serde_json::from_slice(&bytes).map_err(|_| "knowledge store is invalid")?;
-                if file.schema != SCHEMA
+                if (file.schema != 1 && file.schema != SCHEMA)
                     || file.records.len() > MAX_RECORDS
                     || file.records.iter().any(|r| !valid_record(r))
                 {
@@ -113,44 +117,50 @@ impl KnowledgeStore {
                 continue;
             }
             let key = fact_key(&input.subject, &input.relation, &input.object);
-            let opposite = fact_key(&input.subject, &input.relation, &input.object);
+            let quote: String = input.evidence.chars().take(MAX_TEXT).collect();
             if let Some(existing) = self.records.get_mut(&key) {
+                let duplicate = existing.evidence.iter().any(|e| {
+                    e.source_id == source_id
+                        && e.proposition_negated == Some(input.negated)
+                        && e.quote == quote
+                });
+                if duplicate {
+                    continue;
+                }
+
+                let source_seen = existing.evidence.iter().any(|e| e.source_id == source_id);
+                let evidence = Evidence {
+                    kind: if input.derived {
+                        EvidenceKind::DerivedInference
+                    } else {
+                        EvidenceKind::UserStatement
+                    },
+                    source_id: source_id.to_owned(),
+                    quote,
+                    proposition_negated: Some(input.negated),
+                    observed_at_ms,
+                    reliability: if input.derived {
+                        0.20
+                    } else if existing.negated != input.negated {
+                        0.35
+                    } else {
+                        0.45
+                    },
+                };
+
                 if existing.negated != input.negated {
                     existing.status = EpistemicStatus::Disputed;
-                    existing.contradiction_count = existing.contradiction_count.saturating_add(1);
+                    existing.contradiction_count =
+                        existing.contradiction_count.saturating_add(1);
                     existing.confidence = (existing.confidence * 0.75).clamp(0.0, 1.0);
                     existing.updated_at_ms = observed_at_ms;
-                    if existing.evidence.len() < MAX_EVIDENCE {
-                        existing.evidence.push(Evidence {
-                            kind: if input.derived {
-                                EvidenceKind::DerivedInference
-                            } else {
-                                EvidenceKind::UserStatement
-                            },
-                            source_id: source_id.to_owned(),
-                            quote: input.evidence.chars().take(MAX_TEXT).collect(),
-                            observed_at_ms,
-                            reliability: if input.derived { 0.20 } else { 0.35 },
-                        });
-                    }
-                } else if !existing.evidence.iter().any(|e| e.source_id == source_id) {
-                    if !input.derived {
+                    push_bounded_evidence(&mut existing.evidence, evidence);
+                } else {
+                    if !source_seen && !input.derived {
                         existing.reinforcement_count =
                             existing.reinforcement_count.saturating_add(1);
                     }
-                    if existing.evidence.len() < MAX_EVIDENCE {
-                        existing.evidence.push(Evidence {
-                            kind: if input.derived {
-                                EvidenceKind::DerivedInference
-                            } else {
-                                EvidenceKind::UserStatement
-                            },
-                            source_id: source_id.to_owned(),
-                            quote: input.evidence.chars().take(MAX_TEXT).collect(),
-                            observed_at_ms,
-                            reliability: if input.derived { 0.20 } else { 0.45 },
-                        });
-                    }
+                    push_bounded_evidence(&mut existing.evidence, evidence);
                     if !input.derived
                         && existing.status == EpistemicStatus::Candidate
                         && existing.reinforcement_count >= 2
@@ -164,7 +174,7 @@ impl KnowledgeStore {
                 continue;
             }
             let record = KnowledgeRecord {
-                key: opposite.clone(),
+                key: key.clone(),
                 subject: input.subject.clone(),
                 relation: input.relation.clone(),
                 object: input.object.clone(),
@@ -178,7 +188,8 @@ impl KnowledgeStore {
                         EvidenceKind::UserStatement
                     },
                     source_id: source_id.to_owned(),
-                    quote: input.evidence.chars().take(MAX_TEXT).collect(),
+                    quote,
+                    proposition_negated: Some(input.negated),
                     observed_at_ms,
                     reliability: if input.derived { 0.20 } else { 0.35 },
                 }],
@@ -186,7 +197,7 @@ impl KnowledgeStore {
                 contradiction_count: 0,
                 updated_at_ms: observed_at_ms,
             };
-            self.records.insert(opposite, record);
+            self.records.insert(key, record);
             changed += 1;
         }
         while self.records.len() > MAX_RECORDS {
@@ -255,15 +266,29 @@ impl KnowledgeStore {
             .into_iter()
             .take(limit.min(12))
             .map(|(r, _)| {
+                let supporting = r
+                    .evidence
+                    .iter()
+                    .filter(|e| e.proposition_negated == Some(r.negated))
+                    .count();
+                let opposing = r
+                    .evidence
+                    .iter()
+                    .filter(|e| e.proposition_negated == Some(!r.negated))
+                    .count();
+                let legacy_unknown = r.evidence.len().saturating_sub(supporting + opposing);
                 format!(
-                    "{} {} {}{} [status={:?}, confidence={:.2}, evidence={}]",
+                    "{} {} {}{} [status={:?}, confidence={:.2}, evidence={}, support={}, counter={}, legacy_unknown={}]",
                     r.subject,
                     r.relation,
                     r.object,
                     if r.negated { " (否定)" } else { "" },
                     r.status,
                     r.confidence,
-                    r.evidence.len()
+                    r.evidence.len(),
+                    supporting,
+                    opposing,
+                    legacy_unknown
                 )
             })
             .collect::<Vec<_>>()
@@ -282,6 +307,36 @@ impl KnowledgeStore {
         let temp = self.path.with_extension("tmp");
         fs::write(&temp, bytes).map_err(|_| "cannot write knowledge store")?;
         fs::rename(&temp, &self.path).map_err(|_| "cannot commit knowledge store".to_owned())
+    }
+}
+
+fn push_bounded_evidence(evidence: &mut Vec<Evidence>, incoming: Evidence) {
+    if evidence.len() < MAX_EVIDENCE {
+        evidence.push(incoming);
+        return;
+    }
+
+    // When the cap is reached, preserve at least one evidence item for a
+    // newly observed polarity rather than allowing older same-polarity items
+    // to erase the fact that contradictory evidence exists.
+    let has_polarity = evidence
+        .iter()
+        .any(|item| item.proposition_negated == incoming.proposition_negated);
+    if has_polarity {
+        return;
+    }
+
+    if let Some((index, _)) = evidence
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item.proposition_negated != incoming.proposition_negated)
+        .min_by(|(_, left), (_, right)| {
+            left.reliability
+                .total_cmp(&right.reliability)
+                .then_with(|| left.observed_at_ms.cmp(&right.observed_at_ms))
+        })
+    {
+        evidence[index] = incoming;
     }
 }
 
@@ -379,4 +434,73 @@ mod tests {
         assert_eq!(reopened.len(), 1);
         fs::remove_file(path).unwrap();
     }
+    #[test]
+    fn duplicate_evidence_is_idempotent_but_same_source_conflict_is_retained() {
+        let path = std::env::temp_dir().join(format!(
+            "aoi-knowledge-conflict-{}.json",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&path);
+        let mut store = KnowledgeStore::open(&path).unwrap();
+        let base = KnowledgeInput {
+            subject: "AOI".into(),
+            relation: "uses".into(),
+            object: "external API".into(),
+            negated: true,
+            evidence: "AOI does not use an external API".into(),
+            derived: false,
+        };
+        store.integrate(std::slice::from_ref(&base), "same-turn", 1).unwrap();
+        store.integrate(std::slice::from_ref(&base), "same-turn", 2).unwrap();
+        let counter = KnowledgeInput {
+            negated: false,
+            evidence: "AOI uses an external API".into(),
+            ..base
+        };
+        store.integrate(std::slice::from_ref(&counter), "same-turn", 3).unwrap();
+        store.integrate(&[counter], "same-turn", 4).unwrap();
+
+        let record = store.records.values().next().unwrap();
+        assert_eq!(record.status, EpistemicStatus::Disputed);
+        assert_eq!(record.contradiction_count, 1);
+        assert_eq!(record.evidence.len(), 2);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn schema_v1_records_remain_readable_without_inventing_polarity() {
+        let path = std::env::temp_dir().join(format!(
+            "aoi-knowledge-v1-{}.json",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&path);
+        let legacy = r#"{
+            "schema":1,
+            "records":[{
+                "key":"earth|shape|round",
+                "subject":"earth",
+                "relation":"shape",
+                "object":"round",
+                "negated":false,
+                "confidence":0.35,
+                "status":"candidate",
+                "evidence":[{
+                    "kind":"user_statement",
+                    "source_id":"legacy-source",
+                    "quote":"Earth is round",
+                    "observed_at_ms":1,
+                    "reliability":0.35
+                }],
+                "reinforcement_count":1,
+                "contradiction_count":0,
+                "updated_at_ms":1
+            }]
+        }"#;
+        fs::write(&path, legacy).unwrap();
+        let store = KnowledgeStore::open(&path).unwrap();
+        let evidence = &store.records.values().next().unwrap().evidence[0];
+        assert_eq!(evidence.proposition_negated, None);
+        fs::remove_file(path).unwrap();
+    }
+
 }
