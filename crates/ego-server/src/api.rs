@@ -11,12 +11,12 @@ use uuid::Uuid;
 
 use crate::cognition::{build_system_prompt, record_explicit_feedback, record_user_observation};
 use crate::learning::{self, DialogueLearning, LearningMemoryStore};
-use crate::provider::{OpenAiCompatibleProvider, ProviderError};
+use crate::inference::{InferenceError, LocalLanguageModel};
 use crate::reasoning::{self, ReasoningPolicy, ReasoningTelemetry};
 use crate::sessions::{SessionError, SessionStore, StoredMessage};
 
 pub struct AppState {
-    pub provider: Option<OpenAiCompatibleProvider>,
+    pub model: Option<LocalLanguageModel>,
     pub reasoning_policy: ReasoningPolicy,
     pub cognitive: Mutex<PecpCore>,
     pub learning_memory: Mutex<LearningMemoryStore>,
@@ -93,7 +93,7 @@ pub(crate) struct HealthResponse {
     status: &'static str,
     engine: &'static str,
     assistant: &'static str,
-    provider_configured: bool,
+    inference_ready: bool,
     model: Option<String>,
     ledger_records: usize,
     persistent_memories: usize,
@@ -117,9 +117,9 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<HealthRes
         Ok(core) => (
             core.record_count(),
             state
-                .provider
+                .model
                 .as_ref()
-                .map(|provider| provider.model().to_owned()),
+                .map(|model| model.model().to_owned()),
         ),
         Err(_) => (0, None),
     };
@@ -133,7 +133,7 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<HealthRes
         status: "ok",
         engine: "AOI",
         assistant: "AOI",
-        provider_configured: state.provider.is_some(),
+        inference_ready: state.model.is_some(),
         model,
         ledger_records,
         persistent_memories,
@@ -144,10 +144,10 @@ pub(crate) async fn chat(
     State(state): State<Arc<AppState>>,
     Json(request): Json<ChatRequest>,
 ) -> ApiResult<ChatResponse> {
-    let provider = state.provider.as_ref().ok_or_else(|| {
+    let model = state.model.as_ref().ok_or_else(|| {
         api_error(
             StatusCode::SERVICE_UNAVAILABLE,
-            "推論プロバイダーが未設定です。AOI_API_KEY と AOI_MODEL を設定してください。",
+            "AOI独自LLMが未ロードです。AOI_MODEL_PATHに学習済みのAOIチェックポイントを指定してください。",
         )
     })?;
 
@@ -186,7 +186,7 @@ pub(crate) async fn chat(
     // One semantic pass supplies both PATHOS appraisal and durable memory
     // candidates. If it fails, the ordinary chat path remains available.
     let extraction_result =
-        learning::extract_dialogue_learning(provider, message, &extraction_index).await;
+        learning::extract_dialogue_learning(model, message, &extraction_index).await;
     let learning_extraction_succeeded = extraction_result.is_ok();
     let learning = extraction_result.unwrap_or_else(|_| DialogueLearning::fallback());
 
@@ -234,7 +234,7 @@ pub(crate) async fn chat(
     }
 
     let (reply, mut reasoning_telemetry) = reasoning::generate(
-        provider,
+        model,
         state.reasoning_policy,
         &system_prompt,
         &conversation.messages,
@@ -242,9 +242,9 @@ pub(crate) async fn chat(
         reasoning_control,
     )
     .await
-    .map_err(provider_error)?;
+    .map_err(inference_error)?;
     // Count the semantic learning request as part of the actual provider work.
-    reasoning_telemetry.provider_calls = reasoning_telemetry.provider_calls.saturating_add(1);
+    reasoning_telemetry.inference_passes = reasoning_telemetry.inference_passes.saturating_add(1);
     reasoning_telemetry.learning_extraction_calls = 1;
     reasoning_telemetry.learning_extraction_succeeded = learning_extraction_succeeded;
 
@@ -426,31 +426,23 @@ fn session_error(error: SessionError) -> (StatusCode, Json<ApiError>) {
     }
 }
 
-fn provider_error(error: ProviderError) -> (StatusCode, Json<ApiError>) {
+fn inference_error(error: InferenceError) -> (StatusCode, Json<ApiError>) {
     match error {
-        ProviderError::Transport => api_error(
-            StatusCode::BAD_GATEWAY,
-            "推論プロバイダーへ接続できませんでした。",
-        ),
-        ProviderError::HttpStatus(401 | 403) => api_error(
-            StatusCode::BAD_GATEWAY,
-            "推論プロバイダーが認証を拒否しました。APIキーと権限を確認してください。",
-        ),
-        ProviderError::HttpStatus(429) => api_error(
+        InferenceError::Unavailable => api_error(
             StatusCode::SERVICE_UNAVAILABLE,
-            "推論プロバイダーの利用上限またはレート制限に達しました。",
+            "AOI独自LLMを利用できません。ローカルモデルの状態を確認してください。",
         ),
-        ProviderError::HttpStatus(_) => api_error(
-            StatusCode::BAD_GATEWAY,
-            "推論プロバイダーがエラーを返しました。",
+        InferenceError::Worker => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "AOI独自LLMの推論ワーカーが異常終了しました。",
         ),
-        ProviderError::ResponseTooLarge => api_error(
+        InferenceError::Generation => api_error(
             StatusCode::BAD_GATEWAY,
-            "推論プロバイダーの応答が上限を超えました。",
+            "AOI独自LLMが有効な応答を生成できませんでした。",
         ),
-        ProviderError::InvalidResponse => api_error(
+        InferenceError::InvalidResponse => api_error(
             StatusCode::BAD_GATEWAY,
-            "推論プロバイダーの応答形式が不正です。",
+            "AOI独自LLMの構造化応答を解析できませんでした。",
         ),
     }
 }
@@ -461,11 +453,11 @@ mod tests {
     use crate::sessions::SessionStore;
 
     #[tokio::test]
-    async fn health_reports_memory_count_and_provider_readiness() {
+    async fn health_reports_memory_count_and_local_model_readiness() {
         let root = std::env::temp_dir().join(format!("aoi-health-{}", Uuid::new_v4()));
         let memory_path = root.join("learning-memory.json");
         let state = Arc::new(AppState {
-            provider: None,
+            model: None,
             reasoning_policy: ReasoningPolicy::Auto,
             cognitive: Mutex::new(PecpCore::in_memory(10).unwrap()),
             learning_memory: Mutex::new(LearningMemoryStore::open_file(&memory_path).unwrap()),
@@ -473,7 +465,7 @@ mod tests {
         });
         let response = health(State(state)).await;
         assert_eq!(response.0.status, "ok");
-        assert!(!response.0.provider_configured);
+        assert!(!response.0.inference_ready);
         assert_eq!(response.0.persistent_memories, 0);
         std::fs::remove_dir_all(root).unwrap();
     }
