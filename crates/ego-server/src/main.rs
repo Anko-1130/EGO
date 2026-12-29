@@ -47,7 +47,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
     let access_token = env::var("AOI_ACCESS_TOKEN").ok().filter(|value| !value.is_empty());
     if !address.ip().is_loopback()
-        && access_token.as_ref().is_none_or(|token| token.len() < 32)
+        && access_token.as_ref().map_or(true, |token| token.len() < 32)
     {
         return Err("Public binding requires AOI_ACCESS_TOKEN with at least 32 characters".into());
     }
