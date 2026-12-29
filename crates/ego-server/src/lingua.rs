@@ -470,6 +470,16 @@ const ENGLISH_PRONOUNS: &[&str] = &[
 ];
 
 pub fn analyze(input: &str, history: &[String]) -> LinguaAnalysis {
+    analyze_with_memory(input, history, &[])
+}
+
+/// Analyze an utterance with conversational context and separately attributed
+/// persistent memory. Conversation context has precedence over recalled memory.
+pub fn analyze_with_memory(
+    input: &str,
+    history: &[String],
+    recalled_memories: &[String],
+) -> LinguaAnalysis {
     let bounded: String = input.chars().take(MAX_INPUT_CHARS).collect();
     let language = detect_language(&bounded);
     let mut morphemes = tokenize(&bounded);
@@ -496,7 +506,12 @@ pub fn analyze(input: &str, history: &[String]) -> LinguaAnalysis {
     let mut ambiguities = Vec::new();
     detect_attachment_ambiguity(&frames, &mut ambiguities);
     detect_scope_ambiguity(&bounded, &mut ambiguities);
-    let references = resolve_references(&mut frames, history, &mut ambiguities);
+    let references = resolve_references(
+        &mut frames,
+        history,
+        recalled_memories,
+        &mut ambiguities,
+    );
     let known = morphemes
         .iter()
         .filter(|m| m.pos != PartOfSpeech::Unknown)
@@ -1269,9 +1284,10 @@ fn is_pronoun(text: &str) -> bool {
 fn resolve_references(
     frames: &mut [SemanticFrame],
     history: &[String],
+    recalled_memories: &[String],
     ambiguities: &mut Vec<Ambiguity>,
 ) -> Vec<ReferenceCandidate> {
-    let mut candidates: BTreeMap<String, f32> = BTreeMap::new();
+    let mut candidates: BTreeMap<String, (f32, &'static str)> = BTreeMap::new();
     for (distance, turn) in history.iter().rev().take(MAX_HISTORY_TURNS).enumerate() {
         let (speaker, body) = turn.split_once(": ").unwrap_or(("", turn));
         let speaker_weight = match speaker {
@@ -1299,18 +1315,65 @@ fn resolve_references(
                     continue;
                 }
                 let score = role_weight + speaker_weight + (3.0 - distance as f32 * 0.22).max(0.0);
-                let entry = candidates.entry(value).or_insert(0.0);
+                let entry = candidates
+                    .entry(value)
+                    .or_insert((0.0, "conversation_context"));
+                if score > entry.0 {
+                    *entry = (score, "conversation_context");
+                }
+            }
+        }
+    }
+
+    let mut memory_candidates: BTreeMap<String, f32> = BTreeMap::new();
+    for (distance, memory) in recalled_memories.iter().take(MAX_CANDIDATES).enumerate() {
+        let memory: String = memory.chars().take(MAX_INPUT_CHARS).collect();
+        let local_tokens = tokenize_sentence(&memory, 0);
+        let local_frame = if contains_japanese(&memory) {
+            parse_japanese_frame(&memory, &local_tokens)
+        } else {
+            parse_english_frame(&memory, &local_tokens)
+        };
+        if let Some(frame) = local_frame {
+            for argument in frame.arguments {
+                let role_weight = match argument.role {
+                    SemanticRole::Topic => 5.0,
+                    SemanticRole::Agent => 4.5,
+                    SemanticRole::Theme => 2.5,
+                    SemanticRole::Goal | SemanticRole::Location => 1.7,
+                    _ => 1.2,
+                };
+                let value = argument.text.trim().to_owned();
+                if value.len() < 2 || is_pronoun(&value) {
+                    continue;
+                }
+                // Memory has deliberately lower salience than a direct dialogue turn.
+                let score = role_weight + 0.4 - distance as f32 * 0.05;
+                let entry = memory_candidates.entry(value).or_insert(0.0);
                 *entry = entry.max(score);
             }
         }
     }
-    let mut ranked: Vec<(String, f32)> = candidates.into_iter().collect();
+
+    let mut ranked: Vec<(String, f32, &'static str)> = candidates
+        .into_iter()
+        .map(|(name, (score, source))| (name, score, source))
+        .collect();
+    ranked.extend(
+        memory_candidates
+            .into_iter()
+            .filter(|(name, _)| !ranked.iter().any(|(candidate, _, _)| candidate == name))
+            .map(|(name, score)| (name, score, "persistent_user_memory")),
+    );
     ranked.sort_by(|left, right| right.1.total_cmp(&left.1));
     ranked.truncate(MAX_CANDIDATES);
     let source_frames = frames.to_vec();
     let mut references = Vec::new();
     for (frame_index, frame) in frames.iter_mut().enumerate() {
-        let mut local_candidates: BTreeMap<String, f32> = ranked.iter().cloned().collect();
+        let mut local_candidates: BTreeMap<String, (f32, &'static str)> = ranked
+            .iter()
+            .map(|(name, score, source)| (name.clone(), (*score, *source)))
+            .collect();
         for (distance, prior_frame) in source_frames.iter().take(frame_index).rev().enumerate() {
             for argument in &prior_frame.arguments {
                 let value = argument.text.trim().to_owned();
@@ -1325,11 +1388,18 @@ fn resolve_references(
                     _ => 1.2,
                 };
                 let score = role_weight + 2.2 - distance as f32 * 0.35;
-                let entry = local_candidates.entry(value).or_insert(0.0);
-                *entry = entry.max(score);
+                let entry = local_candidates
+                    .entry(value)
+                    .or_insert((0.0, "same_utterance"));
+                if score > entry.0 {
+                    *entry = (score, "same_utterance");
+                }
             }
         }
-        let mut local_ranked: Vec<(String, f32)> = local_candidates.into_iter().collect();
+        let mut local_ranked: Vec<(String, f32, &'static str)> = local_candidates
+            .into_iter()
+            .map(|(name, (score, source))| (name, score, source))
+            .collect();
         local_ranked.sort_by(|left, right| right.1.total_cmp(&left.1));
         local_ranked.truncate(MAX_CANDIDATES);
         for argument in frame.arguments.iter_mut() {
@@ -1344,20 +1414,20 @@ fn resolve_references(
             let accepted = best.as_ref().is_some_and(|item| item.1 >= 4.0)
                 && (second.is_none() || gap >= 0.85);
             if accepted {
-                let (antecedent, score) = best.unwrap();
+                let (antecedent, score, source) = best.unwrap();
                 argument.text = antecedent.clone();
                 references.push(ReferenceCandidate {
                     expression,
                     antecedent,
                     score,
-                    source: "discourse_salience".into(),
+                    source: source.into(),
                     resolved: true,
                 });
             } else {
                 let alternatives: Vec<String> = local_ranked
                     .iter()
                     .take(3)
-                    .map(|(name, _)| name.clone())
+                    .map(|(name, _, _)| name.clone())
                     .collect();
                 ambiguities.push(Ambiguity {
                     kind: AmbiguityKind::Coreference,
@@ -1386,12 +1456,13 @@ pub(crate) fn enrich_native(
     parsed: &mut crate::native_cognition::ParsedUtterance,
     input: &str,
     history: &[String],
+    recalled_memories: &[String],
 ) {
     use crate::native_cognition::{
         Clause, DependencyArc, DependencyRole, Language as NativeLanguage, ReferenceResolution,
         Token, TokenKind,
     };
-    let analysis = analyze(input, history);
+    let analysis = analyze_with_memory(input, history, recalled_memories);
     if analysis.morphemes.is_empty() {
         return;
     }
@@ -1575,6 +1646,27 @@ mod tests {
         assert_eq!(result.frames[0].polarity, Polarity::DoubleNegative);
     }
 
+
+    #[test]
+    fn recalled_memory_resolves_reference_below_dialogue_salience() {
+        let memories = vec!["AOIは独自の認知システムです。".to_owned()];
+        let result = analyze_with_memory("それは学習します。", &[], &memories);
+        assert!(result.references.iter().any(|reference| {
+            reference.resolved
+                && reference.antecedent == "AOI"
+                && reference.source == "persistent_user_memory"
+        }));
+
+        let history = vec!["user: PATHOSは情動制御機構です。".to_owned()];
+        let with_dialogue =
+            analyze_with_memory("それは重要です。", &history, &memories);
+        assert!(with_dialogue.references.iter().any(|reference| {
+            reference.resolved
+                && reference.antecedent == "PATHOS"
+                && reference.source == "conversation_context"
+        }));
+    }
+
     #[test]
     fn long_distance_reference_uses_discourse_salience_and_user_role() {
         let mut history = vec!["user: はい。".to_owned(); 14];
@@ -1697,7 +1789,7 @@ mod tests {
     #[test]
     fn native_projection_exposes_lingua_metrics() {
         let mut parsed = crate::native_cognition::parse("AOIは外部APIを使わない。");
-        enrich_native(&mut parsed, "AOIは外部APIを使わない。", &[]);
+        enrich_native(&mut parsed, "AOIは外部APIを使わない。", &[], &[]);
         assert!(parsed.linguistic_morpheme_count > 0);
         assert!(parsed.linguistic_frame_count > 0);
         assert_eq!(parsed.clauses[0].subject.as_deref(), Some("AOI"));
