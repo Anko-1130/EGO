@@ -210,7 +210,6 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<HealthRes
     })
 }
 
-
 pub(crate) async fn chat(
     State(state): State<Arc<AppState>>,
     Json(request): Json<ChatRequest>,
@@ -251,9 +250,11 @@ pub(crate) async fn chat(
                 "PECP同意ゲートのロックに失敗しました。",
             )
         })?;
-        if let Ok(permit) =
-            access.authorize(learning::MEMORY_OWNER_ID, MemoryAccessAction::Recall, now_ms)
-        {
+        if let Ok(permit) = access.authorize(
+            learning::MEMORY_OWNER_ID,
+            MemoryAccessAction::Recall,
+            now_ms,
+        ) {
             state
                 .learning_memory
                 .lock()
@@ -265,7 +266,10 @@ pub(crate) async fn chat(
                 })?
                 .extraction_context_authorized(&permit, now_ms)
                 .map_err(|_| {
-                    api_error(StatusCode::FORBIDDEN, "PECPが長期記憶の参照を拒否しました。")
+                    api_error(
+                        StatusCode::FORBIDDEN,
+                        "PECPが長期記憶の参照を拒否しました。",
+                    )
                 })?
         } else {
             String::new()
@@ -291,9 +295,16 @@ pub(crate) async fn chat(
             access.authorize(learning::MEMORY_OWNER_ID, MemoryAccessAction::Learn, now_ms)
         {
             let recall_permit = access
-                .authorize(learning::MEMORY_OWNER_ID, MemoryAccessAction::Recall, now_ms)
+                .authorize(
+                    learning::MEMORY_OWNER_ID,
+                    MemoryAccessAction::Recall,
+                    now_ms,
+                )
                 .map_err(|_| {
-                    api_error(StatusCode::FORBIDDEN, "PECPが長期記憶の参照を拒否しました。")
+                    api_error(
+                        StatusCode::FORBIDDEN,
+                        "PECPが長期記憶の参照を拒否しました。",
+                    )
                 })?;
             let mut memory = state.learning_memory.lock().map_err(|_| {
                 api_error(
@@ -450,14 +461,19 @@ pub(crate) async fn memory_consent_challenge(
     let challenge = state
         .memory_access
         .lock()
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "PECP同意ゲートのロックに失敗しました。"))?
-        .issue_challenge(
-            challenge_id,
-            learning::MEMORY_OWNER_ID,
-            now_ms,
-            60_000,
-        )
-        .map_err(|_| api_error(StatusCode::FORBIDDEN, "PECPが記憶アクセスの確認要求を拒否しました。"))?;
+        .map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "PECP同意ゲートのロックに失敗しました。",
+            )
+        })?
+        .issue_challenge(challenge_id, learning::MEMORY_OWNER_ID, now_ms, 60_000)
+        .map_err(|_| {
+            api_error(
+                StatusCode::FORBIDDEN,
+                "PECPが記憶アクセスの確認要求を拒否しました。",
+            )
+        })?;
     Ok(Json(MemoryConsentChallengeResponse {
         challenge_id: challenge.challenge_id().to_owned(),
         expires_in_ms: challenge.expires_by_ms().saturating_sub(now_ms),
@@ -471,10 +487,12 @@ pub(crate) async fn update_memory_consent(
 ) -> ApiResult<MemoryConsentResponse> {
     require_local_same_origin(&headers)?;
     let now_ms = monotonic_now_ms(&state);
-    let mut access = state
-        .memory_access
-        .lock()
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "PECP同意ゲートのロックに失敗しました。"))?;
+    let mut access = state.memory_access.lock().map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "PECP同意ゲートのロックに失敗しました。",
+        )
+    })?;
     let expires_at = if request.enabled {
         let challenge_id = request.challenge_id.as_deref().ok_or_else(|| {
             api_error(StatusCode::BAD_REQUEST, "有効化には最新の確認IDが必要です。")
@@ -487,7 +505,12 @@ pub(crate) async fn update_memory_consent(
                 8 * 60 * 60 * 1_000,
                 true,
             )
-            .map_err(|_| api_error(StatusCode::FORBIDDEN, "PECPが記憶アクセス許可を拒否しました。"))?
+            .map_err(|_| {
+                api_error(
+                    StatusCode::FORBIDDEN,
+                    "PECPが記憶アクセス許可を拒否しました。",
+                )
+            })?
     } else {
         access.revoke();
         now_ms
@@ -510,7 +533,12 @@ fn require_local_same_origin(headers: &HeaderMap) -> Result<(), (StatusCode, Jso
     let origin = headers
         .get("origin")
         .and_then(|value| value.to_str().ok())
-        .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "同一オリジンの明示的操作だけを受け付けます。"))?;
+        .ok_or_else(|| {
+            api_error(
+                StatusCode::FORBIDDEN,
+                "同一オリジンの明示的操作だけを受け付けます。",
+            )
+        })?;
     let host = headers
         .get("host")
         .and_then(|value| value.to_str().ok())
@@ -526,11 +554,20 @@ fn require_local_same_origin(headers: &HeaderMap) -> Result<(), (StatusCode, Jso
         || host == "[::1]"
         || host.starts_with("[::1]:");
     if !authority.eq_ignore_ascii_case(host) || !loopback_host {
-        return Err(api_error(StatusCode::FORBIDDEN, "ローカル同一オリジン以外からの操作は拒否されました。"));
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "ローカル同一オリジン以外からの操作は拒否されました。",
+        ));
     }
-    if let Some(fetch_site) = headers.get("sec-fetch-site").and_then(|value| value.to_str().ok()) {
+    if let Some(fetch_site) = headers
+        .get("sec-fetch-site")
+        .and_then(|value| value.to_str().ok())
+    {
         if fetch_site != "same-origin" {
-            return Err(api_error(StatusCode::FORBIDDEN, "同一オリジン以外のブラウザー要求は拒否されました。"));
+            return Err(api_error(
+                StatusCode::FORBIDDEN,
+                "同一オリジン以外のブラウザー要求は拒否されました。",
+            ));
         }
     }
     Ok(())
@@ -609,9 +646,11 @@ pub(crate) async fn feedback(
                 "PECP同意ゲートのロックに失敗しました。",
             )
         })?;
-        if let Ok(permit) =
-            access.authorize(learning::MEMORY_OWNER_ID, MemoryAccessAction::Feedback, now_ms)
-        {
+        if let Ok(permit) = access.authorize(
+            learning::MEMORY_OWNER_ID,
+            MemoryAccessAction::Feedback,
+            now_ms,
+        ) {
             state
                 .learning_memory
                 .lock()
