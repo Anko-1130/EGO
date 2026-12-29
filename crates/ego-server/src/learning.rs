@@ -381,8 +381,7 @@ impl LearningMemoryStore {
             if entry.feedback_rating.is_some() {
                 continue;
             }
-            entry.usefulness_feedback =
-                (entry.usefulness_feedback + adjustment).clamp(-0.5, 0.5);
+            entry.usefulness_feedback = (entry.usefulness_feedback + adjustment).clamp(-0.5, 0.5);
             entry.feedback_rating = Some(rating);
             entry.updated_at_ms = now_ms();
             changed += 1;
@@ -776,7 +775,7 @@ mod tests {
                     MemoryKind::Project,
                 )],
                 "message-1",
-                "AOIは情理を統合する知能システム"
+                "AOIは情理を統合する知能システム",
             )
             .unwrap();
         let confidence = store.entries[0].confidence;
