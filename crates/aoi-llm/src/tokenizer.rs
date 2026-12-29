@@ -199,11 +199,17 @@ impl BpeTokenizer {
         {
             return Err(TokenizerError::InvalidMergeTable);
         }
+        for (byte, token) in self.tokens.iter().take(256).enumerate() {
+            if token.as_slice() != [byte as u8] {
+                return Err(TokenizerError::InvalidMergeTable);
+            }
+        }
         for (index, merge) in self.merges.iter().enumerate() {
             let expected = FIRST_MERGE_ID + index as u32;
             if merge.result != expected
                 || merge.left >= expected
                 || merge.right >= expected
+                || self.tokens[expected as usize].len() > MAX_TOKEN_BYTES
                 || self.tokens[expected as usize].len()
                     != self.tokens[merge.left as usize].len()
                         + self.tokens[merge.right as usize].len()
