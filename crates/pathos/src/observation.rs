@@ -76,6 +76,23 @@ impl AffectObserver {
         }
     }
 
+    /// Observe using a strictly increasing logical millisecond timestamp.
+    /// This avoids collisions when multiple requests arrive within one wall-clock millisecond.
+    pub fn observe_next(
+        &mut self,
+        snapshot: &AffectSnapshot,
+    ) -> Result<AffectObservation, ObservationError> {
+        let wall_clock_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .min(u64::MAX as u128) as u64;
+        let observed_at_ms = self
+            .previous
+            .map_or(wall_clock_ms, |(previous_at, _, _)| wall_clock_ms.max(previous_at.saturating_add(1)));
+        self.observe(observed_at_ms, snapshot)
+    }
+
     pub fn observe(
         &mut self,
         observed_at_ms: u64,
@@ -83,6 +100,7 @@ impl AffectObserver {
     ) -> Result<AffectObservation, ObservationError> {
         let channels = snapshot.state.effective_channels();
         let values = channel_values(channels);
+        let baseline = channel_values(snapshot.state.mood_baseline);
         let dimensions = [
             snapshot.state.dimensions.valence,
             snapshot.state.dimensions.arousal,
@@ -93,7 +111,16 @@ impl AffectObserver {
             snapshot.state.dimensions.novelty,
             snapshot.state.evidence_confidence,
         ];
-        if values.iter().chain(dimensions.iter()).any(|value| !value.is_finite()) {
+        if values
+            .iter()
+            .chain(dimensions.iter())
+            .chain(baseline.iter())
+            .any(|value| !value.is_finite())
+            || snapshot
+                .drives
+                .iter()
+                .any(|drive| !drive.intensity.is_finite() || !drive.confidence.is_finite())
+        {
             return Err(ObservationError::NonFiniteState);
         }
         if self.previous.is_some_and(|(previous_at, _, _)| observed_at_ms <= previous_at) {
@@ -103,7 +130,6 @@ impl AffectObserver {
         let dominant = dominant_affect(values);
         let active_channel_count = values.iter().filter(|value| **value >= 0.15).count() as u8;
         let effective_intensity = values.iter().sum::<f32>() / values.len() as f32;
-        let baseline = channel_values(snapshot.state.mood_baseline);
         let baseline_deviation = values
             .iter()
             .zip(baseline.iter())
