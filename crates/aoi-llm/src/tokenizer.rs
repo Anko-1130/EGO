@@ -134,39 +134,33 @@ impl BpeTokenizer {
     }
 
     pub fn encode(&self, text: &str) -> Vec<u32> {
-        let mut sequence: Vec<u32> = text.as_bytes().iter().map(|byte| *byte as u32).collect();
-        if sequence.len() < 2 || self.merges.is_empty() {
-            return sequence;
-        }
-        let ranks: HashMap<(u32, u32), u32> = self
-            .merges
-            .iter()
-            .map(|merge| ((merge.left, merge.right), merge.result))
-            .collect();
+        self.encode_with_offsets(text).into_iter().map(|(id, _, _)| id).collect()
+    }
 
+    /// Encode text while retaining byte offsets for each BPE token.
+    /// Offsets let the SFT trainer supervise assistant spans without changing
+    /// the tokenizer's exact merge order or splitting UTF-8 code points.
+    pub fn encode_with_offsets(&self, text: &str) -> Vec<(u32, usize, usize)> {
+        let mut sequence: Vec<(u32, usize, usize)> = text.as_bytes().iter().enumerate()
+            .map(|(index, byte)| (*byte as u32, index, index + 1)).collect();
+        if sequence.len() < 2 || self.merges.is_empty() { return sequence; }
+        let ranks: HashMap<(u32, u32), u32> = self.merges.iter()
+            .map(|merge| ((merge.left, merge.right), merge.result)).collect();
         loop {
             let mut best_rank = u32::MAX;
             let mut best_pair = None;
             for pair in sequence.windows(2) {
-                if let Some(rank) = ranks.get(&(pair[0], pair[1])) {
-                    if *rank < best_rank {
-                        best_rank = *rank;
-                        best_pair = Some((pair[0], pair[1]));
-                    }
+                if let Some(rank) = ranks.get(&(pair[0].0, pair[1].0)) {
+                    if *rank < best_rank { best_rank = *rank; best_pair = Some((pair[0].0, pair[1].0)); }
                 }
             }
-            let Some((left, right)) = best_pair else {
-                break;
-            };
+            let Some((left, right)) = best_pair else { break; };
             let result = ranks[&(left, right)];
             let mut replaced = Vec::with_capacity(sequence.len());
             let mut index = 0;
             while index < sequence.len() {
-                if index + 1 < sequence.len()
-                    && sequence[index] == left
-                    && sequence[index + 1] == right
-                {
-                    replaced.push(result);
+                if index + 1 < sequence.len() && sequence[index].0 == left && sequence[index + 1].0 == right {
+                    replaced.push((result, sequence[index].1, sequence[index + 1].2));
                     index += 2;
                 } else {
                     replaced.push(sequence[index]);
@@ -247,6 +241,19 @@ mod tests {
         let tokenizer = BpeTokenizer::byte_level();
         let text = "AOIの独自LLMです。こんにちは 🌌";
         assert_eq!(tokenizer.decode(&tokenizer.encode(text)).unwrap(), text);
+    }
+
+    #[test]
+    fn offset_encoding_matches_normal_encoding_and_covers_source_bytes() {
+        let corpus = "日本語の会話と推論。".repeat(40);
+        let tokenizer = BpeTokenizer::train(&corpus, 300).unwrap();
+        let sample = "AOIは自然な会話を理解します。🌌";
+        let offsets = tokenizer.encode_with_offsets(sample);
+        assert_eq!(offsets.iter().map(|item| item.0).collect::<Vec<_>>(), tokenizer.encode(sample));
+        assert_eq!(offsets.first().map(|item| item.1), Some(0));
+        assert_eq!(offsets.last().map(|item| item.2), Some(sample.len()));
+        assert!(offsets.windows(2).all(|pair| pair[0].2 == pair[1].1));
+        assert_eq!(tokenizer.decode(&offsets.iter().map(|item| item.0).collect::<Vec<_>>()).unwrap(), sample);
     }
 
     #[test]
