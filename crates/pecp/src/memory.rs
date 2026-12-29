@@ -352,7 +352,8 @@ mod tests {
             store(&mut ledger, &item, index);
         }
 
-        let query = input("e9", -0.8, &["physics"]);
+        let mut query = input("e9", -0.8, &["physics"]);
+        query.context.expected_outcome_valence = -0.8;
         let recall = AssociativeMemory::default().recall(
             &ledger,
             &query,
