@@ -1,5 +1,4 @@
 use std::env;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::sessions::StoredMessage;
@@ -34,15 +33,16 @@ impl LocalLanguageModel {
         };
         let (model, tokenizer) = load_checkpoint(&path)
             .map_err(|error| format!("cannot load AOI native checkpoint: {error}"))?;
+        let model_name = format!(
+            "AOI Native Transformer ({} layers, {} hidden, {} vocab)",
+            model.config().num_layers,
+            model.config().hidden_size,
+            tokenizer.vocab_size(),
+        );
         Ok(Some(Self {
             model: Arc::new(model),
             tokenizer: Arc::new(tokenizer),
-            model_name: format!(
-                "AOI Native Transformer ({} layers, {} hidden, {} vocab)",
-                model_config_layers(&path).unwrap_or(0),
-                model_config_hidden(&path).unwrap_or(0),
-                tokenizer_vocab(&path).unwrap_or(0),
-            ),
+            model_name,
         }))
     }
 
@@ -197,12 +197,6 @@ fn build_prompt(system: &str, history: &[StoredMessage], user: &str) -> String {
     output.push_str("\n<|assistant|>\n");
     output
 }
-
-// These readers only populate a human-readable model label. Actual validation
-// and loading are performed once by load_checkpoint above.
-fn model_config_layers(_path: &PathBuf) -> Option<usize> { None }
-fn model_config_hidden(_path: &PathBuf) -> Option<usize> { None }
-fn tokenizer_vocab(_path: &PathBuf) -> Option<usize> { None }
 
 #[cfg(test)]
 mod tests {
