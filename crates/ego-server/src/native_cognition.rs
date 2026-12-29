@@ -1,0 +1,412 @@
+//! AOI's independent, deterministic cognition substrate.
+//! This module intentionally uses no hosted inference, external model, or AI API.
+//! It provides inspectable symbolic structures that later learning can refine.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+const MAX_INPUT_CHARS: usize = 12_000;
+const MAX_TOKENS: usize = 2_048;
+const MAX_CONCEPTS: usize = 512;
+const MAX_RULES: usize = 256;
+const MAX_PLAN_STEPS: usize = 32;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Intent {
+    Question,
+    Request,
+    Assertion,
+    Correction,
+    Greeting,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Token {
+    pub surface: String,
+    pub normalized: String,
+    pub index: usize,
+    pub kind: TokenKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenKind {
+    Word,
+    Number,
+    Punctuation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Clause {
+    pub text: String,
+    pub subject: Option<String>,
+    pub predicate: Option<String>,
+    pub object: Option<String>,
+    pub negated: bool,
+    pub conditional: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedUtterance {
+    pub intent: Intent,
+    pub tokens: Vec<Token>,
+    pub clauses: Vec<Clause>,
+    pub constraints: Vec<String>,
+    pub goals: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Relation {
+    pub from: String,
+    pub kind: RelationKind,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RelationKind {
+    IsA,
+    HasProperty,
+    Causes,
+    DependsOn,
+    Contradicts,
+    PartOf,
+    RelatedTo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Concept {
+    pub id: String,
+    pub label: String,
+    pub attributes: BTreeSet<String>,
+    pub evidence: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConceptGraph {
+    pub concepts: BTreeMap<String, Concept>,
+    pub relations: BTreeSet<Relation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proposition {
+    pub subject: String,
+    pub relation: String,
+    pub object: String,
+    pub negated: bool,
+    pub evidence: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Implication {
+    pub premise_subject: String,
+    pub premise_relation: String,
+    pub premise_object: String,
+    pub conclusion_subject: String,
+    pub conclusion_relation: String,
+    pub conclusion_object: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KnowledgeBase {
+    pub facts: Vec<Proposition>,
+    pub rules: Vec<Implication>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanStep {
+    pub id: usize,
+    pub description: String,
+    pub depends_on: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Plan {
+    pub goal: String,
+    pub steps: Vec<PlanStep>,
+    pub assumptions: Vec<String>,
+    pub unresolved_constraints: Vec<String>,
+    pub valid: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LearningState {
+    pub rule_success: BTreeMap<String, (u32, u32)>,
+    pub revision_count: u64,
+}
+
+impl Default for LearningState {
+    fn default() -> Self {
+        Self { rule_success: BTreeMap::new(), revision_count: 0 }
+    }
+}
+
+impl LearningState {
+    pub fn observe(&mut self, rule: &str, accepted: bool) {
+        let entry = self.rule_success.entry(rule.to_owned()).or_insert((0, 0));
+        if accepted { entry.0 = entry.0.saturating_add(1); }
+        else { entry.1 = entry.1.saturating_add(1); }
+        self.revision_count = self.revision_count.saturating_add(1);
+    }
+
+    pub fn reliability(&self, rule: &str) -> f32 {
+        match self.rule_success.get(rule) {
+            Some((good, bad)) if good.saturating_add(*bad) > 0 =>
+                (*good as f32 + 1.0) / (*good as f32 + *bad as f32 + 2.0),
+            _ => 0.5,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CognitiveResult {
+    pub parsed: ParsedUtterance,
+    pub concepts: ConceptGraph,
+    pub knowledge: KnowledgeBase,
+    pub inferred_facts: Vec<Proposition>,
+    pub plan: Option<Plan>,
+    pub confidence: f32,
+    pub response: String,
+}
+
+pub fn tokenize(input: &str) -> Vec<Token> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut index = 0usize;
+    let flush = |current: &mut String, out: &mut Vec<Token>, index: &mut usize| {
+        if !current.is_empty() {
+            let surface = std::mem::take(current);
+            let normalized = surface.to_lowercase();
+            let kind = if surface.chars().all(|c| c.is_numeric()) {
+                TokenKind::Number
+            } else { TokenKind::Word };
+            out.push(Token { surface, normalized, index: *index, kind });
+            *index += 1;
+        }
+    };
+    for ch in input.chars().take(MAX_INPUT_CHARS) {
+        if ch.is_alphanumeric() || ('\u{3040}'..='\u{30ff}').contains(&ch)
+            || ('\u{3400}'..='\u{9fff}').contains(&ch) || ch == '_' || ch == '-' {
+            current.push(ch);
+        } else {
+            flush(&mut current, &mut out, &mut index);
+            if !ch.is_whitespace() {
+                out.push(Token { surface: ch.to_string(), normalized: ch.to_string(),
+                    index, kind: TokenKind::Punctuation });
+                index += 1;
+            }
+        }
+        if out.len() >= MAX_TOKENS { break; }
+    }
+    flush(&mut current, &mut out, &mut index);
+    out
+}
+
+pub fn parse(input: &str) -> ParsedUtterance {
+    let trimmed = input.trim();
+    let tokens = tokenize(trimmed);
+    let lower = trimmed.to_lowercase();
+    let intent = if ["こんにちは", "こんばんは", "おはよう", "やあ"].iter().any(|s| trimmed.contains(s)) {
+        Intent::Greeting
+    } else if ["訂正", "違います", "ではなく", "誤り"].iter().any(|s| trimmed.contains(s)) {
+        Intent::Correction
+    } else if trimmed.contains('?') || trimmed.contains('？')
+        || ["なぜ", "どうして", "何ですか", "とは", "教えて", "説明して"].iter().any(|s| trimmed.contains(s)) {
+        Intent::Question
+    } else if ["してください", "して", "作って", "実装", "進めて", "計画"].iter().any(|s| trimmed.contains(s)) {
+        Intent::Request
+    } else if trimmed.is_empty() { Intent::Unknown }
+    else { Intent::Assertion };
+
+    let mut clauses = Vec::new();
+    for raw in split_clauses(trimmed) {
+        let text = raw.trim();
+        if text.is_empty() { continue; }
+        let (subject, predicate, object) = extract_japanese_triplet(text);
+        clauses.push(Clause {
+            text: text.to_owned(), subject, predicate, object,
+            negated: ["ない", "ません", "禁止", "ではなく", "以外"].iter().any(|s| text.contains(s)),
+            conditional: ["なら", "場合", "とき", "もし", "if"].iter().any(|s| text.contains(s)),
+        });
+    }
+
+    let constraints = ["必ず", "絶対に", "禁止", "しない", "のみ", "だけ", "外部API0", "ローカル"]
+        .iter().filter(|s| trimmed.contains(**s)).map(|s| (*s).to_owned()).collect();
+    let goals = if intent == Intent::Request {
+        vec![trimmed.to_owned()]
+    } else { Vec::new() };
+    let _ = lower;
+    ParsedUtterance { intent, tokens, clauses, constraints, goals }
+}
+
+fn split_clauses(input: &str) -> Vec<&str> {
+    input.split(|c| matches!(c, '。' | '！' | '!' | '?' | '？' | '\n' | '、' | ',' | ';' | '；'))
+        .filter(|s| !s.trim().is_empty()).collect()
+}
+
+fn extract_japanese_triplet(text: &str) -> (Option<String>, Option<String>, Option<String>) {
+    for marker in ["は", "が"] {
+        if let Some((left, right)) = text.split_once(marker) {
+            let right = right.trim();
+            for end in ["です", "である", "だ", "になる", "となる"] {
+                if let Some((pred, obj)) = right.split_once(end) {
+                    let predicate = if pred.trim().is_empty() { "is" } else { pred.trim() };
+                    let object = obj.trim();
+                    return (Some(left.trim().to_owned()), Some(predicate.to_owned()),
+                        if object.is_empty() { Some(end.to_owned()) } else { Some(object.to_owned()) });
+                }
+            }
+            let (pred, obj) = right.split_once('を').unwrap_or((right, ""));
+            return (Some(left.trim().to_owned()), Some(pred.trim().to_owned()),
+                if obj.trim().is_empty() { None } else { Some(obj.trim().to_owned()) });
+        }
+    }
+    (None, None, None)
+}
+
+fn concept_id(label: &str) -> String {
+    label.trim().to_lowercase().chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+pub fn form_concepts(parsed: &ParsedUtterance) -> ConceptGraph {
+    let mut graph = ConceptGraph::default();
+    for clause in &parsed.clauses {
+        let labels: Vec<String> = [clause.subject.as_ref(), clause.predicate.as_ref(), clause.object.as_ref()]
+            .into_iter().flatten().filter(|s| !s.trim().is_empty()).cloned().collect();
+        for label in &labels {
+            let id = concept_id(label);
+            if id.is_empty() || graph.concepts.len() >= MAX_CONCEPTS { continue; }
+            graph.concepts.entry(id.clone()).or_insert_with(|| Concept {
+                id, label: label.clone(), attributes: BTreeSet::new(), evidence: Vec::new(),
+            }).evidence.push(clause.text.clone());
+        }
+        if let (Some(subject), Some(object)) = (&clause.subject, &clause.object) {
+            let kind = if clause.predicate.as_deref().map(|p| p.contains("原因") || p.contains("ため")).unwrap_or(false) {
+                RelationKind::Causes
+            } else if clause.negated { RelationKind::Contradicts }
+            else { RelationKind::RelatedTo };
+            graph.relations.insert(Relation { from: concept_id(subject), kind, to: concept_id(object) });
+        }
+    }
+    graph
+}
+
+pub fn extract_knowledge(parsed: &ParsedUtterance) -> KnowledgeBase {
+    let mut kb = KnowledgeBase::default();
+    for clause in &parsed.clauses {
+        if let (Some(subject), Some(relation), Some(object)) =
+            (&clause.subject, &clause.predicate, &clause.object) {
+            if !subject.is_empty() && !relation.is_empty() && !object.is_empty() {
+                kb.facts.push(Proposition {
+                    subject: subject.clone(), relation: relation.clone(), object: object.clone(),
+                    negated: clause.negated, evidence: clause.text.clone(),
+                });
+            }
+        }
+    }
+    kb
+}
+
+pub fn forward_chain(kb: &KnowledgeBase, max_steps: usize) -> Vec<Proposition> {
+    let mut known = kb.facts.clone();
+    let mut queue: VecDeque<Proposition> = known.iter().cloned().collect();
+    let mut inferred = Vec::new();
+    let limit = max_steps.min(256);
+    while let Some(fact) = queue.pop_front() {
+        if inferred.len() >= limit { break; }
+        for rule in &kb.rules {
+            if fact.subject == rule.premise_subject && fact.relation == rule.premise_relation
+                && fact.object == rule.premise_object {
+                let next = Proposition {
+                    subject: rule.conclusion_subject.clone(), relation: rule.conclusion_relation.clone(),
+                    object: rule.conclusion_object.clone(), negated: false,
+                    evidence: format!("推論規則: {} {} {}", rule.premise_subject, rule.premise_relation, rule.premise_object),
+                };
+                if !known.contains(&next) {
+                    known.push(next.clone());
+                    inferred.push(next.clone());
+                    queue.push_back(next);
+                }
+            }
+        }
+    }
+    inferred
+}
+
+pub fn build_plan(goal: &str, constraints: &[String]) -> Plan {
+    let normalized = goal.trim();
+    let mut descriptions: Vec<String> = Vec::new();
+    for (marker, label) in [
+        ("調査", "必要な情報と前提を調査する"),
+        ("設計", "要件と依存関係を設計する"),
+        ("実装", "設計に沿って実装する"),
+        ("検証", "テストとエッジケースを検証する"),
+        ("統合", "既存機能との整合性を確認して統合する"),
+    ] {
+        if normalized.contains(marker) { descriptions.push(label.to_owned()); }
+    }
+    if descriptions.is_empty() {
+        descriptions.extend([
+            "目的・入力・制約を明確化する".to_owned(),
+            "解決候補を構成し、依存関係を整理する".to_owned(),
+            "結果を検証し、必要なら修正する".to_owned(),
+        ]);
+    }
+    descriptions.truncate(MAX_PLAN_STEPS);
+    let steps: Vec<PlanStep> = descriptions.into_iter().enumerate().map(|(i, description)| PlanStep {
+        id: i, description, depends_on: if i == 0 { Vec::new() } else { vec![i - 1] },
+    }).collect();
+    let valid = !steps.is_empty() && steps.iter().all(|s| s.depends_on.iter().all(|d| *d < s.id));
+    Plan {
+        goal: normalized.to_owned(), steps, assumptions: Vec::new(),
+        unresolved_constraints: constraints.to_vec(), valid,
+    }
+}
+
+pub fn analyze(input: &str, history: &[String], learning: &LearningState) -> CognitiveResult {
+    let parsed = parse(input);
+    let concepts = form_concepts(&parsed);
+    let knowledge = extract_knowledge(&parsed);
+    let inferred_facts = forward_chain(&knowledge, 64);
+    let plan = parsed.goals.first().map(|goal| build_plan(goal, &parsed.constraints));
+    let token_coverage = if parsed.tokens.is_empty() { 0.0 }
+        else { (parsed.tokens.len().min(24) as f32 / 24.0).min(1.0) };
+    let structure_score = if parsed.clauses.iter().any(|c| c.subject.is_some()) { 0.35 } else { 0.0 };
+    let history_score = if history.is_empty() { 0.0 } else { 0.1 };
+    let confidence = (0.25 + token_coverage * 0.25 + structure_score + history_score
+        + (learning.reliability("parse") - 0.5) * 0.2).clamp(0.0, 0.9);
+    let response = generate_response(&parsed, &knowledge, &inferred_facts, plan.as_ref(), confidence);
+    CognitiveResult { parsed, concepts, knowledge, inferred_facts, plan, confidence, response }
+}
+
+pub fn generate_response(parsed: &ParsedUtterance, kb: &KnowledgeBase,
+    inferred: &[Proposition], plan: Option<&Plan>, confidence: f32) -> String {
+    match parsed.intent {
+        Intent::Greeting => "こんにちは。入力を受け取り、ローカルの言語解析・意味表現を開始しました。".into(),
+        Intent::Question => {
+            if let Some(fact) = kb.facts.first() {
+                format!("文中から「{}」と「{}」の関係を抽出しました。現時点で確認できる根拠は入力文そのものです。外部知識で未確認の事実を補わず、確信度は {:.0}% と評価しています。",
+                    fact.subject, fact.object, confidence * 100.0)
+            } else {
+                format!("質問として解析しましたが、対象と関係を命題として確定できませんでした。前提を追加すれば検証可能な形に分解できます（解析確信度 {:.0}%）。", confidence * 100.0)
+            }
+        }
+        Intent::Request => {
+            if let Some(plan) = plan {
+                let steps = plan.steps.iter().map(|s| format!("{}. {}", s.id + 1, s.description)).collect::<Vec<_>>().join("。");
+                format!("要求を計画対象として表現しました。暫定手順は次の通りです。{}。制約は保持し、未解決の条件を実行済みとは扱いません。", steps)
+            } else { "要求を認識しましたが、計画化できる目標を抽出できませんでした。".into() }
+        }
+        Intent::Correction => "訂正候補として扱います。既存知識との不一致を確認し、根拠が一致した場合にのみ更新します。".into(),
+        Intent::Assertion => {
+            if let Some(fact) = kb.facts.first() {
+                format!("入力から命題「{} — {} — {}」を形成しました。これは発話由来の候補知識であり、外部検証済みの事実ではありません。導出候補は {} 件です。",
+                    fact.subject, fact.relation, fact.object, inferred.len())
+            } else { "発話を受け取りました。文構造を抽出できる情報が不足しているため、現段階では知識として確定しません。".into() }
+        }
+        Intent::Unknown => "入力が空、または解析対象を特定できませんでした。".into(),
+    }
+}
+
+fn _assert_bounded() {
+    debug_assert!(MAX_CONCEPTS <= 512);
+    debug_assert!(MAX_RULES <= 256);
+}
