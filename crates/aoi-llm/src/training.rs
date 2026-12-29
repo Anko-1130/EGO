@@ -828,8 +828,8 @@ mod tests {
         .unwrap();
         let fp32 = evaluate_corpus(&model, &tokenizer, &corpus, 16).unwrap();
         let quantized_model = model.quantized_inference().unwrap();
-        let quantized = evaluate_quantized_corpus(&quantized_model, &tokenizer, &corpus, 16)
-            .unwrap();
+        let quantized =
+            evaluate_quantized_corpus(&quantized_model, &tokenizer, &corpus, 16).unwrap();
         assert!(quantized.mean_loss.is_finite());
         assert!(quantized.perplexity.is_finite());
         assert_eq!(fp32.tokens_evaluated, quantized.tokens_evaluated);
