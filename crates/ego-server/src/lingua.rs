@@ -469,6 +469,7 @@ const ENGLISH_PRONOUNS: &[&str] = &[
     "ones", "former", "latter",
 ];
 
+#[cfg(test)]
 pub fn analyze(input: &str, history: &[String]) -> LinguaAnalysis {
     analyze_with_memory(input, history, &[])
 }
