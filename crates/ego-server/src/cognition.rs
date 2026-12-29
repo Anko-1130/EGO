@@ -1,11 +1,30 @@
 use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pathos::{AffectEvent, AffectiveComplexes, AppraisalContext};
+use pathos::{AffectEvent, AffectiveComplexes, AppraisalContext, DriveKind};
 use pecp::{ExperienceInput, ExperienceProcessResult, PecpCore};
 use uuid::Uuid;
 
 use crate::learning::DialogueLearning;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ReasoningControl {
+    pub exploration: f32,
+    pub verification: f32,
+    pub protection: f32,
+    pub replanning: f32,
+    pub curiosity: f32,
+    pub alarm: f32,
+    pub cognitive_tension: f32,
+}
+
+fn drive_strength(drives: &[pathos::Drive], kind: DriveKind) -> f32 {
+    drives
+        .iter()
+        .find(|drive| drive.kind == kind)
+        .map(|drive| (drive.intensity * drive.confidence).clamp(0.0, 1.0))
+        .unwrap_or(0.0)
+}
 
 pub fn record_user_observation(
     core: &mut PecpCore,
@@ -158,12 +177,23 @@ pub fn record_explicit_feedback(
     }
 }
 
-pub fn build_system_prompt(core: &PecpCore) -> Result<(String, AffectiveComplexes), String> {
+pub fn build_system_prompt(
+    core: &PecpCore,
+) -> Result<(String, AffectiveComplexes, ReasoningControl), String> {
     let snapshot = core.snapshot();
     let complexes = core
         .affective_complexes()
         .map_err(|error| error.to_string())?;
     let channels = snapshot.state.effective_channels();
+    let reasoning_control = ReasoningControl {
+        exploration: drive_strength(&snapshot.drives, DriveKind::Explore),
+        verification: drive_strength(&snapshot.drives, DriveKind::Verify),
+        protection: drive_strength(&snapshot.drives, DriveKind::Protect),
+        replanning: drive_strength(&snapshot.drives, DriveKind::Replan),
+        curiosity: channels.curiosity.clamp(0.0, 1.0),
+        alarm: channels.alarm.clamp(0.0, 1.0),
+        cognitive_tension: complexes.cognitive_tension.clamp(0.0, 1.0),
+    };
     let traits = core.personality().traits();
     let assessment = core.last_assessment();
     let knowledge = core.knowledge_snapshot();
@@ -261,7 +291,7 @@ Candidate hypotheses (descriptive associations only; not causal laws):
         hypotheses
     );
 
-    Ok((prompt, complexes))
+    Ok((prompt, complexes, reasoning_control))
 }
 
 fn now_ms() -> u64 {
@@ -307,7 +337,7 @@ mod tests {
     #[test]
     fn system_prompt_includes_female_persona_and_forward_momentum() {
         let core = PecpCore::in_memory(100).unwrap();
-        let (prompt, telemetry) = build_system_prompt(&core).unwrap();
+        let (prompt, telemetry, control) = build_system_prompt(&core).unwrap();
         assert!(prompt.contains("Persona gender: female"));
         assert!(prompt.contains("solution-forward"));
         assert!(prompt.contains("CURRENT COGNITIVE CONTEXT"));
@@ -315,5 +345,16 @@ mod tests {
             .values()
             .iter()
             .all(|value| value.is_finite() && (0.0..=1.0).contains(value)));
+        assert!([
+            control.exploration,
+            control.verification,
+            control.protection,
+            control.replanning,
+            control.curiosity,
+            control.alarm,
+            control.cognitive_tension,
+        ]
+        .iter()
+        .all(|value| value.is_finite() && (0.0..=1.0).contains(value)));
     }
 }
