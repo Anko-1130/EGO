@@ -2,9 +2,9 @@ name: PATHOS
 
 on:
   push:
-    branches: [main, "feat/pathos-foundation", "feat/pathos-drive-arbitration", "feat/pathos-human-affect-personality", "feat/pecp-memory-reflection-execution", "feat/neuro-affect-homeostasis", "feat/ego-black-chat-ui-affective-synthesis", "feat/epistemic-knowledge-acquisition", "feat/aoi-conversational-runtime", "feat/aoi-deliberative-reasoning", "feat/aoi-parallel-reasoning", "feat/aoi-chat-interface"]
+    branches: [main, "feat/pathos-foundation", "feat/pathos-drive-arbitration", "feat/pathos-human-affect-personality", "feat/pecp-memory-reflection-execution", "feat/neuro-affect-homeostasis", "feat/ego-black-chat-ui-affective-synthesis", "feat/epistemic-knowledge-acquisition", "feat/aoi-conversational-runtime", "feat/aoi-deliberative-reasoning", "feat/aoi-parallel-reasoning", "feat/aoi-chat-interface", "feature/render-deployment"]
   pull_request:
-    branches: [main, "feat/pathos-drive-arbitration", "feat/pathos-human-affect-personality", "feat/pecp-memory-reflection-execution", "feat/hippocampal-metacognitive-cognition", "feat/ego-black-chat-ui-affective-synthesis", "feat/epistemic-knowledge-acquisition", "feat/aoi-conversational-runtime", "feat/aoi-deliberative-reasoning", "feat/aoi-parallel-reasoning"]
+    branches: [main, "feat/pathos-drive-arbitration", "feat/pathos-human-affect-personality", "feat/pecp-memory-reflection-execution", "feat/hippocampal-metacognitive-cognition", "feat/ego-black-chat-ui-affective-synthesis", "feat/epistemic-knowledge-acquisition", "feat/aoi-conversational-runtime", "feat/aoi-deliberative-reasoning", "feat/aoi-parallel-reasoning", "feature/render-deployment"]
 
 concurrency:
   group: pathos-${{ github.ref }}
