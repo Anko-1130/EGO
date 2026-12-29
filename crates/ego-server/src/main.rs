@@ -1,7 +1,7 @@
 mod api;
 mod cognition;
 mod learning;
-mod provider;
+mod inference;
 mod reasoning;
 mod sessions;
 
@@ -20,7 +20,7 @@ use tower_http::services::ServeDir;
 
 use crate::api::AppState;
 use crate::learning::LearningMemoryStore;
-use crate::provider::OpenAiCompatibleProvider;
+use crate::inference::LocalLanguageModel;
 use crate::reasoning::ReasoningPolicy;
 use crate::sessions::SessionStore;
 
@@ -35,7 +35,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let cognitive = PecpCore::open_file(ledger_path, 100_000)?;
     let learning_memory = LearningMemoryStore::open_file(data_dir.join("learning-memory.json"))?;
     let sessions = SessionStore::load(data_dir.join("conversations"))?;
-    let provider = OpenAiCompatibleProvider::from_env()?;
+    let model = LocalLanguageModel::from_env()?;
     let reasoning_policy = ReasoningPolicy::from_env()?;
 
     let address: SocketAddr = env::var("AOI_BIND_ADDRESS")
@@ -46,7 +46,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
 
     let state = Arc::new(AppState {
-        provider,
+        model,
         reasoning_policy,
         cognitive: Mutex::new(cognitive),
         learning_memory: Mutex::new(learning_memory),
@@ -66,11 +66,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
     println!("AOI runtime listening on http://{address}");
     println!("Reasoning policy: {}", state.reasoning_policy.name());
     println!(
-        "Inference provider: {}",
-        if state.provider.is_some() {
-            "configured"
+        "AOI native inference: {}",
+        if state.model.is_some() {
+            "local checkpoint loaded"
         } else {
-            "not configured (set AOI_API_KEY and AOI_MODEL)"
+            "not loaded (set AOI_MODEL_PATH to a trained .aoi checkpoint)"
         }
     );
 
