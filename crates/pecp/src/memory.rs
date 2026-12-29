@@ -41,26 +41,21 @@ impl MemoryRecall {
             return context;
         }
 
-        context.expected_outcome_valence = (context.expected_outcome_valence
-            * (1.0 - weight)
+        context.expected_outcome_valence = (context.expected_outcome_valence * (1.0 - weight)
             + self.summary.remembered_outcome_valence * weight)
             .clamp(-1.0, 1.0);
 
         let calibrated_confidence = self.summary.prediction_calibration;
-        context.forecast_confidence = (context.forecast_confidence
-            * (1.0 - weight)
+        context.forecast_confidence = (context.forecast_confidence * (1.0 - weight)
             + calibrated_confidence * weight)
             .clamp(0.0, 1.0);
 
         // Related experience can reduce the estimated knowledge gap. Repeated
         // surprises can also raise learnability without asserting certainty.
-        context.information_gap =
-            (context.information_gap * (1.0 - weight * 0.8)).clamp(0.0, 1.0);
-        context.learnability = (context.learnability
-            + self.mean_prediction_error * weight * 0.5)
-            .clamp(0.0, 1.0);
-        context.learning_progress = (context.learning_progress
-            * (1.0 - weight * 0.5)
+        context.information_gap = (context.information_gap * (1.0 - weight * 0.8)).clamp(0.0, 1.0);
+        context.learnability =
+            (context.learnability + self.mean_prediction_error * weight * 0.5).clamp(0.0, 1.0);
+        context.learning_progress = (context.learning_progress * (1.0 - weight * 0.5)
             + self.mean_information_gain * weight * 0.5)
             .clamp(0.0, 1.0);
 
@@ -137,16 +132,14 @@ impl AssociativeMemory {
             }
 
             let affect_score = affect_similarity(query_affect, record.affect());
-            let outcome_score =
-                (1.0 - (query.context.expected_outcome_valence - record.actual_outcome_valence()).abs()
+            let outcome_score = (1.0
+                - (query.context.expected_outcome_valence - record.actual_outcome_valence()).abs()
                     * 0.5)
-                    .clamp(0.0, 1.0);
+                .clamp(0.0, 1.0);
             let age = latest_sequence.saturating_sub(record.sequence()) as f32;
             let recency = 0.85f32.powf(age / 16.0);
             let reliability = record.event().reliability;
-            let similarity = (0.60 * tag_score
-                + 0.20 * affect_score
-                + 0.20 * outcome_score)
+            let similarity = (0.60 * tag_score + 0.20 * affect_score + 0.20 * outcome_score)
                 * recency
                 * reliability;
 
@@ -155,11 +148,10 @@ impl AssociativeMemory {
             }
 
             let event = record.event();
-            let prediction_error = ((record.predicted_outcome_valence()
-                - record.actual_outcome_valence())
-                .abs()
-                * 0.5)
-                .clamp(0.0, 1.0);
+            let prediction_error =
+                ((record.predicted_outcome_valence() - record.actual_outcome_valence()).abs()
+                    * 0.5)
+                    .clamp(0.0, 1.0);
             let weight = similarity.max(0.001);
             total_weight += weight;
             weighted_outcome += record.actual_outcome_valence() * weight;
@@ -220,7 +212,10 @@ fn jaccard(left: &[String], right: &[String]) -> f32 {
     if left.is_empty() || right.is_empty() {
         return 0.0;
     }
-    let intersection = left.iter().filter(|tag| right.binary_search(tag).is_ok()).count();
+    let intersection = left
+        .iter()
+        .filter(|tag| right.binary_search(tag).is_ok())
+        .count();
     let union = left.len() + right.len() - intersection;
     if union == 0 {
         0.0
@@ -309,7 +304,11 @@ mod tests {
     fn recall_prefers_related_domain_experiences() {
         let mut ledger = ExperienceLedger::in_memory(20).unwrap();
         store(&mut ledger, &input("e1", 0.8, &["math", "proof"]), 0);
-        store(&mut ledger, &input("e2", -0.8, &["music", "composition"]), 1);
+        store(
+            &mut ledger,
+            &input("e2", -0.8, &["music", "composition"]),
+            1,
+        );
 
         let recall = AssociativeMemory::default().recall(
             &ledger,
