@@ -86,15 +86,16 @@ impl SelfReflection {
 
         for record in window {
             let event = record.event();
-            let prediction_error =
-                ((record.predicted_outcome_valence() - record.actual_outcome_valence()).abs()
-                    * 0.5)
-                    .clamp(0.0, 1.0);
+            let prediction_error = ((record.effective_predicted_outcome_valence()
+                - record.actual_outcome_valence())
+                .abs()
+                * 0.5)
+                .clamp(0.0, 1.0);
             let risk_error = (record.predicted_risk() - record.actual_risk()).abs();
             let risk_calibration = (1.0 - risk_error).clamp(0.0, 1.0);
-            let source_context = record.source_context();
+            let forecast_confidence = record.effective_forecast_confidence();
             let outcome_accuracy = (1.0 - prediction_error).clamp(0.0, 1.0);
-            let confidence_bias = source_context.forecast_confidence - outcome_accuracy;
+            let confidence_bias = forecast_confidence - outcome_accuracy;
             let confidence_error = confidence_bias.abs();
             let learning_gain =
                 (event.novelty * event.information_gain * (0.35 + 0.65 * prediction_error))
@@ -191,8 +192,8 @@ impl SelfReflection {
                 })
             .clamp(0.0, 1.0);
             feedback[4] += event.progress * outcome_positive;
-            feedback[5] += record.source_context().forecast_confidence
-                * record.source_context().expected_outcome_valence.abs();
+            feedback[5] += record.effective_forecast_confidence()
+                * record.effective_predicted_outcome_valence().abs();
 
             for tag in record.domain_tags() {
                 tag_coverage.insert(tag.as_str());
