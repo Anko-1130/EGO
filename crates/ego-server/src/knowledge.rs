@@ -148,7 +148,21 @@ impl KnowledgeStore {
     }
 
     pub fn context_for(&self, query: &str, limit: usize) -> String {
-        let terms: Vec<String> = query.split_whitespace().map(normalize).filter(|s| s.len() > 1).collect();
+        let mut terms: Vec<String> = query.split_whitespace().map(normalize).filter(|s| s.len() > 1).collect();
+        // Japanese text commonly has no whitespace; use bounded character n-grams
+        // so local retrieval can match shared concepts without an external tokenizer.
+        let compact = normalize(query);
+        let chars: Vec<char> = compact.chars().collect();
+        if terms.len() <= 1 && chars.len() >= 2 {
+            for width in [3usize, 2usize] {
+                if chars.len() < width { continue; }
+                for window in chars.windows(width).take(64) {
+                    terms.push(window.iter().collect());
+                }
+            }
+        }
+        terms.sort();
+        terms.dedup();
         let mut ranked: Vec<(&KnowledgeRecord, usize)> = self.records.values().filter_map(|r| {
             if r.status == EpistemicStatus::Rejected { return None; }
             let haystack = format!("{} {} {}", r.subject, r.relation, r.object).to_lowercase();
