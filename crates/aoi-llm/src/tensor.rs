@@ -111,7 +111,13 @@ impl Tensor {
         let left = self.data();
         let right = other.data();
         let data = left.iter().zip(right.iter()).map(|(a, b)| a + b).collect();
-        Self::operation(data, self.rows(), self.cols(), vec![self.clone(), other.clone()], Op::Add)
+        Self::operation(
+            data,
+            self.rows(),
+            self.cols(),
+            vec![self.clone(), other.clone()],
+            Op::Add,
+        )
     }
 
     pub fn mul(&self, other: &Tensor) -> Result<Tensor, String> {
@@ -119,15 +125,31 @@ impl Tensor {
         let left = self.data();
         let right = other.data();
         let data = left.iter().zip(right.iter()).map(|(a, b)| a * b).collect();
-        Self::operation(data, self.rows(), self.cols(), vec![self.clone(), other.clone()], Op::Mul)
+        Self::operation(
+            data,
+            self.rows(),
+            self.cols(),
+            vec![self.clone(), other.clone()],
+            Op::Mul,
+        )
     }
 
     pub fn scale(&self, factor: f32) -> Result<Tensor, String> {
         if !factor.is_finite() {
             return Err("scale must be finite".into());
         }
-        let data = self.data().into_iter().map(|value| value * factor).collect();
-        Self::operation(data, self.rows(), self.cols(), vec![self.clone()], Op::Scale(factor))
+        let data = self
+            .data()
+            .into_iter()
+            .map(|value| value * factor)
+            .collect();
+        Self::operation(
+            data,
+            self.rows(),
+            self.cols(),
+            vec![self.clone()],
+            Op::Scale(factor),
+        )
     }
 
     pub fn matmul(&self, other: &Tensor) -> Result<Tensor, String> {
@@ -172,7 +194,13 @@ impl Tensor {
         for id in ids {
             out.extend_from_slice(&vocab[id * dim..(id + 1) * dim]);
         }
-        Self::operation(out, ids.len(), dim, vec![weights.clone()], Op::Embedding(ids.to_vec()))
+        Self::operation(
+            out,
+            ids.len(),
+            dim,
+            vec![weights.clone()],
+            Op::Embedding(ids.to_vec()),
+        )
     }
 
     pub fn slice_cols(&self, start: usize, end: usize) -> Result<Tensor, String> {
@@ -306,7 +334,13 @@ impl Tensor {
                 out[row * cols + pair * 2 + 1] = even * sin + odd * cos;
             }
         }
-        Self::operation(out, rows, cols, vec![self.clone()], Op::Rope { start_position })
+        Self::operation(
+            out,
+            rows,
+            cols,
+            vec![self.clone()],
+            Op::Rope { start_position },
+        )
     }
 
     pub fn cross_entropy(logits: &Tensor, targets: &[usize]) -> Result<Tensor, String> {
@@ -354,7 +388,12 @@ impl Tensor {
         let mut visited = HashSet::new();
         Self::topological_visit(self, &mut visited, &mut order);
         for tensor in &order {
-            tensor.0.lock().expect("tensor lock poisoned").grad.fill(0.0);
+            tensor
+                .0
+                .lock()
+                .expect("tensor lock poisoned")
+                .grad
+                .fill(0.0);
         }
         {
             let mut root = self.0.lock().expect("tensor lock poisoned");
@@ -374,7 +413,12 @@ impl Tensor {
         if !visited.insert(identity) {
             return;
         }
-        let parents = tensor.0.lock().expect("tensor lock poisoned").parents.clone();
+        let parents = tensor
+            .0
+            .lock()
+            .expect("tensor lock poisoned")
+            .parents
+            .clone();
         for parent in &parents {
             Self::topological_visit(parent, visited, order);
         }
@@ -507,7 +551,8 @@ impl Tensor {
                         .sum::<f32>();
                     for col in 0..cols {
                         let direct = grad[base + col] * gamma[col] * inverse;
-                        let correction = input[base + col] * inverse.powi(3) * projection / cols as f32;
+                        let correction =
+                            input[base + col] * inverse.powi(3) * projection / cols as f32;
                         input_grad[base + col] += direct - correction;
                         gamma_grad[col] += grad[base + col] * input[base + col] * inverse;
                     }
@@ -561,8 +606,9 @@ impl Tensor {
                         .sum::<f32>();
                     for col in 0..vocab {
                         let probability = (logits[base + col] - maximum).exp() / denominator;
-                        logits_grad[base + col] =
-                            (probability - if col == targets[row] { 1.0 } else { 0.0 }) / logits_rows as f32;
+                        logits_grad[base + col] = (probability
+                            - if col == targets[row] { 1.0 } else { 0.0 })
+                            / logits_rows as f32;
                     }
                 }
                 accumulate(&parents[0], &logits_grad);
