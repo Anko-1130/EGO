@@ -694,17 +694,21 @@ impl InferenceWeights {
     }
 
     fn storage_bytes(&self) -> usize {
-        let layer_bytes = self.layers.iter().map(|layer| {
-            layer.attention_norm.len() * std::mem::size_of::<f32>()
-                + layer.query.storage_bytes()
-                + layer.key.storage_bytes()
-                + layer.value.storage_bytes()
-                + layer.attention_output.storage_bytes()
-                + layer.mlp_norm.len() * std::mem::size_of::<f32>()
-                + layer.gate.storage_bytes()
-                + layer.up.storage_bytes()
-                + layer.down.storage_bytes()
-        }).sum::<usize>();
+        let layer_bytes = self
+            .layers
+            .iter()
+            .map(|layer| {
+                layer.attention_norm.len() * std::mem::size_of::<f32>()
+                    + layer.query.storage_bytes()
+                    + layer.key.storage_bytes()
+                    + layer.value.storage_bytes()
+                    + layer.attention_output.storage_bytes()
+                    + layer.mlp_norm.len() * std::mem::size_of::<f32>()
+                    + layer.gate.storage_bytes()
+                    + layer.up.storage_bytes()
+                    + layer.down.storage_bytes()
+            })
+            .sum::<usize>();
         self.token_embedding.storage_bytes()
             + layer_bytes
             + self.final_norm.len() * std::mem::size_of::<f32>()
@@ -728,8 +732,7 @@ fn linear(input: &[f32], weights: &QuantizedMatrix) -> Result<Vec<f32>, ModelErr
     for (input_index, input_value) in input.iter().copied().enumerate() {
         let row_start = input_index * weights.cols;
         for output_index in 0..weights.cols {
-            output[output_index] += input_value
-                * weights.values[row_start + output_index] as f32;
+            output[output_index] += input_value * weights.values[row_start + output_index] as f32;
         }
     }
     for (value, scale) in output.iter_mut().zip(weights.scales.iter()) {
