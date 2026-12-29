@@ -481,7 +481,7 @@ mod tests {
     }
 
     #[test]
-    fn persisted_ledger_replays_affect_and_personality() {
+    fn persisted_ledger_replays_affect_personality_and_hippocampal_index() {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -490,21 +490,76 @@ mod tests {
             "ego-pecp-replay-{}-{unique}.jsonl",
             std::process::id()
         ));
-        let original = {
+        let (original, original_hippocampus) = {
             let mut pecp = PecpCore::open_file(&path, 100).unwrap();
-            for index in 0..12 {
-                pecp.process_experience(experience(&format!("e{index}"), index + 1))
-                    .unwrap();
+            for index in 0..24 {
+                let mut item = experience(&format!("e{index}"), index + 1);
+                item.domain_tags = if index % 3 == 0 {
+                    vec!["reasoning".into(), "mathematics".into()]
+                } else {
+                    vec!["reasoning".into(), "planning".into()]
+                };
+                item.actual_outcome_valence = if index % 4 == 0 { -0.7 } else { 0.7 };
+                item.context.expected_outcome_valence = 0.2;
+                pecp.process_experience(item).unwrap();
             }
-            pecp.snapshot()
+            (pecp.snapshot(), pecp.hippocampal_snapshot())
         };
         {
             let restored = PecpCore::open_file(&path, 100).unwrap();
-            assert_eq!(restored.record_count(), 12);
+            assert_eq!(restored.record_count(), 24);
             assert_eq!(restored.snapshot(), original);
+            assert_eq!(restored.hippocampal_snapshot(), original_hippocampus);
             assert!(restored.verify_memory().is_ok());
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn reliable_forecast_misses_raise_metacognitive_monitoring_need() {
+        let mut pecp = PecpCore::in_memory(20).unwrap();
+        let mut item = experience("overconfident", 1_000);
+        item.context.expected_outcome_valence = 0.95;
+        item.context.forecast_confidence = 0.98;
+        item.actual_outcome_valence = -0.95;
+        item.event.outcome_confidence = 1.0;
+        pecp.process_experience(item).unwrap();
+
+        let meta = pecp.snapshot().state.neuro.metacognition;
+        assert!(meta.confidence_bias > 0.0);
+        assert!(meta.confidence_calibration_error > 0.5);
+        assert!(meta.self_monitoring_need > 0.5);
+        assert!(meta.observations == 1);
+    }
+
+    #[test]
+    fn hippocampal_replay_and_semantic_consolidation_are_connected() {
+        let mut pecp = PecpCore::in_memory(200).unwrap();
+        for index in 0..20 {
+            let mut item = experience(&format!("episode-{index}"), index + 1);
+            item.domain_tags = vec!["shared-domain".into()];
+            item.event.novelty = 0.9;
+            item.event.information_gain = 0.9;
+            item.actual_outcome_valence = if index % 2 == 0 { -0.5 } else { 0.7 };
+            pecp.process_experience(item).unwrap();
+        }
+        let before = pecp.hippocampal_snapshot();
+        assert!(before.working_traces > 0);
+        assert!(before.episodic_traces > 0);
+        assert!(before.semantic_concepts > 0);
+
+        let mut next = experience("episode-next", 21);
+        next.domain_tags = vec!["shared-domain".into()];
+        let result = pecp.process_experience(next).unwrap();
+        match result {
+            ExperienceProcessResult::Applied { memory, .. } => {
+                assert!(memory.matched_records > 0);
+                assert!(memory.confidence > 0.0);
+            }
+            ExperienceProcessResult::Duplicate { .. } => panic!("unexpected duplicate"),
+        }
+        let after = pecp.hippocampal_snapshot();
+        assert!(after.last_replay_count > 0);
     }
 
     #[test]
