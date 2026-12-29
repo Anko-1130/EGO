@@ -1669,6 +1669,7 @@ pub fn build_plan(goal: &str, constraints: &[String]) -> Plan {
     }
 }
 
+#[cfg(test)]
 pub fn analyze(input: &str, history: &[String], learning: &LearningState) -> CognitiveResult {
     analyze_with_memory(input, history, &[], learning)
 }
