@@ -273,14 +273,17 @@ where
         if classification.scope == ResourceScope::Unknown {
             return Err(GateError::UnknownOwnership);
         }
-        if matches!(
-            classification.scope,
-            ResourceScope::UserPrivate | ResourceScope::ThirdPartyPrivate
-        ) && classification
-            .owner_id
-            .as_ref()
-            .map(|owner| owner.trim().is_empty())
-            .unwrap_or(true)
+        let public_or_owned_read = request.action == OperationAction::Read
+            && matches!(
+                classification.scope,
+                ResourceScope::Public | ResourceScope::EgoOwned
+            );
+        if !public_or_owned_read
+            && classification
+                .owner_id
+                .as_ref()
+                .map(|owner| owner.trim().is_empty())
+                .unwrap_or(true)
         {
             return Err(GateError::MissingOwnerIdentity);
         }
@@ -294,12 +297,6 @@ where
         } else {
             false
         };
-
-        let public_or_owned_read = request.action == OperationAction::Read
-            && matches!(
-                classification.scope,
-                ResourceScope::Public | ResourceScope::EgoOwned
-            );
 
         let mut consent_challenge_id = None;
         if !public_or_owned_read {
@@ -684,6 +681,25 @@ mod tests {
             gateway.execute(modify),
             Err(GateError::OwnerConsentRequired)
         );
+    }
+
+    #[test]
+    fn autonomous_drive_cannot_modify_or_delete_resources() {
+        let authority = TestAuthority::new(ResourceScope::Public);
+        let mut gateway = gateway(authority, TestExecutor::default());
+        assert_eq!(
+            gateway.execute(request(OperationAction::Modify, true)),
+            Err(GateError::AutonomousDriveCannotMutate)
+        );
+    }
+
+    #[test]
+    fn explicit_user_command_requires_authenticated_intent() {
+        let authority = TestAuthority::new(ResourceScope::Public);
+        let mut gateway = gateway(authority, TestExecutor::default());
+        let mut read = request(OperationAction::Read, true);
+        read.initiator = ExecutionInitiator::ExplicitUserCommand;
+        assert_eq!(gateway.execute(read), Err(GateError::UserIntentNotVerified));
     }
 
     #[test]
