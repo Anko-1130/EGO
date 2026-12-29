@@ -771,11 +771,7 @@ pub fn parse_with_context_and_memory(
                         existing.2 = "conversation_context".into();
                     }
                 } else {
-                    antecedent_candidates.push((
-                        value,
-                        score,
-                        "conversation_context".into(),
-                    ));
+                    antecedent_candidates.push((value, score, "conversation_context".into()));
                 }
             }
         }
@@ -808,11 +804,7 @@ pub fn parse_with_context_and_memory(
                         existing.2 = "persistent_user_memory".into();
                     }
                 } else {
-                    antecedent_candidates.push((
-                        value,
-                        score,
-                        "persistent_user_memory".into(),
-                    ));
+                    antecedent_candidates.push((value, score, "persistent_user_memory".into()));
                 }
             }
         }
@@ -1990,11 +1982,7 @@ mod tests {
         assert_eq!(parsed.references[0].source, "persistent_user_memory");
 
         let history = vec!["user: PATHOSは認知制御機構です。".to_owned()];
-        let with_dialogue = parse_with_context_and_memory(
-            "それは重要です。",
-            &history,
-            &memory,
-        );
+        let with_dialogue = parse_with_context_and_memory("それは重要です。", &history, &memory);
         assert_eq!(with_dialogue.references[0].antecedent, "PATHOS");
         assert_eq!(with_dialogue.references[0].source, "conversation_context");
     }
