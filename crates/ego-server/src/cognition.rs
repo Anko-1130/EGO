@@ -28,6 +28,8 @@ pub struct ReasoningControl {
     pub cognitive_load: f32,
     /// Precision/gain assigned to incoming evidence.
     pub attention_precision: f32,
+    /// Error in PATHOS's forecast of its own predictive accuracy.
+    pub self_model_error: f32,
 }
 
 fn drive_strength(drives: &[pathos::Drive], kind: DriveKind) -> f32 {
@@ -231,6 +233,7 @@ pub fn build_system_prompt(
         prediction_error: neuro.precision_weighted_surprise,
         cognitive_load: neuro.homeostasis.cognitive_load,
         attention_precision: neuro.modulators.attention_precision,
+        self_model_error: neuro.predictive.self_model.absolute_error,
     };
 
     let drives = snapshot
@@ -319,7 +322,7 @@ openness={:.3}, persistence={:.3}, caution={:.3}, deliberation={:.3}, frustratio
 PECP self-monitoring:
 observations={}, outcome_accuracy={:.3}, risk_calibration={:.3}, confidence_calibration_error={:.3}, metacognitive_confidence={:.3}
 PATHOS regulation:
-self_monitoring_need={:.3}, prediction_error={:.3}, cognitive_load={:.3}, attention_precision={:.3}
+self_monitoring_need={:.3}, prediction_error={:.3}, self_model_calibration_error={:.3}, cognitive_load={:.3}, attention_precision={:.3}
 PECP memory:
 working_traces={}, episodic_traces={}, semantic_concepts={}, memory_confidence={:.3}
 Experience ledger records: {}
@@ -366,6 +369,7 @@ Epistemic next-step agenda (advisory priorities, not completed actions):
         assessment.metacognitive_confidence,
         neuro.metacognition.self_monitoring_need,
         neuro.precision_weighted_surprise,
+        neuro.predictive.self_model.absolute_error,
         neuro.homeostasis.cognitive_load,
         neuro.modulators.attention_precision,
         hippocampus.working_traces,
