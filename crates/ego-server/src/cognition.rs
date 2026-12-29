@@ -215,6 +215,8 @@ PATHOS effective channels:
 curiosity={:.3}, boredom={:.3}, alarm={:.3}, frustration={:.3}, satisfaction={:.3}, anticipation={:.3}
 Higher-order control signals:
 wonder={:.3}, awe_like={:.3}, determination={:.3}, relief={:.3}, epistemic_humility={:.3}, cognitive_tension={:.3}
+Social-affective regulation:
+empathic_resonance={:.3}, care_motivation={:.3}, interpersonal_caution={:.3}
 Internal drive candidates: {}
 Personality dispositions (slow, evidence-gated):
 openness={:.3}, persistence={:.3}, caution={:.3}, deliberation={:.3}, frustration_tolerance={:.3}, emotional_reactivity={:.3}
@@ -237,6 +239,9 @@ Candidate hypotheses (descriptive associations only; not causal laws):
         complexes.relief,
         complexes.epistemic_humility,
         complexes.cognitive_tension,
+        complexes.empathic_resonance,
+        complexes.care_motivation,
+        complexes.interpersonal_caution,
         drives,
         traits.openness,
         traits.persistence,
