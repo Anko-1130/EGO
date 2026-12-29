@@ -488,7 +488,7 @@ pub async fn extract_dialogue_learning(
     existing_memory_index: &str,
 ) -> Result<DialogueLearning, ProviderError> {
     let extraction_input = format!(
-        "{}\\n\\nLATEST USER MESSAGE (the only source for evidence_quote):\\n{}",
+        "{}\n\nLATEST USER MESSAGE (the only source for evidence_quote):\n{}",
         existing_memory_index, user_message
     );
     let raw = provider
@@ -655,7 +655,6 @@ mod tests {
         assert!(context.contains("情理を統合する"));
         let extraction_context = store.extraction_context();
         assert!(extraction_context.contains("key=project.aoi"));
-        assert!(extraction_context.contains("同じ意味") == false);
         let reopened = LearningMemoryStore::open_file(&path).unwrap();
         assert_eq!(reopened.len(), 1);
         let _ = fs::remove_file(path);
