@@ -696,6 +696,88 @@ mod tests {
         fs::remove_file(root).unwrap();
     }
 
+
+    #[test]
+    fn quantized_checkpoint_round_trip_is_smaller_and_generates_identically() {
+        let fp32_path = std::env::temp_dir().join(format!(
+            "aoi-native-q8-source-{}.aoi",
+            std::process::id()
+        ));
+        let q8_path = std::env::temp_dir().join(format!(
+            "aoi-native-q8-output-{}.aoiq8",
+            std::process::id()
+        ));
+        let tokenizer = BpeTokenizer::byte_level();
+        let model = NativeTransformer::new(
+            ModelConfig {
+                vocab_size: 258,
+                hidden_size: 16,
+                num_layers: 1,
+                num_heads: 2,
+                intermediate_size: 32,
+                max_seq_len: 16,
+                rms_norm_epsilon: 1.0e-5,
+            },
+            901,
+        )
+        .unwrap();
+        let expected_model = model.quantized_inference().unwrap();
+        let generation = crate::GenerationConfig {
+            max_new_tokens: 5,
+            temperature: 0.0,
+            stop_at_eos: false,
+            ..crate::GenerationConfig::default()
+        };
+        let expected = expected_model.generate(&[1, 7, 23], &generation).unwrap();
+
+        save_checkpoint(&fp32_path, &model, &tokenizer).unwrap();
+        save_quantized_checkpoint(&q8_path, &model, &tokenizer).unwrap();
+        let (loaded, loaded_tokenizer) = load_quantized_checkpoint(&q8_path).unwrap();
+        let actual = loaded.generate(&[1, 7, 23], &generation).unwrap();
+        assert_eq!(tokenizer.encode("AOI"), loaded_tokenizer.encode("AOI"));
+        assert_eq!(expected, actual);
+        assert!(
+            fs::metadata(&q8_path).unwrap().len() < fs::metadata(&fp32_path).unwrap().len(),
+            "Q8 checkpoint should be smaller than its FP32 source"
+        );
+
+        let (auto_loaded, _) = load_inference_checkpoint(&q8_path).unwrap();
+        assert_eq!(actual, auto_loaded.generate(&[1, 7, 23], &generation).unwrap());
+        let (from_fp32, _) = load_inference_checkpoint(&fp32_path).unwrap();
+        assert_eq!(expected, from_fp32.generate(&[1, 7, 23], &generation).unwrap());
+        fs::remove_file(fp32_path).unwrap();
+        fs::remove_file(q8_path).unwrap();
+    }
+
+    #[test]
+    fn quantized_checkpoint_rejects_corruption_and_unknown_int8_minimum() {
+        let path = std::env::temp_dir().join(format!(
+            "aoi-native-q8-corrupt-{}.aoiq8",
+            std::process::id()
+        ));
+        let tokenizer = BpeTokenizer::byte_level();
+        let model = NativeTransformer::new(
+            ModelConfig {
+                vocab_size: 258,
+                hidden_size: 16,
+                num_layers: 1,
+                num_heads: 2,
+                intermediate_size: 32,
+                max_seq_len: 16,
+                rms_norm_epsilon: 1.0e-5,
+            },
+            902,
+        )
+        .unwrap();
+        save_quantized_checkpoint(&path, &model, &tokenizer).unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        let corrupt_index = bytes.len() - 9;
+        bytes[corrupt_index] ^= 0x20;
+        fs::write(&path, bytes).unwrap();
+        assert!(load_quantized_checkpoint(&path).is_err());
+        fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn checkpoint_rejects_modified_bytes() {
         let root =
