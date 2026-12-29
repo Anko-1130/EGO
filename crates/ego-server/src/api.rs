@@ -409,7 +409,10 @@ pub(crate) async fn feedback(
         let mut learning = state.native_learning.lock().map_err(|_| {
             api_error(StatusCode::INTERNAL_SERVER_ERROR, "推論学習状態のロックに失敗しました。")
         })?;
-        learning.observe("response_quality", request.rating > 0);
+        learning.observe_strategy("response_composition", request.rating > 0);
+        if request.rating < 0 {
+            learning.record_failure("response_composition", "negative_feedback");
+        }
         learning.persist().map_err(|_| {
             api_error(StatusCode::INTERNAL_SERVER_ERROR, "推論学習状態を保存できませんでした。")
         })?;
@@ -469,6 +472,15 @@ pub(crate) async fn plan_outcome(
     })?;
     plans.record_outcome(&request.plan_id, request.step_id, request.succeeded, &request.result)
         .map_err(|_| api_error(StatusCode::CONFLICT, "計画ステップの依存条件または結果が不正です。"))?;
+    drop(plans);
+    let mut learning = state.native_learning.lock().map_err(|_| {
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "推論学習状態のロックに失敗しました。")
+    })?;
+    learning.observe_strategy("plan_execution", request.succeeded);
+    if !request.succeeded { learning.record_failure("plan_execution", "reported_failure"); }
+    learning.persist().map_err(|_| {
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "計画学習状態を保存できませんでした。")
+    })?;
     Ok(Json(PlanOutcomeResponse {
         recorded: true,
         status: if request.succeeded { "user_reported_success" } else { "user_reported_failure" },
