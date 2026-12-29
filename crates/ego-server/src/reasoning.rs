@@ -266,7 +266,6 @@ pub fn generate(
     (reply, telemetry)
 }
 
-
 fn extract_recalled_memory_items(memory_context: &str) -> Vec<String> {
     memory_context
         .lines()
