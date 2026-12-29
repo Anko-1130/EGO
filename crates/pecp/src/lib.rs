@@ -30,6 +30,9 @@ pub use ledger::{
     MemoryRecallStats,
 };
 pub use memory::{AssociativeMemory, MemoryRecall, RecalledExperience};
-pub use memory_access::{MemoryAccessAction, MemoryAccessController, MemoryAccessError, MemoryAccessPermit, MemoryConsentChallenge};
+pub use memory_access::{
+    MemoryAccessAction, MemoryAccessController, MemoryAccessError, MemoryAccessPermit,
+    MemoryConsentChallenge,
+};
 pub use reflection::{SelfAssessment, SelfReflection};
 pub use runtime::{ExecutionAndLearning, ExecutionExperiencePlan, PecpRuntime, RuntimePlanError};
