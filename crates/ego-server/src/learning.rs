@@ -32,7 +32,12 @@ const EXTRACTION_PROMPT: &str = r#"あなたはAOIの継続学習アダプター
     "learnability": 0.0,
     "information_gap": 0.0,
     "learning_progress": 0.0,
-    "task_value": 0.0
+    "task_value": 0.0,
+    "observed_distress": 0.0,
+    "vulnerability": 0.0,
+    "consequence_severity": 0.0,
+    "social_evidence_confidence": 0.0,
+    "interaction_relevance": 0.0
   },
   "memories": [
     {
@@ -51,6 +56,7 @@ const EXTRACTION_PROMPT: &str = r#"あなたはAOIの継続学習アダプター
 抽出ルール:
 - domain_tagsは発話の実際の主題を表す。曖昧な場合は空配列にする。
 - signalsは発話の文脈を表す0〜1の推定値。実際に観測されていない成功・失敗・結果・真偽・危険性は捏造しない。ユーザーの質問を失敗や不満と決めつけない。明確な進捗・障害・緊急性が読み取れない場合は低い値にする。
+- 社会情緒の5項目は、発話に明確な根拠がある場合だけ評価する。observed_distressは本人または明示的に言及された相手の苦痛表現、vulnerabilityは文面に明示された脆弱な状況、consequence_severityは実際に述べられた影響の重大さ、social_evidence_confidenceはその表現を正しく読み取れた確かさ、interaction_relevanceは現在の返答に関係する度合いを表す。短い発話、ぶっきらぼうな文体、単なる否定、技術的な障害だけから苦痛・脆弱性を推測しない。根拠がなければ必ずすべて0にする。これらは相手の内面を断定する値ではなく、返答の配慮度を調整する弱い手掛かりである。
 - memoriesには、今後の会話で再利用価値のある安定した好み、長期目標、継続中プロジェクトの仕様・決定、ユーザーが教えた知識・定義、明示的な訂正だけを最大8件抽出する。
 - 一度聞いただけで保持する価値がある情報は、明示されていれば原子的に記憶する。単なる質問、雑談、推測、AI自身が作った説明、仮説、未確定の提案は記憶しない。
 - explicitly_statedは、内容が最新のユーザー発話に明確に書かれている場合だけtrueにする。evidence_quoteには根拠となる短い連続引用を元発話から完全一致で転記する。引用が取れない場合は記憶候補を出さない。
@@ -119,6 +125,16 @@ pub struct DialogueSignals {
     pub information_gap: f32,
     pub learning_progress: f32,
     pub task_value: f32,
+    #[serde(default)]
+    pub observed_distress: f32,
+    #[serde(default)]
+    pub vulnerability: f32,
+    #[serde(default)]
+    pub consequence_severity: f32,
+    #[serde(default)]
+    pub social_evidence_confidence: f32,
+    #[serde(default)]
+    pub interaction_relevance: f32,
 }
 
 impl Default for DialogueSignals {
@@ -136,6 +152,11 @@ impl Default for DialogueSignals {
             information_gap: 0.5,
             learning_progress: 0.0,
             task_value: 0.65,
+            observed_distress: 0.0,
+            vulnerability: 0.0,
+            consequence_severity: 0.0,
+            social_evidence_confidence: 0.0,
+            interaction_relevance: 0.0,
         }
     }
 }
@@ -156,6 +177,14 @@ impl DialogueSignals {
             (&mut self.information_gap, defaults.information_gap),
             (&mut self.learning_progress, defaults.learning_progress),
             (&mut self.task_value, defaults.task_value),
+            (&mut self.observed_distress, defaults.observed_distress),
+            (&mut self.vulnerability, defaults.vulnerability),
+            (&mut self.consequence_severity, defaults.consequence_severity),
+            (
+                &mut self.social_evidence_confidence,
+                defaults.social_evidence_confidence,
+            ),
+            (&mut self.interaction_relevance, defaults.interaction_relevance),
         ] {
             if !value.is_finite() {
                 *value = fallback;
@@ -688,6 +717,24 @@ mod tests {
             importance: 0.9,
             explicitly_stated: true,
         }
+    }
+
+    #[test]
+    fn social_affect_inputs_are_finite_and_bounded() {
+        let mut signals = DialogueSignals::default();
+        signals.observed_distress = 2.0;
+        signals.vulnerability = f32::NAN;
+        signals.consequence_severity = -1.0;
+        signals.social_evidence_confidence = 1.5;
+        signals.interaction_relevance = 0.75;
+
+        signals.sanitize();
+
+        assert_eq!(signals.observed_distress, 1.0);
+        assert_eq!(signals.vulnerability, 0.0);
+        assert_eq!(signals.consequence_severity, 0.0);
+        assert_eq!(signals.social_evidence_confidence, 1.0);
+        assert_eq!(signals.interaction_relevance, 0.75);
     }
 
     #[test]
