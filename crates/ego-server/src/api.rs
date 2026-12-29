@@ -110,7 +110,7 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<HealthRes
     };
     Json(HealthResponse {
         status: "ok",
-        engine: "EGO",
+        engine: "AOI",
         assistant: "AOI",
         provider_configured: state.provider.is_some(),
         model,
@@ -125,7 +125,7 @@ pub(crate) async fn chat(
     let provider = state.provider.as_ref().ok_or_else(|| {
         api_error(
             StatusCode::SERVICE_UNAVAILABLE,
-            "推論プロバイダーが未設定です。EGO_LLM_API_KEY と EGO_LLM_MODEL を設定してください。",
+            "推論プロバイダーが未設定です。AOI_API_KEY と AOI_MODEL を設定してください。",
         )
     })?;
 
@@ -365,7 +365,7 @@ mod tests {
 
     #[tokio::test]
     async fn health_reports_missing_provider_without_faking_chat_readiness() {
-        let root = std::env::temp_dir().join(format!("ego-health-{}", Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("aoi-health-{}", Uuid::new_v4()));
         let state = Arc::new(AppState {
             provider: None,
             reasoning_policy: ReasoningPolicy::Auto,
