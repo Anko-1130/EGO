@@ -884,8 +884,10 @@ mod tests {
     #[test]
     fn ambiguous_japanese_de_particle_is_not_hidden() {
         let result = analyze("研究者は実験室で装置を使う。", &[]);
-        assert!(result.ambiguities.iter().any(|item| item.kind == AmbiguityKind::CaseAttachment));
-        assert!(result.ambiguities[0].alternatives.len() >= 2 || !result.ambiguities.is_empty());
+        let case_ambiguity = result.ambiguities.iter()
+            .find(|item| item.kind == AmbiguityKind::CaseAttachment)
+            .expect("で particle ambiguity");
+        assert!(case_ambiguity.alternatives.len() >= 2);
     }
 
     #[test]
