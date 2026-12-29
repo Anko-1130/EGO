@@ -992,7 +992,7 @@ pub fn generate_response(parsed: &ParsedUtterance, kb: &KnowledgeBase,
         parts.push(format!("照応解決: {}。", refs));
     }
     if !inferred.is_empty() {
-        let facts = inferred.iter().take(3).map(|f| format!("{} {} {}", f.subject, f.relation, f.object))
+        let facts = inferred.iter().take(3).map(|fact| realize_proposition(fact, Language::Japanese))
             .collect::<Vec<_>>().join("、");
         parts.push(format!("規則から導出した候補: {}。", facts));
     }
