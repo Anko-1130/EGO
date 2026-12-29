@@ -280,7 +280,8 @@ mod tests {
         ).unwrap();
         save_checkpoint(&root, &model, &tokenizer).unwrap();
         let mut bytes = fs::read(&root).unwrap();
-        bytes[bytes.len() - 9] ^= 0x40;
+        let corrupt_index = bytes.len() - 9;
+        bytes[corrupt_index] ^= 0x40;
         fs::write(&root, bytes).unwrap();
         assert!(load_checkpoint(&root).is_err());
         fs::remove_file(root).unwrap();
