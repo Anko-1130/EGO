@@ -105,6 +105,7 @@ impl From<DynamicsError> for EngineError {
 
 /// Stateful PATHOS pipeline. The engine is deterministic for a fixed event
 /// sequence, configuration, and initial state.
+#[derive(Clone)]
 pub struct AffectEngine {
     state: AffectState,
     appraisal: AppraisalEngine,
