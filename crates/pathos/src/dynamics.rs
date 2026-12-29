@@ -1,5 +1,5 @@
 use crate::appraisal::AppraisalResult;
-use crate::model::{lerp, AffectState, EmotionChannels};
+use crate::model::{finite_unit, lerp, AffectState, EmotionChannels};
 
 #[derive(Debug, Clone, Copy)]
 pub struct DynamicsConfig {
