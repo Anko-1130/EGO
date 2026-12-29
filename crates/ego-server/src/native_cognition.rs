@@ -938,7 +938,23 @@ pub fn build_plan(goal: &str, constraints: &[String]) -> Plan {
 }
 
 pub fn analyze(input: &str, history: &[String], learning: &LearningState) -> CognitiveResult {
-    let parsed = parse_with_context(input, history);
+    let mut parsed = parse_with_context(input, history);
+    // When accumulated feedback says coreference resolution is unreliable,
+    // prefer an unresolved pronoun over a potentially incorrect entity binding.
+    if learning.reliability("semantic_parse") < 0.35 {
+        for reference in parsed.references.clone() {
+            for clause in &mut parsed.clauses {
+                if clause.subject.as_deref() == Some(reference.antecedent.as_str()) {
+                    clause.subject = Some(reference.expression.clone());
+                }
+                if clause.object.as_deref() == Some(reference.antecedent.as_str()) {
+                    clause.object = Some(reference.expression.clone());
+                }
+            }
+        }
+        parsed.references.clear();
+        parsed.dependencies.retain(|arc| arc.role != DependencyRole::Coreference);
+    }
     let concepts = form_concepts(&parsed);
     let knowledge = extract_knowledge(&parsed);
     let mut inferred_facts = forward_chain(&knowledge, 64);
@@ -1255,6 +1271,15 @@ mod tests {
         for step in &plan.steps {
             assert!(step.depends_on.iter().all(|dependency| *dependency < step.id));
         }
+    }
+
+    #[test]
+    fn negative_semantic_feedback_disables_unreliable_coreference() {
+        let mut learning = LearningState::default();
+        for _ in 0..5 { learning.observe_strategy("semantic_parse", false); }
+        let result = analyze("It is stable.", &["user: The engine is efficient.".into()], &learning);
+        assert!(result.parsed.references.is_empty());
+        assert_eq!(result.parsed.clauses[0].subject.as_deref(), Some("It"));
     }
 
     #[test]
