@@ -612,6 +612,10 @@ impl ExperienceLedger {
         self.entries.iter().map(|entry| &entry.payload)
     }
 
+    pub fn contains_event_id(&self, event_id: &str) -> bool {
+        self.seen_ids.contains(event_id)
+    }
+
     pub fn head_hash(&self) -> &str {
         self.entries
             .last()
