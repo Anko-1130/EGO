@@ -380,7 +380,7 @@ fn append_context_section(
     }
 }
 
-fn extract_recalled_memory_items(memory_context: &str) -> Vec<String> {
+pub(crate) fn extract_recalled_memory_items(memory_context: &str) -> Vec<String> {
     memory_context
         .lines()
         .filter_map(|line| {
