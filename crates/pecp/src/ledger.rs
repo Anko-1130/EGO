@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const SCHEMA_VERSION: u16 = 1;
+const MAX_LEDGER_BYTES: u64 = 64 * 1024 * 1024;
 const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -516,7 +517,13 @@ impl FileJournal {
         let file_result = (|| {
             let mut bytes = Vec::new();
             match File::open(path) {
-                Ok(mut existing) => existing.read_to_end(&mut bytes).map_err(io_error)?,
+                Ok(mut existing) => {
+                    let file_size = existing.metadata().map_err(io_error)?.len();
+                    if file_size > MAX_LEDGER_BYTES {
+                        return Err(LedgerError::FileTooLarge);
+                    }
+                    existing.read_to_end(&mut bytes).map_err(io_error)?
+                },
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
                 Err(error) => return Err(io_error(error)),
             };
@@ -772,6 +779,7 @@ pub enum LedgerError {
     InvalidCapacity,
     CapacityExceeded,
     AlreadyLocked,
+    FileTooLarge,
     JournalPoisoned,
     TruncatedTail,
     InvalidEncoding,
@@ -937,6 +945,31 @@ mod tests {
         assert_eq!(
             ExperienceLedger::open_file(&path, 10).err(),
             Some(LedgerError::TruncatedTail)
+        );
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn oversized_ledger_is_rejected_before_reading() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "ego-pecp-oversized-{}-{unique}.jsonl",
+            std::process::id()
+        ));
+        let file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        file.set_len(MAX_LEDGER_BYTES + 1).unwrap();
+        drop(file);
+
+        assert_eq!(
+            ExperienceLedger::open_file(&path, 10).err(),
+            Some(LedgerError::FileTooLarge)
         );
         let _ = fs::remove_file(&path);
     }
