@@ -83,8 +83,14 @@ struct AdamW {
 impl AdamW {
     fn new(parameters: &[(String, crate::Tensor)]) -> Self {
         Self {
-            first_moment: parameters.iter().map(|(_, tensor)| vec![0.0; tensor.data().len()]).collect(),
-            second_moment: parameters.iter().map(|(_, tensor)| vec![0.0; tensor.data().len()]).collect(),
+            first_moment: parameters
+                .iter()
+                .map(|(_, tensor)| vec![0.0; tensor.data().len()])
+                .collect(),
+            second_moment: parameters
+                .iter()
+                .map(|(_, tensor)| vec![0.0; tensor.data().len()])
+                .collect(),
             step: 0,
         }
     }
@@ -118,7 +124,9 @@ impl AdamW {
             let mut values = tensor.data();
             let gradients = tensor.grad();
             if values.len() != gradients.len() {
-                return Err(TrainingError::InvalidConfig("optimizer gradient shape mismatch".into()));
+                return Err(TrainingError::InvalidConfig(
+                    "optimizer gradient shape mismatch".into(),
+                ));
             }
             for item in 0..values.len() {
                 let gradient = gradients[item] * clip_scale;
@@ -133,8 +141,8 @@ impl AdamW {
                 } else {
                     weight_decay
                 };
-                values[item] -= learning_rate
-                    * (first / (second.sqrt() + epsilon) + decay * values[item]);
+                values[item] -=
+                    learning_rate * (first / (second.sqrt() + epsilon) + decay * values[item]);
             }
             tensor.set_data(&values).map_err(ModelError::from)?;
         }
@@ -163,7 +171,9 @@ pub fn train_corpus(
         || !config.gradient_clip_norm.is_finite()
         || config.gradient_clip_norm <= 0.0
     {
-        return Err(TrainingError::InvalidConfig("training hyperparameters are invalid".into()));
+        return Err(TrainingError::InvalidConfig(
+            "training hyperparameters are invalid".into(),
+        ));
     }
     if tokenizer.vocab_size() != model.config().vocab_size {
         return Err(TrainingError::InvalidConfig(
@@ -205,7 +215,11 @@ pub fn train_corpus(
     let steps_per_epoch = examples.len();
     let planned_steps = steps_per_epoch
         .saturating_mul(config.epochs)
-        .min(if config.max_steps == 0 { usize::MAX } else { config.max_steps })
+        .min(if config.max_steps == 0 {
+            usize::MAX
+        } else {
+            config.max_steps
+        })
         .max(1);
     let mut rng = ShuffleRng(config.seed);
     let mut total_loss = 0.0f64;
@@ -283,10 +297,14 @@ pub fn evaluate_corpus(
     sequence_length: usize,
 ) -> Result<EvaluationReport, TrainingError> {
     if sequence_length == 0 || sequence_length > model.config().max_seq_len {
-        return Err(TrainingError::InvalidConfig("evaluation sequence length is outside model context".into()));
+        return Err(TrainingError::InvalidConfig(
+            "evaluation sequence length is outside model context".into(),
+        ));
     }
     if tokenizer.vocab_size() != model.config().vocab_size {
-        return Err(TrainingError::InvalidConfig("tokenizer vocabulary size must match model vocabulary size".into()));
+        return Err(TrainingError::InvalidConfig(
+            "tokenizer vocabulary size must match model vocabulary size".into(),
+        ));
     }
     let mut tokens = Vec::new();
     for line in corpus.lines() {
@@ -348,7 +366,8 @@ mod tests {
 
     #[test]
     fn trainer_updates_model_and_reports_finite_loss() {
-        let corpus = "AOIは独自の言語モデルを学習します。Transformerは次のトークンを予測します。\n".repeat(20);
+        let corpus = "AOIは独自の言語モデルを学習します。Transformerは次のトークンを予測します。\n"
+            .repeat(20);
         let tokenizer = BpeTokenizer::train(&corpus, 270).unwrap();
         let model = NativeTransformer::new(
             ModelConfig {
@@ -361,7 +380,8 @@ mod tests {
                 rms_norm_epsilon: 1.0e-5,
             },
             42,
-        ).unwrap();
+        )
+        .unwrap();
         let report = train_corpus(
             &model,
             &tokenizer,
@@ -373,7 +393,8 @@ mod tests {
                 max_steps: 2,
                 ..TrainingConfig::default()
             },
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(report.steps, 2);
         assert!(report.mean_loss.is_finite() && report.mean_loss > 0.0);
     }
