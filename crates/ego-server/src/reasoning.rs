@@ -72,9 +72,10 @@ pub struct ReasoningTelemetry {
 
 pub fn generate(
     policy: ReasoningPolicy,
-    system_context: &str,
+    _system_context: &str,
     history: &[StoredMessage],
     user_message: &str,
+    memory_context: &str,
     control: ReasoningControl,
     learning: &LearningState,
 ) -> (String, ReasoningTelemetry) {
@@ -85,7 +86,13 @@ pub fn generate(
         .rev()
         .map(|m| format!("{}: {}", m.role, truncate(&m.content, 400)))
         .collect();
-    let result = native_cognition::analyze(user_message, &history_text, learning);
+    let recalled_memories = extract_recalled_memory_items(memory_context);
+    let result = native_cognition::analyze_with_memory(
+        user_message,
+        &history_text,
+        &recalled_memories,
+        learning,
+    );
     let lexical_diversity = result
         .parsed
         .tokens
@@ -138,7 +145,7 @@ pub fn generate(
         ReasoningPolicy::Deep => true,
         ReasoningPolicy::Auto => score >= 3 || drive_triggered,
     };
-    let has_context = !system_context.trim().is_empty() || !history.is_empty();
+    let has_context = !history_text.is_empty() || !recalled_memories.is_empty();
     let mut reply = result.response;
     if deliberate
         && result.plan.is_none()
@@ -259,6 +266,24 @@ pub fn generate(
     (reply, telemetry)
 }
 
+
+fn extract_recalled_memory_items(memory_context: &str) -> Vec<String> {
+    memory_context
+        .lines()
+        .filter_map(|line| {
+            let entry = line.trim().strip_prefix("- [")?;
+            let (_, content) = entry.split_once("] ")?;
+            let content = content
+                .split_once(" (confidence ")
+                .map(|(value, _)| value)
+                .unwrap_or(content)
+                .trim();
+            (!content.is_empty() && content.len() <= 1_200).then(|| content.to_owned())
+        })
+        .take(12)
+        .collect()
+}
+
 fn bounded(value: f32) -> f32 {
     if value.is_finite() {
         value.clamp(0.0, 1.0)
@@ -290,11 +315,29 @@ mod tests {
             "",
             &[],
             "こんにちは",
+            "",
             control(),
             &LearningState::default(),
         );
         assert_eq!(telemetry.provider_calls, 0);
         assert!(telemetry.mode.starts_with("native_"));
+    }
+
+
+    #[test]
+    fn retrieved_user_memory_reaches_native_coreference_analysis() {
+        let history = vec![];
+        let memory = "PERSISTENT USER MEMORY\n- [project] AOIは独自の認知システムです。 (confidence 0.90, reinforced 2, source quote: AOIは独自の認知システムです。)\n";
+        let (_, telemetry) = generate(
+            ReasoningPolicy::Direct,
+            "",
+            &history,
+            "それは学習します。",
+            memory,
+            control(),
+            &LearningState::default(),
+        );
+        assert_eq!(telemetry.reference_count, 1);
     }
 
     #[test]
@@ -308,6 +351,7 @@ mod tests {
             "",
             &[],
             "計画を検証してください",
+            "",
             c,
             &LearningState::default(),
         );
