@@ -1,4 +1,4 @@
-use pathos_core::{AppraisalContext, EmotionChannels};
+use pathos::{AppraisalContext, EmotionChannels};
 
 use crate::ledger::{
     AffectVector, ExperienceInput, ExperienceLedger, ExperienceRecord, MemoryRecallStats,
@@ -239,7 +239,7 @@ fn affect_similarity(left: AffectVector, right: AffectVector) -> f32 {
 mod tests {
     use super::*;
     use crate::ledger::{ExperienceInput, ExperienceLedger, ExperienceRecord, MemoryRecallStats};
-    use pathos_core::{AffectEvent, AppraisalContext};
+    use pathos::{AffectEvent, AppraisalContext};
 
     fn input(id: &str, outcome: f32, tags: &[&str]) -> ExperienceInput {
         ExperienceInput {
