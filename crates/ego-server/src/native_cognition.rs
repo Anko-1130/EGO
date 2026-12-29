@@ -78,7 +78,7 @@ pub struct DependencyArc {
     pub role: DependencyRole,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ParsedUtterance {
     pub intent: Intent,
     pub language: Language,
