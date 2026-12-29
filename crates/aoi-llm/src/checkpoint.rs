@@ -1,0 +1,288 @@
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use crate::model::{ModelConfig, ModelError, NativeTransformer};
+use crate::tokenizer::BpeTokenizer;
+use crate::CHECKPOINT_FORMAT_VERSION;
+
+const MAGIC: &[u8; 8] = b"AOILLM01";
+const MAX_CHECKPOINT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_HEADER_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Serialize, Deserialize)]
+struct CheckpointHeader {
+    format_version: u32,
+    model_config: ModelConfig,
+    tokenizer: BpeTokenizer,
+    parameter_names: Vec<String>,
+    parameter_lengths: Vec<usize>,
+}
+
+#[derive(Debug)]
+pub enum CheckpointError {
+    Io(String),
+    Invalid(String),
+    Model(ModelError),
+    Tokenizer(String),
+}
+
+impl std::fmt::Display for CheckpointError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(message)
+            | Self::Invalid(message)
+            | Self::Tokenizer(message) => write!(f, "{message}"),
+            Self::Model(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for CheckpointError {}
+
+impl From<ModelError> for CheckpointError {
+    fn from(value: ModelError) -> Self {
+        Self::Model(value)
+    }
+}
+
+/// Persist model weights and tokenizer in one versioned, checksummed file.
+/// The temporary file is fsynced before the atomic rename.
+pub fn save_checkpoint(
+    path: impl AsRef<Path>,
+    model: &NativeTransformer,
+    tokenizer: &BpeTokenizer,
+) -> Result<(), CheckpointError> {
+    tokenizer.validate().map_err(|error| CheckpointError::Tokenizer(error.to_string()))?;
+    if tokenizer.vocab_size() != model.config().vocab_size {
+        return Err(CheckpointError::Invalid("tokenizer and model vocabulary sizes differ".into()));
+    }
+
+    let parameters = model.parameter_tensors();
+    let header = CheckpointHeader {
+        format_version: CHECKPOINT_FORMAT_VERSION,
+        model_config: model.config().clone(),
+        tokenizer: tokenizer.clone(),
+        parameter_names: parameters.iter().map(|(name, _)| name.clone()).collect(),
+        parameter_lengths: parameters.iter().map(|(_, tensor)| tensor.data().len()).collect(),
+    };
+    let encoded_header = serde_json::to_vec(&header)
+        .map_err(|error| CheckpointError::Invalid(format!("cannot serialize checkpoint header: {error}")))?;
+    if encoded_header.len() > MAX_HEADER_BYTES {
+        return Err(CheckpointError::Invalid("checkpoint header exceeds size limit".into()));
+    }
+
+    let total_weight_bytes: usize = parameters
+        .iter()
+        .map(|(_, tensor)| tensor.data().len().saturating_mul(4))
+        .sum();
+    let capacity = MAGIC.len()
+        .saturating_add(8)
+        .saturating_add(encoded_header.len())
+        .saturating_add(total_weight_bytes)
+        .saturating_add(8);
+    let mut bytes = Vec::with_capacity(capacity);
+    bytes.extend_from_slice(MAGIC);
+    bytes.extend_from_slice(&(encoded_header.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(&encoded_header);
+    for (_, tensor) in &parameters {
+        for value in tensor.data() {
+            if !value.is_finite() {
+                return Err(CheckpointError::Invalid("model contains non-finite parameters".into()));
+            }
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    let checksum = fnv1a64(&bytes);
+    bytes.extend_from_slice(&checksum.to_le_bytes());
+
+    if bytes.len() as u64 > MAX_CHECKPOINT_BYTES {
+        return Err(CheckpointError::Invalid("checkpoint exceeds maximum file size".into()));
+    }
+    let path = path.as_ref();
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(io_error)?;
+    }
+    let temporary = temporary_path(path);
+    let write_result = (|| {
+        let mut file = File::create(&temporary).map_err(io_error)?;
+        file.write_all(&bytes).map_err(io_error)?;
+        file.sync_all().map_err(io_error)?;
+        drop(file);
+        fs::rename(&temporary, path).map_err(io_error)?;
+        if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+            if let Ok(directory) = File::open(parent) {
+                let _ = directory.sync_all();
+            }
+        }
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    write_result
+}
+
+/// Load and validate a native checkpoint. No remote model registry is consulted.
+pub fn load_checkpoint(
+    path: impl AsRef<Path>,
+) -> Result<(NativeTransformer, BpeTokenizer), CheckpointError> {
+    let path = path.as_ref();
+    let metadata = fs::metadata(path).map_err(io_error)?;
+    if metadata.len() < 24 || metadata.len() > MAX_CHECKPOINT_BYTES {
+        return Err(CheckpointError::Invalid("checkpoint size is invalid".into()));
+    }
+    let mut file = File::open(path).map_err(io_error)?;
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.read_to_end(&mut bytes).map_err(io_error)?;
+    if &bytes[..8] != MAGIC {
+        return Err(CheckpointError::Invalid("checkpoint magic header is invalid".into()));
+    }
+    let stored_checksum = u64::from_le_bytes(
+        bytes[bytes.len() - 8..]
+            .try_into()
+            .map_err(|_| CheckpointError::Invalid("checkpoint checksum is truncated".into()))?,
+    );
+    if fnv1a64(&bytes[..bytes.len() - 8]) != stored_checksum {
+        return Err(CheckpointError::Invalid("checkpoint checksum mismatch".into()));
+    }
+
+    let header_length = u64::from_le_bytes(
+        bytes[8..16]
+            .try_into()
+            .map_err(|_| CheckpointError::Invalid("checkpoint header length is truncated".into()))?,
+    ) as usize;
+    if header_length > MAX_HEADER_BYTES || 16usize.saturating_add(header_length) > bytes.len() - 8 {
+        return Err(CheckpointError::Invalid("checkpoint header length is invalid".into()));
+    }
+    let header: CheckpointHeader = serde_json::from_slice(&bytes[16..16 + header_length])
+        .map_err(|error| CheckpointError::Invalid(format!("checkpoint header cannot be decoded: {error}")))?;
+    if header.format_version != CHECKPOINT_FORMAT_VERSION {
+        return Err(CheckpointError::Invalid(format!(
+            "unsupported checkpoint format version {}",
+            header.format_version
+        )));
+    }
+    header.model_config.validate()?;
+    header.tokenizer.validate().map_err(|error| CheckpointError::Tokenizer(error.to_string()))?;
+    if header.tokenizer.vocab_size() != header.model_config.vocab_size {
+        return Err(CheckpointError::Invalid("checkpoint tokenizer/model vocabulary mismatch".into()));
+    }
+
+    let model = NativeTransformer::new(header.model_config, 1)?;
+    let parameters = model.parameter_tensors();
+    let expected_names: Vec<String> = parameters.iter().map(|(name, _)| name.clone()).collect();
+    if header.parameter_names != expected_names
+        || header.parameter_lengths.len() != parameters.len()
+    {
+        return Err(CheckpointError::Invalid("checkpoint parameter layout differs from model architecture".into()));
+    }
+
+    let mut cursor = 16 + header_length;
+    let data_end = bytes.len() - 8;
+    let mut loaded = Vec::with_capacity(parameters.len());
+    for (index, (_, parameter)) in parameters.iter().enumerate() {
+        let length = header.parameter_lengths[index];
+        if length != parameter.data().len() {
+            return Err(CheckpointError::Invalid("checkpoint parameter tensor shape mismatch".into()));
+        }
+        let byte_length = length.checked_mul(4)
+            .ok_or_else(|| CheckpointError::Invalid("checkpoint tensor length overflow".into()))?;
+        let end = cursor.checked_add(byte_length)
+            .ok_or_else(|| CheckpointError::Invalid("checkpoint tensor offset overflow".into()))?;
+        if end > data_end {
+            return Err(CheckpointError::Invalid("checkpoint tensor data is truncated".into()));
+        }
+        let mut values = Vec::with_capacity(length);
+        for chunk in bytes[cursor..end].chunks_exact(4) {
+            let value = f32::from_le_bytes(chunk.try_into().unwrap());
+            if !value.is_finite() {
+                return Err(CheckpointError::Invalid("checkpoint contains non-finite model weights".into()));
+            }
+            values.push(value);
+        }
+        loaded.push(values);
+        cursor = end;
+    }
+    if cursor != data_end {
+        return Err(CheckpointError::Invalid("checkpoint has unexpected trailing weight data".into()));
+    }
+    model.set_parameters(&loaded)?;
+    Ok((model, header.tokenizer))
+}
+
+fn temporary_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".tmp-{}", std::process::id()));
+    PathBuf::from(name)
+}
+
+fn io_error(error: std::io::Error) -> CheckpointError {
+    CheckpointError::Io(format!("checkpoint I/O failed: {error}"))
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in bytes {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ModelConfig;
+
+    #[test]
+    fn checkpoint_round_trip_preserves_weights_and_tokenizer() {
+        let root = std::env::temp_dir().join(format!("aoi-native-{}.aoi", std::process::id()));
+        let corpus = "AOI独自LLM。日本語モデル。".repeat(20);
+        let tokenizer = BpeTokenizer::train(&corpus, 270).unwrap();
+        let model = NativeTransformer::new(
+            ModelConfig {
+                vocab_size: tokenizer.vocab_size(),
+                hidden_size: 16,
+                num_layers: 1,
+                num_heads: 2,
+                intermediate_size: 32,
+                max_seq_len: 16,
+                rms_norm_epsilon: 1.0e-5,
+            },
+            99,
+        ).unwrap();
+        let before = model.forward_logits(&tokenizer.encode("AOI")).unwrap();
+        save_checkpoint(&root, &model, &tokenizer).unwrap();
+        let (loaded, loaded_tokenizer) = load_checkpoint(&root).unwrap();
+        let after = loaded.forward_logits(&loaded_tokenizer.encode("AOI")).unwrap();
+        assert_eq!(tokenizer.encode("AOI"), loaded_tokenizer.encode("AOI"));
+        assert_eq!(before, after);
+        fs::remove_file(root).unwrap();
+    }
+
+    #[test]
+    fn checkpoint_rejects_modified_bytes() {
+        let root = std::env::temp_dir().join(format!("aoi-native-corrupt-{}.aoi", std::process::id()));
+        let tokenizer = BpeTokenizer::byte_level();
+        let model = NativeTransformer::new(
+            ModelConfig {
+                vocab_size: 258,
+                hidden_size: 16,
+                num_layers: 1,
+                num_heads: 2,
+                intermediate_size: 32,
+                max_seq_len: 16,
+                rms_norm_epsilon: 1.0e-5,
+            },
+            100,
+        ).unwrap();
+        save_checkpoint(&root, &model, &tokenizer).unwrap();
+        let mut bytes = fs::read(&root).unwrap();
+        bytes[bytes.len() - 9] ^= 0x40;
+        fs::write(&root, bytes).unwrap();
+        assert!(load_checkpoint(&root).is_err());
+        fs::remove_file(root).unwrap();
+    }
+}
