@@ -233,9 +233,7 @@ impl AffectState {
                 mixed.satisfaction.min(mixed.frustration) * (1.0 - confidence),
             ),
             productive_frustration: finite_unit(
-                mixed.frustration
-                    * mixed.curiosity
-                    * self.neuro.modulators.attention_precision,
+                mixed.frustration * mixed.curiosity * self.neuro.modulators.attention_precision,
             ),
             replan_pressure: finite_unit(mixed.frustration * mixed.boredom),
             consolidation_readiness: finite_unit(
