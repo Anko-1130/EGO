@@ -319,7 +319,7 @@ pub fn evaluate_corpus(
         return Err(TrainingError::InsufficientCorpus);
     }
     let mean_loss = (weighted_loss / tokens_evaluated as f64) as f32;
-    let perplexity = (mean_loss as f64).exp();
+    let perplexity = (mean_loss as f64).exp().min(f64::MAX);
     Ok(EvaluationReport {
         samples,
         tokens_evaluated,
