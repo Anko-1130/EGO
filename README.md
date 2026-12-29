@@ -40,7 +40,40 @@ EGO（Emergent Generative Organism）は、情と理を不可分の中核とし�
 
 web/ に黒基調・白アクセントのレスポンシブ対話UIを追加しました。PCは左側の会話履歴＋中央チャット、モバイルはスライド式履歴ドロワーへ切り替わります。ブラウザー内の会話履歴、会話検索、Enter送信、クイックプロンプト、PATHOS高次情動メトリクス表示に対応します。
 
-現時点ではフロントエンドとAPI契約までです。Rust HTTPサーバーとLLM推論プロバイダーはまだ接続していないため、Core未接続時に架空の返答は生成しません。API仕様と公開前のセキュリティ要件は web/README.md を参照してください。
+AOI対話ランタイムを追加し、Rust HTTPサーバー・OpenAI Chat Completions互換推論アダプター・永続会話ストア・PATHOS/PECP統合を接続しました。チャットは同一サーバーから配信され、推論プロバイダー未設定時は応答を捏造せず、明示的な未設定状態を返します。
+
+### AOI対話ランタイムの起動
+
+Rust stableで次を実行します。
+
+```bash
+export EGO_LLM_API_KEY="your-provider-api-key"
+export EGO_LLM_MODEL="your-chat-completions-model"
+# 互換APIを使う場合のみ変更。既定値は https://api.openai.com/v1
+export EGO_LLM_BASE_URL="https://api.openai.com/v1"
+cargo run -p ego-server
+```
+
+ブラウザーで `http://127.0.0.1:3030` を開きます。APIキーは環境変数だけで読み込み、ソースコード・ブラウザー・会話履歴へ保存しません。データは既定で `./data/` に保存されます。変更する場合は `EGO_DATA_DIR`、待受ポートを変える場合は `EGO_BIND_ADDRESS`（loopbackアドレス限定）、Webファイルの場所を変える場合は `EGO_WEB_DIR` を指定します。
+
+### 対話時の認知ループ
+
+1. 入力検証と会話IDの確認を行い、会話単位のロックで同一会話の同時ターンを直列化します。
+2. ユーザー発話を観測イベントとしてPATHOSへ渡し、PECPが連想記憶・海馬記憶・予測評価・情動状態・Driveを更新します。
+3. 現在の情動チャネル、高次情動制御信号、Drive、人格傾向、メタ認知評価、知識索引の要約をAOIの推論コンテキストへ注入します。
+4. 直近の会話履歴と新しい発話を、設定されたOpenAI Chat Completions互換プロバイダーへ送信します。
+5. 応答と情動テレメトリを会話ストアへ原子的に保存します。
+6. ユーザーが明示的に回答を評価した場合だけ、評価を独立した経験としてPECPへ記録します。モデル自身の自己採点は正解ラベルとして扱いません。
+
+ユーザー発話の観測記録では、正解・不正解や満足度を推定しません。回答評価も事実の正確性の証明ではなく、ユーザーが示した有用性フィードバックとして扱います。Web UIの評価操作は `POST /api/v1/feedback` に対応しています。
+
+### API
+
+- `GET /api/v1/health` — サーバー・推論設定・経験件数の状態
+- `POST /api/v1/chat` — `{ "conversation_id": null, "message": "..." }` を受け取り、`conversation_id`、`message_id`、`reply`、`affect` を返す
+- `POST /api/v1/feedback` — `{ "conversation_id": "...", "message_id": "...", "rating": 1 }`。ratingは `1` または `-1`
+
+詳細な設計境界、環境変数、セキュリティ上の制限は [AOI_CONVERSATIONAL_RUNTIME.md](docs/AOI_CONVERSATIONAL_RUNTIME.md) と [web/README.md](web/README.md) を参照してください。
 
 ## リポジトリ構成
 
