@@ -436,7 +436,7 @@ impl Tensor {
                 let mut source = vec![0.0; grad.len()];
                 for r in 0..cols {
                     for c in 0..rows {
-                        source[c * rows + r] = grad[r * rows + c];
+                        source[r * rows + c] = grad[c * cols + r];
                     }
                 }
                 accumulate(&parents[0], &source);
@@ -577,5 +577,26 @@ fn accumulate(parent: &Tensor, gradient: &[f32]) {
     debug_assert_eq!(node.grad.len(), gradient.len());
     for (target, value) in node.grad.iter_mut().zip(gradient.iter()) {
         *target += value;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transpose_backward_maps_rectangular_matrix_gradients_correctly() {
+        let input = Tensor::leaf(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 2, 3).unwrap();
+        let transposed = input.transpose().unwrap();
+        let loss = Tensor::cross_entropy(&transposed, &[0, 1, 0]).unwrap();
+        loss.backward().unwrap();
+        let gradient = input.grad();
+        assert_eq!(gradient.len(), 6);
+        assert!(gradient[0] < 0.0);
+        assert!(gradient[1] > 0.0);
+        assert!(gradient[2] < 0.0);
+        assert!(gradient[3] > 0.0);
+        assert!(gradient[4] < 0.0);
+        assert!(gradient[5] > 0.0);
     }
 }
