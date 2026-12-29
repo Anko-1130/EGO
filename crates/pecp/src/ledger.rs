@@ -3,7 +3,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use pathos_core::{AffectEvent, AppraisalContext, EmotionChannels};
+use pathos::{AffectEvent, AppraisalContext, EmotionChannels};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
