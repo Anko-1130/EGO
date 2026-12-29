@@ -449,7 +449,7 @@ pub fn load_inference_checkpoint(
 }
 
 fn append_i8_values(bytes: &mut Vec<u8>, values: &[i8]) -> Result<(), CheckpointError> {
-    if values.iter().any(|value| *value == i8::MIN) {
+    if values.contains(&i8::MIN) {
         return Err(CheckpointError::Invalid(
             "INT8 payload contains the reserved -128 value".into(),
         ));
@@ -583,7 +583,7 @@ fn read_i8_values(
 ) -> Result<Vec<i8>, CheckpointError> {
     let payload = read_payload(bytes, cursor, data_end, count)?;
     let values: Vec<i8> = payload.iter().map(|value| *value as i8).collect();
-    if values.iter().any(|value| *value == i8::MIN) {
+    if values.contains(&i8::MIN) {
         return Err(CheckpointError::Invalid(
             "quantized tensor contains the reserved -128 value".into(),
         ));
