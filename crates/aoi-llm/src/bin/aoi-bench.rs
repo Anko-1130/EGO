@@ -77,6 +77,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("parameters={parameter_count}");
     println!("fp32_parameter_bytes={}", parameter_count.saturating_mul(4));
     println!("checkpoint_bytes={checkpoint_bytes}");
+    println!("quantized_weight_bytes={}", model.weight_storage_bytes());
     println!("checkpoint_load_ms={checkpoint_load_ms:.3}");
     println!("inference_weights=INT8");
     println!("prompt_tokens={}", prompt_ids.len());
