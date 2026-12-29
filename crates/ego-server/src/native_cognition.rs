@@ -526,12 +526,12 @@ fn extract_english_triplet(text: &str) -> (Option<String>, Option<String>, Optio
                 "becomes" => "becomes",
                 _ => "is",
             };
-            return (Some(subject), Some(relation.into()), Some(words[i + 1..].join(" ")));
+            return (Some(clean_english_phrase(&subject)), Some(relation.into()), Some(clean_english_phrase(&words[i + 1..].join(" "))));
         }
     }
     if let Some(pos) = lower.iter().position(|w| w == "not") {
         if pos > 0 && pos + 1 < words.len() {
-            return (Some(words[..pos].join(" ")), Some("is".into()), Some(words[pos + 1..].join(" ")));
+            return (Some(clean_english_phrase(&words[..pos].join(" "))), Some("is".into()), Some(clean_english_phrase(&words[pos + 1..].join(" "))));
         }
     }
     (None, None, None)
@@ -588,6 +588,12 @@ fn extract_japanese_triplet(text: &str) -> (Option<String>, Option<String>, Opti
         }
     }
     (None, None, None)
+}
+
+fn clean_english_phrase(value: impl AsRef<str>) -> String {
+    value.as_ref().split_whitespace().map(|word|
+        word.trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '-'))
+        .filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 fn concept_id(label: &str) -> String {
@@ -1016,6 +1022,27 @@ mod tests {
     }
 
     #[test]
+    fn english_conditional_rules_are_extracted_and_applied() {
+        let parsed = parse("If rain is true then ground is wet.");
+        let kb = extract_knowledge(&parsed);
+        assert_eq!(kb.rules.len(), 1);
+        let fact = Proposition { subject: "rain".into(), relation: "is".into(),
+            object: "true".into(), negated: false, evidence: "Rain is true.".into() };
+        let result = forward_chain(&KnowledgeBase {
+            facts: vec![fact], rules: kb.rules, conjunctive_rules: Vec::new(),
+        }, 8);
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].object, "wet");
+    }
+
+    #[test]
+    fn japanese_anaphora_resolves_to_previous_clause_subject() {
+        let parsed = parse("AOIは認知機構です。それは学習します。");
+        assert_eq!(parsed.references.len(), 1);
+        assert_eq!(parsed.references[0].antecedent, "AOI");
+    }
+
+    #[test]
     fn concepts_keep_evidence_and_semantic_edges() {
         let parsed = parse("PATHOSは認知制御機構です。");
         let graph = form_concepts(&parsed);
@@ -1065,6 +1092,7 @@ mod tests {
                 premise_object: "human".into(), conclusion_subject: "$person".into(),
                 conclusion_relation: "is_a".into(), conclusion_object: "mortal".into(),
             }],
+            conjunctive_rules: Vec::new(),
         };
         let result = forward_chain(&kb, 8);
         assert_eq!(result.len(), 1);
