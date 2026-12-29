@@ -88,6 +88,11 @@ pub struct ParsedUtterance {
     pub dependencies: Vec<DependencyArc>,
     pub constraints: Vec<String>,
     pub goals: Vec<String>,
+    pub linguistic_morpheme_count: usize,
+    pub linguistic_bunsetsu_count: usize,
+    pub linguistic_frame_count: usize,
+    pub linguistic_ambiguity_count: usize,
+    pub linguistic_confidence: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -907,7 +912,7 @@ pub fn parse_with_context(input: &str, history: &[String]) -> ParsedUtterance {
     } else {
         Vec::new()
     };
-    ParsedUtterance {
+    let mut parsed = ParsedUtterance {
         intent,
         language,
         tokens,
@@ -916,7 +921,14 @@ pub fn parse_with_context(input: &str, history: &[String]) -> ParsedUtterance {
         dependencies,
         constraints,
         goals,
-    }
+        linguistic_morpheme_count: 0,
+        linguistic_bunsetsu_count: 0,
+        linguistic_frame_count: 0,
+        linguistic_ambiguity_count: 0,
+        linguistic_confidence: 0.0,
+    };
+    crate::lingua::enrich_native(&mut parsed, trimmed, history);
+    parsed
 }
 
 fn is_reference(value: &str) -> bool {
