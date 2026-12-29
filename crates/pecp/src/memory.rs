@@ -291,6 +291,7 @@ mod tests {
             input,
             input.context,
             affect,
+            AffectVector::from_channels(EmotionChannels::ZERO),
             MemoryRecallStats::default(),
             sequence,
         )
