@@ -53,6 +53,10 @@ pub struct ReasoningTelemetry {
     pub verification_pressure: f32,
     pub protection_pressure: f32,
     pub replanning_pressure: f32,
+    pub epistemic_pressure: f32,
+    pub self_monitoring_pressure: f32,
+    pub prediction_error_pressure: f32,
+    pub memory_confidence: f32,
     pub plan_valid: bool,
     pub parallel_analysis: bool,
     pub analysis_tracks: u8,
@@ -305,6 +309,10 @@ pub async fn generate(
             verification_pressure: control.verification,
             protection_pressure: control.protection,
             replanning_pressure: control.replanning,
+            epistemic_pressure: control.epistemic_pressure,
+            self_monitoring_pressure: control.self_monitoring_need,
+            prediction_error_pressure: control.prediction_error,
+            memory_confidence: control.memory_confidence,
             plan_valid,
             parallel_analysis: true,
             analysis_tracks: tracks,
@@ -332,6 +340,10 @@ fn direct_telemetry(score: u8, control: ReasoningControl) -> ReasoningTelemetry 
         verification_pressure: control.verification,
         protection_pressure: control.protection,
         replanning_pressure: control.replanning,
+        epistemic_pressure: control.epistemic_pressure,
+        self_monitoring_pressure: control.self_monitoring_need,
+        prediction_error_pressure: control.prediction_error,
+        memory_confidence: control.memory_confidence,
         plan_valid: false,
         parallel_analysis: false,
         analysis_tracks: 0,
@@ -582,6 +594,31 @@ mod tests {
     }
 
     #[test]
+    fn epistemic_pressure_and_metacognitive_error_escalate_reasoning() {
+        let unresolved = ReasoningControl {
+            epistemic_pressure: 0.82,
+            ..ReasoningControl::default()
+        };
+        assert!(drive_requests_deliberation(unresolved));
+        assert_eq!(selected_review_budget(unresolved), MAX_REVIEW_ROUNDS);
+
+        let calibration = ReasoningControl {
+            self_monitoring_need: 0.84,
+            prediction_error: 0.76,
+            ..ReasoningControl::default()
+        };
+        assert!(drive_requests_deliberation(calibration));
+        assert_eq!(selected_review_budget(calibration), MAX_REVIEW_ROUNDS);
+
+        let low_memory = ReasoningControl {
+            memory_confidence: 0.05,
+            cognitive_load: 0.5,
+            ..ReasoningControl::default()
+        };
+        assert!(drive_requests_deliberation(low_memory));
+    }
+
+    #[test]
     fn pathos_control_values_are_bounded_before_routing() {
         let control = bounded_control(ReasoningControl {
             exploration: f32::NAN,
@@ -591,6 +628,7 @@ mod tests {
             curiosity: f32::INFINITY,
             alarm: 0.8,
             cognitive_tension: 0.7,
+            ..ReasoningControl::default()
         });
         assert_eq!(control.exploration, 0.0);
         assert_eq!(control.verification, 1.0);
