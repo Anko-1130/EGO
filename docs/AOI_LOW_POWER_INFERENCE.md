@@ -10,7 +10,7 @@ The decode path uses:
 2. Symmetric, zero-point-free INT8 weight storage.
 3. One scale per output column for ordinary projection matrices.
 4. One scale per vocabulary row for the tied token embedding/output matrix.
-5. FP32 activations, normalization, attention, accumulation, and logits.
+5. Dynamically quantized INT8 activations and weights for projection dot products, with checked INT64 accumulation; normalization, attention softmax, residuals, activation scaling and logits remain FP32.
 6. Full cache rebuild when the context window rolls, preserving the previous sliding-window semantics rather than reusing stale hidden states that depended on evicted tokens.
 
 ## Quantization formula
@@ -29,7 +29,7 @@ The inference-only weight snapshot stores matrix values as one byte rather than 
 
 The AOIQ8V01 checkpoint stores weight payloads as signed INT8 values with FP32 scales and normalization parameters. The CLI can convert an existing FP32 checkpoint with the quantize command. Direct Q8 loading avoids constructing a full FP32 model at startup. Converting from an FP32 source still has a temporary FP32 loading/conversion peak; the direct Q8 path is the preferred route on memory-constrained devices.
 
-The current projection kernel converts INT8 values to FP32 during accumulation. It is weight-compressed inference, not a hardware-accelerated integer GEMM/DOT implementation. Consequently, lower memory traffic is plausible, but lower latency or battery consumption has not been measured or guaranteed.
+The current projection kernel dynamically quantizes each activation vector to symmetric INT8, multiplies INT8 activations by INT8 weights, and accumulates into checked INT64 scalar accumulators. Per-channel scales then restore FP32 outputs. This is a portable scalar integer-dot reference, not an ARM NEON or other hardware-accelerated SIMD implementation. Lower memory traffic or lower energy is plausible but has not been measured or guaranteed; activation quantization also adds work and can increase numerical drift.
 
 ## Correctness gates
 
@@ -56,7 +56,7 @@ A candidate is accepted only if it meets the project's predeclared quality floor
 
 ## Next compression stages
 
-1. Integer dot kernels: retain the current FP32-accumulation path as the correctness reference, then add platform-specific SIMD paths (for example ARM NEON) behind feature detection and equivalence tests.
+1. ARM NEON integer-dot kernel: retain the scalar INT8×INT8 / INT64 path as the correctness reference, then add runtime-detected SIMD paths (for example NEON widening multiply-accumulate) behind feature detection and equivalence tests. Avoid assuming SDOT support on older ARM cores.
 2. INT4 group-wise weights: group scales and zero-point policy; evaluate quality loss against Q8 and FP32 rather than assuming it is acceptable.
 3. KV-cache quantization: independently quantize keys and values with attention-quality and long-context regression tests.
 4. Architecture efficiency: grouped-query attention, low-rank factorization, structured sparsity, and MPS/tensor-network experiments. Each requires parameter, operation, quality, memory, latency, and energy comparisons.
