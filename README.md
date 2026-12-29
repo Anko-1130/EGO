@@ -88,6 +88,14 @@ cargo run -p aoi-llm --bin aoi-train -- quantize \\
 
 # 形式・サイズ・モデル構成の確認
 cargo run -p aoi-llm --bin aoi-train -- inspect ./models/aoi.aoiq8
+
+# 同じ検証コーパスでINT8モデルのLoss / Perplexityを測定
+cargo run -p aoi-llm --bin aoi-train -- evaluate-q8 \\
+  ./models/aoi.aoiq8 ./corpus/validation.txt
+
+# Q8モデルのロード時間・生成速度・重みサイズを測定
+cargo run -p aoi-llm --bin aoi-bench -- \\
+  ./models/aoi.aoiq8 "AOIの設計方針を説明してください。" 5 64
 \`\`\`
 
 会話JSONLでassistant応答だけを学習する場合は、各行を次の形式にします。
