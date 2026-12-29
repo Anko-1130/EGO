@@ -2,6 +2,7 @@ mod api;
 mod cognition;
 mod knowledge;
 mod learning;
+mod lingua;
 mod native_cognition;
 mod planner;
 mod reasoning;
