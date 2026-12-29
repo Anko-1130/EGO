@@ -13,3 +13,7 @@ serde_json = "1"
 [[bin]]
 name = "aoi-train"
 path = "src/bin/aoi-train.rs"
+
+[[bin]]
+name = "aoi-bench"
+path = "src/bin/aoi-bench.rs"
