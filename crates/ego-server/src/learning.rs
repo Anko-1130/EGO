@@ -572,7 +572,7 @@ pub async fn extract_dialogue_learning(
     model: &LocalLanguageModel,
     user_message: &str,
     existing_memory_index: &str,
-) -> Result<DialogueLearning, ProviderError> {
+) -> Result<DialogueLearning, InferenceError> {
     let extraction_input = format!(
         "{}\n\nLATEST USER MESSAGE (the only source for evidence_quote):\n{}",
         existing_memory_index, user_message
