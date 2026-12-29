@@ -12,6 +12,11 @@ pub struct SelfAssessment {
     pub evidence_confidence: f32,
     pub mean_prediction_error: f32,
     pub risk_calibration: f32,
+    pub confidence_calibration_error: f32,
+    /// Positive = systematic overconfidence; negative = underconfidence.
+    pub confidence_bias: f32,
+    pub outcome_accuracy: f32,
+    pub metacognitive_confidence: f32,
     pub learning_gain: f32,
     pub goal_progress: f32,
     pub estimated_personality: PersonalityTraits,
@@ -48,6 +53,10 @@ impl SelfReflection {
                 evidence_confidence: 0.0,
                 mean_prediction_error: 0.0,
                 risk_calibration: 0.5,
+                confidence_calibration_error: 0.0,
+                confidence_bias: 0.0,
+                outcome_accuracy: 0.5,
+                metacognitive_confidence: 0.0,
                 learning_gain: 0.0,
                 goal_progress: 0.0,
                 estimated_personality: PersonalityTraits::ego_seed(),
@@ -59,6 +68,9 @@ impl SelfReflection {
         let mut reliability_sum = 0.0;
         let mut prediction_error_sum = 0.0;
         let mut risk_calibration_sum = 0.0;
+        let mut confidence_error_sum = 0.0;
+        let mut confidence_bias_sum = 0.0;
+        let mut outcome_accuracy_sum = 0.0;
         let mut learning_gain_sum = 0.0;
         let mut progress_sum = 0.0;
 
@@ -80,6 +92,10 @@ impl SelfReflection {
                     .clamp(0.0, 1.0);
             let risk_error = (record.predicted_risk() - record.actual_risk()).abs();
             let risk_calibration = (1.0 - risk_error).clamp(0.0, 1.0);
+            let source_context = record.source_context();
+            let outcome_accuracy = (1.0 - prediction_error).clamp(0.0, 1.0);
+            let confidence_bias = source_context.forecast_confidence - outcome_accuracy;
+            let confidence_error = confidence_bias.abs();
             let learning_gain =
                 (event.novelty * event.information_gain * (0.35 + 0.65 * prediction_error))
                     .clamp(0.0, 1.0);
@@ -87,6 +103,9 @@ impl SelfReflection {
             reliability_sum += event.reliability;
             prediction_error_sum += prediction_error;
             risk_calibration_sum += risk_calibration;
+            confidence_error_sum += confidence_error;
+            confidence_bias_sum += confidence_bias;
+            outcome_accuracy_sum += outcome_accuracy;
             learning_gain_sum += learning_gain;
             progress_sum += event.progress;
 
@@ -206,11 +225,19 @@ impl SelfReflection {
             anticipation: (feedback[5] / count).clamp(0.0, 1.0),
         };
 
+        let confidence_calibration_error =
+            (confidence_error_sum / count).clamp(0.0, 1.0);
         SelfAssessment {
             sample_count,
             evidence_confidence,
             mean_prediction_error: (prediction_error_sum / count).clamp(0.0, 1.0),
             risk_calibration: (risk_calibration_sum / count).clamp(0.0, 1.0),
+            confidence_calibration_error,
+            confidence_bias: (confidence_bias_sum / count).clamp(-1.0, 1.0),
+            outcome_accuracy: (outcome_accuracy_sum / count).clamp(0.0, 1.0),
+            metacognitive_confidence: (evidence_confidence
+                * (1.0 - confidence_calibration_error))
+                .clamp(0.0, 1.0),
             learning_gain: (learning_gain_sum / count).clamp(0.0, 1.0),
             goal_progress: (progress_sum / count).clamp(0.0, 1.0),
             estimated_personality,
@@ -334,6 +361,28 @@ mod tests {
         assert!(assessment.ready_for_consolidation);
         assert!(assessment.sample_count >= 8);
         assert!(assessment.estimated_personality.caution < 0.85);
+    }
+
+    #[test]
+    fn reflection_distinguishes_overconfidence_from_underconfidence() {
+        let mut confident_but_wrong = input("overconfident", 1);
+        confident_but_wrong.context.forecast_confidence = 0.98;
+        confident_but_wrong.context.expected_outcome_valence = 0.9;
+        confident_but_wrong.actual_outcome_valence = -0.9;
+        let over = SelfReflection::default()
+            .evaluate(&[make_record(&confident_but_wrong, 0)]);
+        assert!(over.confidence_bias > 0.0);
+        assert!(over.confidence_calibration_error > 0.5);
+        assert!(over.metacognitive_confidence < over.evidence_confidence);
+
+        let mut uncertain_but_right = input("underconfident", 2);
+        uncertain_but_right.context.forecast_confidence = 0.1;
+        uncertain_but_right.context.expected_outcome_valence = 0.8;
+        uncertain_but_right.actual_outcome_valence = 0.8;
+        let under = SelfReflection::default()
+            .evaluate(&[make_record(&uncertain_but_right, 0)]);
+        assert!(under.confidence_bias < 0.0);
+        assert!(under.outcome_accuracy > over.outcome_accuracy);
     }
 
     #[test]
