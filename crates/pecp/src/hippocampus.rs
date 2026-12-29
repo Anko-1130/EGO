@@ -116,8 +116,8 @@ impl HippocampalRecall {
             + self.prediction_calibration * weight * 0.65)
             .clamp(0.0, 1.0);
         context.information_gap = (context.information_gap
-            * (1.0 - weight * 0.30)
-            + self.reconsolidation_error * weight * 0.15)
+            + self.reconsolidation_error * weight * 0.35
+            - self.mean_information_gain * weight * 0.05)
             .clamp(0.0, 1.0);
         context.learnability =
             (context.learnability + self.mean_prediction_error * weight * 0.35)
