@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::cognition::{build_system_prompt, record_explicit_feedback, record_user_observation};
+use crate::cognition::{
+    build_system_prompt, record_explicit_feedback, record_user_observation,
+};
 use crate::learning::{self, DialogueLearning, LearningMemoryStore};
 use crate::provider::{OpenAiCompatibleProvider, ProviderError};
 use crate::reasoning::{self, ReasoningPolicy, ReasoningTelemetry};
@@ -182,7 +184,7 @@ pub(crate) async fn chat(
         memory.context_for(message, &learning.domain_tags)
     };
 
-    let (mut system_prompt, affect) = {
+    let (mut system_prompt, affect, reasoning_control) = {
         let mut core = state.cognitive.lock().map_err(|_| {
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -213,6 +215,7 @@ pub(crate) async fn chat(
         &system_prompt,
         &conversation.messages,
         message,
+        reasoning_control,
     )
     .await
     .map_err(provider_error)?;
