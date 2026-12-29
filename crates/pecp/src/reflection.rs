@@ -280,6 +280,7 @@ mod tests {
                 anticipation: 0.4,
                 ..EmotionChannels::ZERO
             }),
+            AffectVector::from_channels(EmotionChannels::ZERO),
             MemoryRecallStats::default(),
             sequence,
         )
