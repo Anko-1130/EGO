@@ -190,9 +190,48 @@ impl Default for AffectState {
 }
 
 impl AffectState {
-    /// Weighted state consumed by drive generation.
+    /// Weighted and interaction-resolved state consumed by drive generation.
+    /// Co-activation is retained as ambivalence or cautious curiosity rather
+    /// than treating emotions as mutually exclusive alternatives.
     pub fn effective_channels(&self) -> EmotionChannels {
-        EmotionChannels::mix(self.phasic, self.episode, self.mood_baseline)
+        let mut mixed = EmotionChannels::mix(self.phasic, self.episode, self.mood_baseline);
+        let interactions = self.interaction_profile();
+        mixed.curiosity = finite_unit(
+            mixed.curiosity
+                * (1.0 - 0.12 * mixed.alarm * (1.0 - finite_unit(self.dimensions.agency)))
+                + 0.04 * interactions.productive_frustration,
+        );
+        mixed.anticipation =
+            finite_unit(mixed.anticipation + 0.08 * interactions.cautious_curiosity);
+        mixed.frustration = finite_unit(
+            mixed.frustration * (1.0 - 0.08 * interactions.consolidation_readiness)
+                + 0.08 * interactions.replan_pressure
+                + 0.04 * interactions.ambivalence,
+        );
+        mixed
+    }
+
+    /// Explainable coupling signals for simultaneous affective channels.
+    pub fn interaction_profile(&self) -> EmotionInteractionProfile {
+        let mixed = EmotionChannels::mix(self.phasic, self.episode, self.mood_baseline);
+        let uncertainty = finite_unit(self.dimensions.uncertainty);
+        let confidence = finite_unit(self.evidence_confidence);
+        let cognitive_load = finite_unit(self.neuro.homeostasis.cognitive_load);
+        EmotionInteractionProfile {
+            cautious_curiosity: finite_unit(mixed.curiosity * mixed.alarm * uncertainty),
+            ambivalence: finite_unit(
+                mixed.satisfaction.min(mixed.frustration) * (1.0 - confidence),
+            ),
+            productive_frustration: finite_unit(
+                mixed.frustration
+                    * mixed.curiosity
+                    * self.neuro.modulators.attention_precision,
+            ),
+            replan_pressure: finite_unit(mixed.frustration * mixed.boredom),
+            consolidation_readiness: finite_unit(
+                mixed.satisfaction * confidence * (1.0 - cognitive_load),
+            ),
+        }
     }
 
     /// Consolidate a small, externally evaluated affective tendency into baseline.
