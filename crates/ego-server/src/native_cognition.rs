@@ -47,11 +47,23 @@ pub struct Clause {
     pub conditional: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Language { Japanese, English, Mixed, Unknown }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReferenceResolution {
+    pub expression: String,
+    pub antecedent: String,
+    pub source: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedUtterance {
     pub intent: Intent,
+    pub language: Language,
     pub tokens: Vec<Token>,
     pub clauses: Vec<Clause>,
+    pub references: Vec<ReferenceResolution>,
     pub constraints: Vec<String>,
     pub goals: Vec<String>,
 }
@@ -214,35 +226,64 @@ pub struct CognitiveResult {
 }
 
 pub fn tokenize(input: &str) -> Vec<Token> {
+    const LEXICON: &[&str] = &[
+        "自然言語", "意味関係", "概念形成", "論理推論", "問題解決", "自律的", "知識形成",
+        "自己学習", "推論能力", "文章生成", "文脈理解", "構文解析", "依存関係", "実行結果",
+        "照応解析", "否定表現", "条件表現", "矛盾検出", "階層関係", "因果関係",
+        "プログラミング", "アーキテクチャ", "アルゴリズム", "コンピューター",
+        "してください", "しなければ", "ではなく", "できない", "している", "しました",
+        "実装する", "検証する", "設計する", "改善する", "学習する", "生成する",
+        "認知機構", "知識グラフ", "計画エンジン", "長期記憶", "外部依存",
+        "こんにちは", "こんばんは", "おはよう", "ありがとうございます",
+        "独自", "推論", "理解", "意味", "概念", "形成", "計画", "問題", "解決",
+        "知識", "学習", "能力", "改善", "文章", "生成", "実装", "検証", "設計",
+        "原因", "結果", "条件", "場合", "前提", "制約", "根拠", "信頼性", "記憶",
+        "言語", "解析", "関係", "階層", "属性", "依存", "統合", "否定", "照応",
+        "自律", "複雑", "高度", "処理", "構造", "情報", "意味的", "自然", "英語",
+        "日本語", "私", "あなた", "彼女", "彼", "これ", "それ", "あれ", "この", "その",
+        "は", "が", "を", "に", "へ", "で", "と", "の", "も", "から", "まで", "より",
+        "なら", "れば", "たら", "ても", "ない", "ません", "です", "ます", "だ", "する",
+        "した", "して", "ある", "いる", "なる", "できる", "でき", "ない",
+    ];
+    let chars: Vec<char> = input.chars().take(MAX_INPUT_CHARS).collect();
     let mut out = Vec::new();
-    let mut current = String::new();
-    let mut index = 0usize;
-    let flush = |current: &mut String, out: &mut Vec<Token>, index: &mut usize| {
-        if !current.is_empty() {
-            let surface = std::mem::take(current);
-            let normalized = surface.to_lowercase();
-            let kind = if surface.chars().all(|c| c.is_numeric()) {
-                TokenKind::Number
-            } else { TokenKind::Word };
-            out.push(Token { surface, normalized, index: *index, kind });
-            *index += 1;
+    let mut i = 0usize;
+    while i < chars.len() && out.len() < MAX_TOKENS {
+        let ch = chars[i];
+        if ch.is_whitespace() { i += 1; continue; }
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_' || chars[i] == '-') { i += 1; }
+            let surface: String = chars[start..i].iter().collect();
+            let normalized = surface.to_ascii_lowercase();
+            let kind = if surface.chars().all(|c| c.is_ascii_digit()) { TokenKind::Number } else { TokenKind::Word };
+            out.push(Token { surface, normalized, index: out.len(), kind });
+            continue;
         }
-    };
-    for ch in input.chars().take(MAX_INPUT_CHARS) {
-        if ch.is_alphanumeric() || ('\u{3040}'..='\u{30ff}').contains(&ch)
-            || ('\u{3400}'..='\u{9fff}').contains(&ch) || ch == '_' || ch == '-' {
-            current.push(ch);
-        } else {
-            flush(&mut current, &mut out, &mut index);
-            if !ch.is_whitespace() {
-                out.push(Token { surface: ch.to_string(), normalized: ch.to_string(),
-                    index, kind: TokenKind::Punctuation });
-                index += 1;
+        if ('\u{3040}'..='\u{30ff}').contains(&ch) || ('\u{3400}'..='\u{9fff}').contains(&ch) {
+            let mut matched: Option<&str> = None;
+            for word in LEXICON {
+                let word_chars: Vec<char> = word.chars().collect();
+                if i + word_chars.len() <= chars.len()
+                    && chars[i..i + word_chars.len()] == word_chars[..] {
+                    if matched.map(|m| word.chars().count() > m.chars().count()).unwrap_or(true) {
+                        matched = Some(word);
+                    }
+                }
             }
+            let surface = if let Some(word) = matched {
+                i += word.chars().count();
+                word.to_owned()
+            } else {
+                i += 1;
+                ch.to_string()
+            };
+            out.push(Token { normalized: surface.to_lowercase(), surface, index: out.len(), kind: TokenKind::Word });
+            continue;
         }
-        if out.len() >= MAX_TOKENS { break; }
+        i += 1;
+        out.push(Token { surface: ch.to_string(), normalized: ch.to_string(), index: out.len(), kind: TokenKind::Punctuation });
     }
-    flush(&mut current, &mut out, &mut index);
     out
 }
 
