@@ -243,16 +243,34 @@ pub(crate) async fn chat(
 
     // Give the extractor the existing stable keys so corrections update
     // the original memory rather than creating parallel duplicates.
-    let extraction_index = state
-        .learning_memory
-        .lock()
-        .map_err(|_| {
+    let extraction_index = {
+        let now_ms = monotonic_now_ms(&state);
+        let access = state.memory_access.lock().map_err(|_| {
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "長期記憶ストアのロックに失敗しました。",
+                "PECP同意ゲートのロックに失敗しました。",
             )
-        })?
-        .extraction_context();
+        })?;
+        if let Ok(permit) =
+            access.authorize(learning::MEMORY_OWNER_ID, MemoryAccessAction::Recall, now_ms)
+        {
+            state
+                .learning_memory
+                .lock()
+                .map_err(|_| {
+                    api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "長期記憶ストアのロックに失敗しました。",
+                    )
+                })?
+                .extraction_context_authorized(&permit, now_ms)
+                .map_err(|_| {
+                    api_error(StatusCode::FORBIDDEN, "PECPが長期記憶の参照を拒否しました。")
+                })?
+        } else {
+            String::new()
+        }
+    };
 
     // One semantic pass supplies both PATHOS appraisal and durable memory
     // candidates. If it fails, the ordinary chat path remains available.
@@ -262,21 +280,49 @@ pub(crate) async fn chat(
     let learning = extraction_result.unwrap_or_else(|_| DialogueLearning::fallback());
 
     let memory_context = {
-        let mut memory = state.learning_memory.lock().map_err(|_| {
+        let now_ms = monotonic_now_ms(&state);
+        let access = state.memory_access.lock().map_err(|_| {
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "長期記憶ストアのロックに失敗しました。",
+                "PECP同意ゲートのロックに失敗しました。",
             )
         })?;
-        memory
-            .remember(&learning.memories, &user_message_id, message)
-            .map_err(|_| {
+        if let Ok(write_permit) =
+            access.authorize(learning::MEMORY_OWNER_ID, MemoryAccessAction::Learn, now_ms)
+        {
+            let recall_permit = access
+                .authorize(learning::MEMORY_OWNER_ID, MemoryAccessAction::Recall, now_ms)
+                .map_err(|_| {
+                    api_error(StatusCode::FORBIDDEN, "PECPが長期記憶の参照を拒否しました。")
+                })?;
+            let mut memory = state.learning_memory.lock().map_err(|_| {
                 api_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    "長期記憶を保存できませんでした。",
+                    "長期記憶ストアのロックに失敗しました。",
                 )
             })?;
-        memory.context_for(message, &learning.domain_tags)
+            memory
+                .remember_authorized(
+                    &write_permit,
+                    now_ms,
+                    &learning.memories,
+                    &user_message_id,
+                    message,
+                )
+                .map_err(|_| {
+                    api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "PECP許可済みの長期記憶を保存できませんでした。",
+                    )
+                })?;
+            memory
+                .context_for_authorized(&recall_permit, now_ms, message, &learning.domain_tags)
+                .map_err(|_| {
+                    api_error(StatusCode::FORBIDDEN, "PECPが長期記憶の参照を拒否しました。")
+                })?
+        } else {
+            String::new()
+        }
     };
 
     let (mut system_prompt, affect, reasoning_control, affect_observation) = {
