@@ -195,7 +195,7 @@ pub(crate) async fn chat(
     let mut knowledge_facts = parsed_knowledge.facts.clone();
     let mut derived_facts = native_cognition::forward_chain(&parsed_knowledge, 64);
     let mut conjunctive_facts = native_cognition::forward_chain_conjunctive(
-        &parsed_knowledge.facts, &parsed_knowledge.conjunctive_rules, 64);
+        &knowledge_facts, &parsed_knowledge.conjunctive_rules, 64);
     derived_facts.append(&mut conjunctive_facts);
     knowledge_facts.extend(derived_facts);
     let knowledge_inputs: Vec<KnowledgeInput> = knowledge_facts.iter().map(|fact| KnowledgeInput {
