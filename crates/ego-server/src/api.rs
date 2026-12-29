@@ -375,12 +375,14 @@ pub(crate) async fn chat(
 
     let (reply, mut reasoning_telemetry) = reasoning::generate(
         state.reasoning_policy,
-        &conversation.messages,
-        message,
-        &memory_context,
-        &knowledge_context,
-        &plan_context,
-        plan_valid,
+        reasoning::ReasoningInput {
+            history: &conversation.messages,
+            user_message: message,
+            memory_context: &memory_context,
+            knowledge_context: &knowledge_context,
+            plan_context: &plan_context,
+            plan_valid,
+        },
         reasoning_control,
         &learning_state,
     );
