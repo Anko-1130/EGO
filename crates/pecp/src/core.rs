@@ -101,6 +101,7 @@ impl PecpCore {
             prior_snapshot.state.effective_channels(),
         );
         let effective_context = recall.influence_context(input.context);
+        staged_affect.prime_from_memory(recall.remembered_affect(), recall.summary.confidence)?;
 
         let before_reflection =
             match staged_affect.ingest_with_context(input.event.clone(), effective_context)? {
