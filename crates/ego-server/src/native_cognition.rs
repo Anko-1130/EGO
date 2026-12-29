@@ -479,9 +479,13 @@ fn is_reference(value: &str) -> bool {
         .iter().any(|pronoun| value.trim().eq_ignore_ascii_case(pronoun))
 }
 
-fn extract_triplet(text: &str, language: Language) -> (Option<String>, Option<String>, Option<String>) {
-    if language == Language::English || (language == Language::Mixed
-        && text.chars().any(|c| c.is_ascii_alphabetic())) {
+fn contains_japanese(text: &str) -> bool {
+    text.chars().any(|c| ('぀'..='ヿ').contains(&c)
+        || ('㐀'..='鿿').contains(&c))
+}
+
+fn extract_triplet(text: &str, _language: Language) -> (Option<String>, Option<String>, Option<String>) {
+    if !contains_japanese(text) && text.chars().any(|c| c.is_ascii_alphabetic()) {
         return extract_english_triplet(text);
     }
     extract_japanese_triplet(text)
