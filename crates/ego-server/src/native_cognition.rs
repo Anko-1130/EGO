@@ -961,8 +961,8 @@ pub fn generate_response(parsed: &ParsedUtterance, kb: &KnowledgeBase,
         Intent::Greeting => parts.push("こんにちは。入力を文脈と意味構造に分解しました。".to_owned()),
         Intent::Question => {
             if let Some(fact) = kb.facts.first() {
-                parts.push(format!("質問内の命題として「{} — {} — {}」を抽出しました。",
-                    fact.subject, fact.relation, fact.object));
+                parts.push(format!("質問内の命題候補として「{}」を抽出しました。",
+                    realize_proposition(fact, Language::Japanese)));
             } else {
                 parts.push("質問として認識しましたが、対象・関係を十分に特定できませんでした。".into());
             }
@@ -978,8 +978,8 @@ pub fn generate_response(parsed: &ParsedUtterance, kb: &KnowledgeBase,
         Intent::Correction => parts.push("訂正として扱います。既存の命題と根拠を比較し、矛盾があれば保留状態にします。".into()),
         Intent::Assertion => {
             if let Some(fact) = kb.facts.first() {
-                parts.push(format!("命題「{} — {} — {}」を候補知識として表現しました。根拠は入力文であり、独立検証済みではありません。",
-                    fact.subject, fact.relation, fact.object));
+                parts.push(format!("命題候補「{}」を形成しました。根拠は入力文であり、独立検証済みではありません。",
+                    realize_proposition(fact, Language::Japanese)));
             } else {
                 parts.push("発話を解析しましたが、確定可能な命題は抽出できませんでした。".into());
             }
@@ -1003,14 +1003,49 @@ pub fn generate_response(parsed: &ParsedUtterance, kb: &KnowledgeBase,
     parts.join("")
 }
 
+pub fn realize_proposition(fact: &Proposition, language: Language) -> String {
+    if language == Language::English {
+        let base = match fact.relation.as_str() {
+            "is_a" => format!("{} is a {}", fact.subject, fact.object),
+            "has_property" | "is" => format!("{} has the property {}", fact.subject, fact.object),
+            "causes" => format!("{} causes {}", fact.subject, fact.object),
+            "caused_by" => format!("{} is caused by {}", fact.subject, fact.object),
+            "depends_on" => format!("{} depends on {}", fact.subject, fact.object),
+            "part_of" => format!("{} is part of {}", fact.subject, fact.object),
+            "generates" => format!("{} generates {}", fact.subject, fact.object),
+            "requires" => format!("{} requires {}", fact.subject, fact.object),
+            "uses" => format!("{} uses {}", fact.subject, fact.object),
+            "contains" | "has" => format!("{} contains {}", fact.subject, fact.object),
+            _ => format!("{} is related to {}", fact.subject, fact.object),
+        };
+        if fact.negated { format!("It is not established that {base}") } else { base }
+    } else {
+        match (fact.relation.as_str(), fact.negated) {
+            ("is_a", false) => format!("{}は{}です", fact.subject, fact.object),
+            ("is_a", true) => format!("{}は{}ではありません", fact.subject, fact.object),
+            ("has_property", false) => format!("{}は{}という性質を持ちます", fact.subject, fact.object),
+            ("causes", false) => format!("{}は{}を引き起こします", fact.subject, fact.object),
+            ("caused_by", false) => format!("{}の原因は{}です", fact.subject, fact.object),
+            ("depends_on", false) => format!("{}は{}に依存します", fact.subject, fact.object),
+            ("part_of", false) => format!("{}は{}の一部です", fact.subject, fact.object),
+            ("generates", false) => format!("{}は{}を生成します", fact.subject, fact.object),
+            ("requires", false) => format!("{}は{}を必要とします", fact.subject, fact.object),
+            ("uses", false) => format!("{}は{}を使用します", fact.subject, fact.object),
+            ("contains" | "has", false) => format!("{}は{}を含みます", fact.subject, fact.object),
+            (_, true) => format!("「{}と{}の関係」は否定されています", fact.subject, fact.object),
+            _ => format!("{}と{}には関係があります", fact.subject, fact.object),
+        }
+    }
+}
+
 fn generate_english_response(parsed: &ParsedUtterance, kb: &KnowledgeBase,
     inferred: &[Proposition], plan: Option<&Plan>, confidence: f32) -> String {
     match parsed.intent {
         Intent::Greeting => "Hello. I have parsed the input into contextual and semantic structures.".into(),
         Intent::Question => {
             if let Some(fact) = kb.facts.first() {
-                format!("I extracted the proposition “{} — {} — {}” from the question. Its current evidence is the supplied text; it has not been independently verified. Parse confidence: {:.0}%.",
-                    fact.subject, fact.relation, fact.object, confidence * 100.0)
+                format!("I extracted the candidate proposition “{}” from the question. Its current evidence is the supplied text; it has not been independently verified. Parse confidence: {:.0}%.",
+                    realize_proposition(fact, Language::English), confidence * 100.0)
             } else {
                 format!("I recognized a question, but could not identify a sufficiently complete subject–relation structure. Parse confidence: {:.0}%.",
                     confidence * 100.0)
@@ -1025,8 +1060,8 @@ fn generate_english_response(parsed: &ParsedUtterance, kb: &KnowledgeBase,
         Intent::Correction => "I will treat this as a correction candidate and compare it with existing propositions and their evidence. Conflicts remain unresolved until evidence supports a revision.".into(),
         Intent::Assertion => {
             if let Some(fact) = kb.facts.first() {
-                format!("I represented “{} — {} — {}” as a candidate proposition. The source is your statement, not independent verification. I derived {} additional candidate(s).",
-                    fact.subject, fact.relation, fact.object, inferred.len())
+                format!("I represented “{}” as a candidate proposition. The source is your statement, not independent verification. I derived {} additional candidate(s).",
+                    realize_proposition(fact, Language::English), inferred.len())
             } else {
                 "I parsed the statement, but could not extract a sufficiently grounded proposition.".into()
             }
@@ -1188,6 +1223,16 @@ mod tests {
             object: "B".into(), negated: false, evidence: "yes".into() };
         let negative = Proposition { negated: true, evidence: "no".into(), ..positive.clone() };
         assert_eq!(detect_contradictions(&[positive, negative]).len(), 1);
+    }
+
+    #[test]
+    fn response_realization_uses_semantic_predicate_and_polarity() {
+        let fact = Proposition { subject: "AOI".into(), relation: "uses".into(),
+            object: "local memory".into(), negated: false, evidence: "source".into() };
+        assert!(realize_proposition(&fact, Language::English).contains("uses local memory"));
+        assert!(realize_proposition(&fact, Language::Japanese).contains("使用します"));
+        let negative = Proposition { negated: true, ..fact };
+        assert!(realize_proposition(&negative, Language::Japanese).contains("否定されています"));
     }
 
     #[test]
