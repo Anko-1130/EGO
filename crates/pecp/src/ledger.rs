@@ -340,7 +340,9 @@ impl ExperienceRecord {
             return Err(LedgerError::UnsupportedSchema(self.schema_version));
         }
         if self.sequence > 10_000_000 {
-            return Err(LedgerError::InvalidRecord("sequence exceeds configured safety limit"));
+            return Err(LedgerError::InvalidRecord(
+                "sequence exceeds configured safety limit",
+            ));
         }
         let event: AffectEvent = self.event.clone().into();
         event
@@ -351,9 +353,9 @@ impl ExperienceRecord {
         source_context
             .validate()
             .map_err(|_| LedgerError::InvalidRecord("stored source context failed validation"))?;
-        effective_context
-            .validate()
-            .map_err(|_| LedgerError::InvalidRecord("stored effective context failed validation"))?;
+        effective_context.validate().map_err(|_| {
+            LedgerError::InvalidRecord("stored effective context failed validation")
+        })?;
         if !self.actual_outcome_valence.is_finite()
             || !(-1.0..=1.0).contains(&self.actual_outcome_valence)
         {
@@ -365,9 +367,10 @@ impl ExperienceRecord {
             }
         }
         if self.domain_tags.len() > 32
-            || self.domain_tags.iter().any(|tag| {
-                tag.is_empty() || tag.len() > 64 || tag.chars().any(char::is_control)
-            })
+            || self
+                .domain_tags
+                .iter()
+                .any(|tag| tag.is_empty() || tag.len() > 64 || tag.chars().any(char::is_control))
         {
             return Err(LedgerError::InvalidRecord("stored domain tags invalid"));
         }
@@ -383,7 +386,9 @@ impl ExperienceRecord {
             || !memory.prediction_calibration.is_finite()
             || !(0.0..=1.0).contains(&memory.prediction_calibration)
         {
-            return Err(LedgerError::InvalidRecord("stored memory recall summary invalid"));
+            return Err(LedgerError::InvalidRecord(
+                "stored memory recall summary invalid",
+            ));
         }
         Ok(())
     }
@@ -603,8 +608,7 @@ impl ExperienceLedger {
                 return Err(LedgerError::CorruptSequence(index as u64));
             }
             if index > 0
-                && entry.payload.occurred_at_ms()
-                    < entries[index - 1].payload.occurred_at_ms()
+                && entry.payload.occurred_at_ms() < entries[index - 1].payload.occurred_at_ms()
             {
                 return Err(LedgerError::NonMonotonicTime);
             }
