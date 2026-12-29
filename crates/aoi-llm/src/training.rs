@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::model::{ModelError, NativeTransformer};
-use crate::tokenizer::{BpeTokenizer, BOS_ID, EOS_ID};
+use crate::tokenizer::{escape_chat_content, BpeTokenizer, BOS_ID, EOS_ID};
 
 const MAX_CORPUS_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CHAT_CORPUS_BYTES: usize = 4 * 1024 * 1024;
@@ -371,7 +371,7 @@ pub fn chat_corpus_text(corpus: &str) -> Result<String, TrainingError> {
             output.push_str("<|");
             output.push_str(&role);
             output.push_str("|>\n");
-            output.push_str(&content);
+            output.push_str(&escape_chat_content(&content));
             output.push('\n');
         }
         output.push('\n');
@@ -486,7 +486,7 @@ fn build_chat_samples(
             transcript.push_str(role);
             transcript.push_str("|>\n");
             let start = transcript.len();
-            transcript.push_str(content);
+            transcript.push_str(&escape_chat_content(content));
             let end = transcript.len();
             if role == "assistant" {
                 assistant_spans.push((start, end));
