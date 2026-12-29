@@ -212,9 +212,10 @@ pub fn build_system_prompt(
         .map(|item| item.epistemic_pressure * item.confidence.max(0.25))
         .fold(0.0f32, f32::max)
         .clamp(0.0, 1.0);
-    let memory_coverage = (0.4
-        + 0.6 * (hippocampus.semantic_concepts as f32 / 8.0).clamp(0.0, 1.0))
-        .clamp(0.0, 1.0);
+    let episodic_coverage = (hippocampus.episodic_traces as f32 / 16.0).clamp(0.0, 1.0);
+    let semantic_coverage = (hippocampus.semantic_concepts as f32 / 8.0).clamp(0.0, 1.0);
+    let memory_coverage =
+        (0.25 + episodic_coverage * 0.35 + semantic_coverage * 0.40).clamp(0.0, 1.0);
     let memory_confidence = (hippocampus.mean_reliability
         * memory_coverage
         * (1.0 - hippocampus.reconsolidation_error * 0.5))
