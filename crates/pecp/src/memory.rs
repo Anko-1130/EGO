@@ -132,7 +132,7 @@ impl AssociativeMemory {
             }
 
             let affect_score = affect_similarity(query_affect, record.affect());
-            let outcome_score = (1.0
+            let outcome_score = (1.0_f32
                 - (query.context.expected_outcome_valence - record.actual_outcome_valence()).abs()
                     * 0.5)
                 .clamp(0.0, 1.0);
