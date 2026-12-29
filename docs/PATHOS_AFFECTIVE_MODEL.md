@@ -37,6 +37,12 @@ benefit to another party; trust requires longitudinal consistency; grief
 requires evidence of loss. Those states are therefore not fabricated from
 generic positive or negative signals.
 
+For dialogue, the semantic appraisal adapter can supply five bounded cues:
+observed distress, explicitly described vulnerability, consequence severity,
+evidence confidence, and interaction relevance. Low-confidence or irrelevant
+signals are discarded before PATHOS synthesis. A terse message, disagreement,
+or technical failure alone is not sufficient evidence of distress.
+
 ## Connection to AOI's responses
 
 The server supplies both the primary channels and higher-order palette to the
