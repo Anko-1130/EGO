@@ -214,6 +214,7 @@ pub(crate) async fn chat(
         message,
         reasoning_control,
     );
+    reasoning_telemetry.learning_extraction_calls = 1;
     reasoning_telemetry.learning_extraction_succeeded = true;
 
     let user_message = StoredMessage {
