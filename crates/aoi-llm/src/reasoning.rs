@@ -51,7 +51,7 @@ pub fn assess_task(input: &str, preferred_mode: ReasoningMode) -> TaskAssessment
         " and ", " also ", " additionally ", "first", "second",
         "さらに", "また", "加えて", "それぞれ", "全て", "すべて",
     ].iter().any(|term| lower.contains(term))
-        || input.matches(['?', '？']).count() >= 2
+        || input.chars().filter(|character| *character == '?' || *character == '？').count() >= 2
         || input.lines().filter(|line| !line.trim().is_empty()).count() >= 4;
 
     let class = if programming {
