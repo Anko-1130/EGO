@@ -425,10 +425,6 @@ fn session_error(error: SessionError) -> (StatusCode, Json<ApiError>) {
 
 fn inference_error(error: InferenceError) -> (StatusCode, Json<ApiError>) {
     match error {
-        InferenceError::Unavailable => api_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "AOI独自LLMを利用できません。ローカルモデルの状態を確認してください。",
-        ),
         InferenceError::Worker => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "AOI独自LLMの推論ワーカーが異常終了しました。",
