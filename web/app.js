@@ -1,0 +1,425 @@
+(() => {
+  "use strict";
+
+  const API_BASE = "/api/v1";
+  const STORE_KEY = "ego.chat.ui.v1";
+  const MAX_THREADS = 60;
+  const MAX_MESSAGES_PER_THREAD = 120;
+  const MAX_REPLY_LENGTH = 30000;
+  const AFFECT_LABELS = [
+    ["wonder", "驚異"],
+    ["awe_like", "認知的畏敬"],
+    ["determination", "決意"],
+    ["relief", "安堵"],
+    ["epistemic_humility", "認識上の謙虚さ"],
+    ["cognitive_tension", "認知的緊張"],
+    ["empathic_resonance", "共感的反応"],
+    ["care_motivation", "配慮動機"],
+    ["interpersonal_caution", "対人慎重性"]
+  ];
+
+  const elements = {
+    body: document.body,
+    app: document.querySelector(".app"),
+    sidebar: document.getElementById("sidebar"),
+    scrim: document.getElementById("sidebar-scrim"),
+    openSidebar: document.getElementById("open-sidebar"),
+    closeSidebar: document.getElementById("close-sidebar"),
+    newChatTop: document.getElementById("new-chat-top"),
+    newChat: document.getElementById("new-chat"),
+    historySearch: document.getElementById("history-search"),
+    historyList: document.getElementById("history-list"),
+    conversation: document.getElementById("conversation"),
+    emptyState: document.getElementById("empty-state"),
+    messageList: document.getElementById("message-list"),
+    form: document.getElementById("chat-form"),
+    input: document.getElementById("message-input"),
+    send: document.getElementById("send-button"),
+    notice: document.getElementById("composer-notice"),
+    connection: document.getElementById("connection-state"),
+    connectionLabel: document.getElementById("connection-label"),
+    pathosCaption: document.getElementById("pathos-caption")
+  };
+
+  const state = {
+    threads: loadThreads(),
+    currentId: null,
+    busy: false,
+    online: false
+  };
+
+  function makeId() {
+    if (window.crypto && typeof window.crypto.randomUUID === "function") {
+      return window.crypto.randomUUID();
+    }
+    return "ego-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+  }
+
+  function loadThreads() {
+    try {
+      const raw = localStorage.getItem(STORE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .filter((item) => item && typeof item.id === "string" && Array.isArray(item.messages))
+        .slice(0, MAX_THREADS)
+        .map((item) => ({
+          id: item.id,
+          title: typeof item.title === "string" ? item.title.slice(0, 100) : "新しい会話",
+          updatedAt: Number.isFinite(item.updatedAt) ? item.updatedAt : Date.now(),
+          conversationId: typeof item.conversationId === "string" ? item.conversationId : null,
+          messages: item.messages
+            .filter((message) => message && ["user", "assistant"].includes(message.role) && typeof message.content === "string")
+            .slice(-MAX_MESSAGES_PER_THREAD)
+            .map((message) => ({
+              id: typeof message.id === "string" ? message.id : makeId(),
+              role: message.role,
+              content: message.content.slice(0, MAX_REPLY_LENGTH),
+              affect: sanitizeAffect(message.affect)
+            }))
+        }))
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+    } catch {
+      return [];
+    }
+  }
+
+  function saveThreads() {
+    try {
+      const compact = state.threads.slice(0, MAX_THREADS).map((thread) => ({
+        id: thread.id,
+        title: thread.title,
+        updatedAt: thread.updatedAt,
+        conversationId: thread.conversationId,
+        messages: thread.messages.slice(-MAX_MESSAGES_PER_THREAD)
+      }));
+      localStorage.setItem(STORE_KEY, JSON.stringify(compact));
+    } catch {
+      showNotice("このブラウザーでは会話履歴を保存できません。現在のタブを閉じると履歴が失われる可能性があります。");
+    }
+  }
+
+  function sanitizeAffect(affect) {
+    if (!affect || typeof affect !== "object") return null;
+    const clean = {};
+    for (const [key] of AFFECT_LABELS) {
+      const value = Number(affect[key]);
+      if (Number.isFinite(value)) clean[key] = Math.max(0, Math.min(1, value));
+    }
+    return Object.keys(clean).length ? clean : null;
+  }
+
+  function currentThread() {
+    return state.threads.find((thread) => thread.id === state.currentId) || null;
+  }
+
+  function createThread() {
+    const thread = {
+      id: makeId(),
+      conversationId: null,
+      title: "新しい会話",
+      updatedAt: Date.now(),
+      messages: []
+    };
+    state.threads.unshift(thread);
+    state.currentId = thread.id;
+    saveThreads();
+    render();
+    closeSidebar();
+    elements.input.focus();
+    return thread;
+  }
+
+  function updateConnection(mode, label) {
+    elements.connection.dataset.state = mode;
+    elements.connectionLabel.textContent = label;
+    state.online = mode === "online";
+    elements.pathosCaption.textContent = mode === "online" ? "接続済み" : mode === "busy" ? "処理中" : "待機中";
+  }
+
+  function showNotice(message) {
+    elements.notice.textContent = message;
+    elements.notice.hidden = !message;
+  }
+
+  function clearNotice() {
+    elements.notice.textContent = "";
+    elements.notice.hidden = true;
+  }
+
+  function isMobileLayout() {
+    return window.matchMedia("(max-width: 640px)").matches;
+  }
+
+  function openSidebar() {
+    if (isMobileLayout()) elements.body.classList.add("sidebar-open");
+    else elements.app.classList.remove("sidebar-collapsed");
+    elements.openSidebar.setAttribute("aria-expanded", "true");
+  }
+
+  function closeSidebar() {
+    if (isMobileLayout()) elements.body.classList.remove("sidebar-open");
+    else elements.app.classList.add("sidebar-collapsed");
+    elements.openSidebar.setAttribute("aria-expanded", "false");
+  }
+
+  function setBusy(busy) {
+    state.busy = busy;
+    elements.input.disabled = busy;
+    elements.send.disabled = busy || !elements.input.value.trim();
+    if (busy) updateConnection("busy", "応答を生成中");
+    else if (state.online) updateConnection("online", "Core 接続済み");
+    else updateConnection("offline", "Core 未接続");
+  }
+
+  function renderHistory() {
+    const query = elements.historySearch ? elements.historySearch.value.trim().toLocaleLowerCase("ja") : "";
+    elements.historyList.replaceChildren();
+    const visible = state.threads
+      .filter((thread) => !query || thread.title.toLocaleLowerCase("ja").includes(query))
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+
+    if (!visible.length) {
+      const empty = document.createElement("div");
+      empty.className = "history-empty";
+      empty.textContent = query ? "一致する会話はありません。" : "会話履歴はまだありません。";
+      elements.historyList.append(empty);
+      return;
+    }
+
+    for (const thread of visible) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "history-item";
+      button.setAttribute("aria-current", thread.id === state.currentId ? "page" : "false");
+      const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      icon.setAttribute("viewBox", "0 0 24 24");
+      icon.setAttribute("aria-hidden", "true");
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", "M8 10h8M8 14h5M5 5.5A2.5 2.5 0 0 1 7.5 3h9A2.5 2.5 0 0 1 19 5.5v10a2.5 2.5 0 0 1-2.5 2.5H10l-5 3v-3.8A2.5 2.5 0 0 1 5 15.5z");
+      icon.append(path);
+      const title = document.createElement("span");
+      title.textContent = thread.title;
+      button.append(icon, title);
+      button.addEventListener("click", () => {
+        state.currentId = thread.id;
+        render();
+        closeSidebar();
+      });
+      elements.historyList.append(button);
+    }
+  }
+
+  function createMessage(role, content, affect) {
+    const row = document.createElement("article");
+    row.className = "message-row";
+    row.dataset.role = role;
+
+    const avatar = document.createElement("div");
+    avatar.className = "message-avatar";
+    avatar.setAttribute("aria-hidden", "true");
+    avatar.textContent = role === "assistant" ? "E" : "U";
+
+    const body = document.createElement("div");
+    body.className = "message-content";
+    const speaker = document.createElement("div");
+    speaker.className = "message-speaker";
+    speaker.textContent = role === "assistant" ? "EGO" : "あなた";
+    const text = document.createElement("div");
+    text.className = "message-text";
+    text.textContent = content;
+    body.append(speaker, text);
+
+    const cleanAffect = sanitizeAffect(affect);
+    if (role === "assistant" && cleanAffect) {
+      const strip = document.createElement("div");
+      strip.className = "affect-strip";
+      for (const [key, label] of AFFECT_LABELS) {
+        if (typeof cleanAffect[key] !== "number") continue;
+        const chip = document.createElement("span");
+        chip.className = "affect-chip";
+        const name = document.createElement("strong");
+        name.textContent = label;
+        const value = document.createTextNode(" " + cleanAffect[key].toFixed(2));
+        chip.append(name, value);
+        strip.append(chip);
+      }
+      if (strip.childElementCount) body.append(strip);
+    }
+
+    row.append(avatar, body);
+    return row;
+  }
+
+  function renderMessages() {
+    const thread = currentThread();
+    const hasMessages = Boolean(thread && thread.messages.length);
+    elements.emptyState.hidden = hasMessages;
+    elements.messageList.hidden = !hasMessages;
+    elements.messageList.replaceChildren();
+    if (!hasMessages) return;
+
+    for (const message of thread.messages) {
+      elements.messageList.append(createMessage(message.role, message.content, message.affect));
+    }
+    requestAnimationFrame(() => {
+      elements.conversation.scrollTop = elements.conversation.scrollHeight;
+    });
+  }
+
+  function render() {
+    renderHistory();
+    renderMessages();
+  }
+
+  function addMessage(role, content, affect = null) {
+    const thread = currentThread() || createThread();
+    const message = {
+      id: makeId(),
+      role,
+      content: String(content).slice(0, MAX_REPLY_LENGTH),
+      affect: sanitizeAffect(affect)
+    };
+    thread.messages.push(message);
+    thread.messages = thread.messages.slice(-MAX_MESSAGES_PER_THREAD);
+    thread.updatedAt = Date.now();
+    if (role === "user" && thread.title === "新しい会話") {
+      thread.title = content.trim().replace(/\s+/g, " ").slice(0, 38) || "新しい会話";
+    }
+    state.threads.sort((a, b) => b.updatedAt - a.updatedAt);
+    saveThreads();
+    render();
+    return message;
+  }
+
+  async function checkHealth() {
+    try {
+      const response = await fetch(API_BASE + "/health", {
+        method: "GET",
+        headers: { "Accept": "application/json" },
+        cache: "no-store"
+      });
+      if (!response.ok) throw new Error("health endpoint unavailable");
+      const data = await response.json();
+      if (!data || data.status !== "ok") throw new Error("core not ready");
+      updateConnection("online", "Core 接続済み");
+      return true;
+    } catch {
+      updateConnection("offline", "Core 未接続");
+      return false;
+    }
+  }
+
+  async function sendMessage(rawText) {
+    const content = rawText.trim();
+    if (!content || state.busy) return;
+    clearNotice();
+
+    let thread = currentThread();
+    if (!thread) thread = createThread();
+
+    addMessage("user", content);
+    elements.input.value = "";
+    resizeInput();
+    setBusy(true);
+
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 90000);
+
+    try {
+      const response = await fetch(API_BASE + "/chat", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Accept": "application/json"
+        },
+        body: JSON.stringify({
+          conversation_id: thread.conversationId,
+          message: content
+        }),
+        signal: controller.signal
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        const reason = payload && typeof payload.error === "string" ? payload.error : "HTTP " + response.status;
+        throw new Error(reason);
+      }
+      if (!payload || typeof payload.reply !== "string" || !payload.reply.trim()) {
+        throw new Error("Core response did not contain a valid reply.");
+      }
+      if (payload.reply.length > MAX_REPLY_LENGTH) {
+        throw new Error("Core response exceeded the client message limit.");
+      }
+
+      const active = currentThread();
+      if (!active || active.id !== thread.id) {
+        throw new Error("The active conversation changed before the response arrived.");
+      }
+      if (typeof payload.conversation_id === "string") {
+        active.conversationId = payload.conversation_id;
+      }
+      addMessage("assistant", payload.reply, payload.affect);
+      updateConnection("online", "Core 接続済み");
+      clearNotice();
+    } catch (error) {
+      const message = error && error.name === "AbortError"
+        ? "EGO Coreへの接続がタイムアウトしました。"
+        : "EGO Coreから応答を取得できませんでした。APIサーバーの起動状態と /api/v1/chat の実装を確認してください。";
+      showNotice(message);
+      updateConnection("offline", "Core 未接続");
+    } finally {
+      window.clearTimeout(timeout);
+      setBusy(false);
+      elements.input.focus();
+    }
+  }
+
+  function resizeInput() {
+    elements.input.style.height = "auto";
+    elements.input.style.height = Math.min(elements.input.scrollHeight, 190) + "px";
+    elements.send.disabled = state.busy || !elements.input.value.trim();
+  }
+
+  elements.newChat.addEventListener("click", createThread);
+  if (elements.newChatTop) elements.newChatTop.addEventListener("click", createThread);
+  elements.openSidebar.addEventListener("click", openSidebar);
+  elements.closeSidebar.addEventListener("click", closeSidebar);
+  elements.scrim.addEventListener("click", closeSidebar);
+  if (elements.historySearch) elements.historySearch.addEventListener("input", renderHistory);
+  elements.input.addEventListener("input", resizeInput);
+
+  elements.input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      if (!state.busy && elements.input.value.trim()) {
+        elements.form.requestSubmit();
+      }
+    }
+  });
+
+  elements.form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void sendMessage(elements.input.value);
+  });
+
+  document.querySelectorAll("[data-prompt]").forEach((button) => {
+    button.addEventListener("click", () => {
+      elements.input.value = button.dataset.prompt || "";
+      resizeInput();
+      elements.input.focus();
+    });
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeSidebar();
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      createThread();
+    }
+  });
+
+  render();
+  resizeInput();
+  void checkHealth();
+})();
