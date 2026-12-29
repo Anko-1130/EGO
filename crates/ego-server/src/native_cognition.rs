@@ -2168,6 +2168,42 @@ mod tests {
     }
 
     #[test]
+    fn structural_review_passes_for_a_consistent_native_result() {
+        let result = analyze_with_memory(
+            "AOIは自律知能です。",
+            &[],
+            &[],
+            &LearningState::default(),
+        );
+        let report = review_result(&result);
+        assert_eq!(report.checks, 8);
+        assert!(report.passed(), "review failures: {:?}", report.failures);
+    }
+
+    #[test]
+    fn structural_review_detects_an_unreproducible_inference() {
+        let mut result = analyze_with_memory(
+            "AOIは自律知能です。",
+            &[],
+            &[],
+            &LearningState::default(),
+        );
+        result.inferred_facts.push(Proposition {
+            subject: "unsupported".into(),
+            relation: "is".into(),
+            object: "invented".into(),
+            negated: false,
+            evidence: "test-only injected conclusion".into(),
+        });
+
+        let report = review_result(&result);
+        assert!(!report.passed());
+        assert!(report
+            .failures
+            .contains(&"inference_reproduction_mismatch".to_owned()));
+    }
+
+    #[test]
     fn concepts_keep_evidence_and_semantic_edges() {
         let parsed = parse("PATHOSは認知制御機構です。");
         let graph = form_concepts(&parsed);
