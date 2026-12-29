@@ -2194,7 +2194,7 @@ mod tests {
         };
         let user_statement = Proposition {
             evidence: "雨が降ると地面が濡れる。".into(),
-            ..derived
+            ..derived.clone()
         };
         assert!(is_derived_fact(&conjunctive));
         assert!(is_derived_fact(&derived));
