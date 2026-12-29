@@ -158,7 +158,7 @@
     elements.connection.dataset.state = mode;
     elements.connectionLabel.textContent = label;
     state.online = mode === "online";
-    elements.pathosCaption.textContent = mode === "online" ? "接続済み" : mode === "busy" ? "処理中" : "待機中";
+    elements.pathosCaption.textContent = mode === "online" ? "接続済み" : mode === "busy" ? "" : "待機中";
   }
 
   function showNotice(message) {
@@ -189,11 +189,33 @@
 
   function setBusy(busy) {
     state.busy = busy;
+    renderThinkingIndicator(busy);
     elements.input.disabled = busy;
     elements.send.disabled = busy || !elements.input.value.trim();
     if (busy) updateConnection("busy", "推論・レビュー中");
     else if (state.online) updateConnection("online", "Core 接続済み");
     else updateConnection("offline", "Core 未接続");
+  }
+
+  function renderThinkingIndicator(visible) {
+    const existing = elements.messageList.querySelector(".thinking-row");
+    if (!visible) {
+      if (existing) existing.remove();
+      return;
+    }
+    if (existing) return;
+    elements.emptyState.hidden = true;
+    elements.messageList.hidden = false;
+    const row = document.createElement("div");
+    row.className = "thinking-row";
+    row.setAttribute("role", "status");
+    row.setAttribute("aria-label", "AOIが応答を生成しています");
+    const orb = document.createElement("span");
+    orb.className = "thinking-dot";
+    orb.setAttribute("aria-hidden", "true");
+    row.append(orb);
+    elements.messageList.append(row);
+    requestAnimationFrame(() => { elements.conversation.scrollTop = elements.conversation.scrollHeight; });
   }
 
   function renderHistory() {
@@ -251,7 +273,8 @@
     speaker.textContent = role === "assistant" ? "AOI" : "あなた";
     const text = document.createElement("div");
     text.className = "message-text";
-    text.textContent = content;
+    if (window.AOI && typeof window.AOI.renderMarkdown === "function" && role === "assistant") window.AOI.renderMarkdown(text, content);
+    else text.textContent = content;
     body.append(speaker, text);
 
     const cleanAffect = sanitizeAffect(affect);
@@ -291,6 +314,28 @@
         strip.append(chip);
       }
       if (strip.childElementCount) body.append(strip);
+    }
+
+    if (role === "assistant") {
+      const copyBar = document.createElement("div");
+      copyBar.className = "answer-actions";
+      const copyButton = document.createElement("button");
+      copyButton.type = "button";
+      copyButton.className = "feedback-button copy-answer";
+      copyButton.textContent = "コピー";
+      copyButton.setAttribute("aria-label", "回答をコピー");
+      copyButton.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(content);
+          copyButton.textContent = "コピーしました";
+          window.setTimeout(() => { copyButton.textContent = "コピー"; }, 1600);
+        } catch {
+          copyButton.textContent = "コピーできません";
+          window.setTimeout(() => { copyButton.textContent = "コピー"; }, 1600);
+        }
+      });
+      copyBar.append(copyButton);
+      body.append(copyBar);
     }
 
     if (role === "assistant" && message.serverMessageId && conversationId) {
@@ -334,6 +379,7 @@
     for (const message of thread.messages) {
       elements.messageList.append(createMessage(message.role, message.content, message.affect, message, thread.conversationId));
     }
+    if (state.busy) renderThinkingIndicator(true);
     requestAnimationFrame(() => {
       elements.conversation.scrollTop = elements.conversation.scrollHeight;
     });
