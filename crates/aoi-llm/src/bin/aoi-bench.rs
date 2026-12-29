@@ -3,7 +3,7 @@ use std::error::Error;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use aoi_llm::{load_checkpoint, GenerationConfig, BOS_ID};
+use aoi_llm::{load_inference_checkpoint, GenerationConfig, BOS_ID};
 
 fn percentile(sorted: &[u128], numerator: usize, denominator: usize) -> u128 {
     if sorted.is_empty() {
@@ -27,7 +27,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     let checkpoint_bytes = std::fs::metadata(&model_path)?.len();
-    let (model, tokenizer) = load_checkpoint(&model_path)?;
+    let load_started = Instant::now();
+    let (model, tokenizer) = load_inference_checkpoint(&model_path)?;
+    let checkpoint_load_ms = load_started.elapsed().as_secs_f64() * 1000.0;
     let mut prompt_ids = vec![BOS_ID];
     prompt_ids.extend(tokenizer.encode(&prompt));
     if prompt_ids.len() >= model.config().max_seq_len {
@@ -75,6 +77,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("parameters={parameter_count}");
     println!("fp32_parameter_bytes={}", parameter_count.saturating_mul(4));
     println!("checkpoint_bytes={checkpoint_bytes}");
+    println!("checkpoint_load_ms={checkpoint_load_ms:.3}");
+    println!("inference_weights=INT8");
     println!("prompt_tokens={}", prompt_ids.len());
     println!("iterations={iterations}");
     println!("generated_tokens={generated_tokens}");
