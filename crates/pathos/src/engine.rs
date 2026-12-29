@@ -228,9 +228,9 @@ impl AffectEngine {
             });
         }
 
-        let raw_appraisal = self
-            .appraisal
-            .evaluate_with_context(&event, &context, self.personality.traits())?;
+        let raw_appraisal =
+            self.appraisal
+                .evaluate_with_context(&event, &context, self.personality.traits())?;
 
         self.dynamics
             .advance_to(&mut self.state, event.occurred_at_ms)?;
@@ -241,7 +241,9 @@ impl AffectEngine {
             reason_codes: appraisal.reasons.into_iter().flatten().collect(),
         };
         self.dynamics.apply(&mut self.state, appraisal);
-        self.state.neuro.observe_appraisal(&event, &context, &appraisal);
+        self.state
+            .neuro
+            .observe_appraisal(&event, &context, &appraisal);
         self.last_appraisal = Some(appraisal.breakdown);
 
         self.remember_event(event.event_id);
@@ -542,21 +544,25 @@ mod tests {
     #[test]
     fn outcome_feedback_changes_phasic_affect_by_signed_prediction_error() {
         let mut positive = AffectEngine::default();
-        let positive_error = positive.observe_outcome(OutcomeFeedback {
-            predicted_valence: -0.5,
-            actual_valence: 0.8,
-            confidence: 1.0,
-        }).unwrap();
+        let positive_error = positive
+            .observe_outcome(OutcomeFeedback {
+                predicted_valence: -0.5,
+                actual_valence: 0.8,
+                confidence: 1.0,
+            })
+            .unwrap();
         assert!(positive_error > 0.0);
         assert!(positive.state().phasic.satisfaction > 0.0);
         assert!(positive.state().phasic.frustration == 0.0);
 
         let mut negative = AffectEngine::default();
-        let negative_error = negative.observe_outcome(OutcomeFeedback {
-            predicted_valence: 0.8,
-            actual_valence: -0.5,
-            confidence: 1.0,
-        }).unwrap();
+        let negative_error = negative
+            .observe_outcome(OutcomeFeedback {
+                predicted_valence: 0.8,
+                actual_valence: -0.5,
+                confidence: 1.0,
+            })
+            .unwrap();
         assert!(negative_error < 0.0);
         assert!(negative.state().phasic.frustration > 0.0);
         assert!(negative.state().phasic.satisfaction == 0.0);

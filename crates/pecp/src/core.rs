@@ -1,7 +1,9 @@
 use std::collections::VecDeque;
 use std::path::Path;
 
-use pathos::{AffectEngine, AffectSnapshot, EmotionChannels, EngineError, IngestResult, OutcomeFeedback};
+use pathos::{
+    AffectEngine, AffectSnapshot, EmotionChannels, EngineError, IngestResult, OutcomeFeedback,
+};
 
 use crate::ledger::{
     AffectVector, ExperienceInput, ExperienceLedger, ExperienceRecord, LedgerError,
@@ -127,7 +129,8 @@ impl PecpCore {
         })?;
 
         let memory_stats = recall.summary;
-        let affect = AffectVector::from_channels(staged_affect.snapshot().state.effective_channels());
+        let affect =
+            AffectVector::from_channels(staged_affect.snapshot().state.effective_channels());
         let memory_affect = AffectVector::from_channels(recall.remembered_affect());
         let record = ExperienceRecord::from_input(
             &input,

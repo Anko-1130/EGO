@@ -64,8 +64,7 @@ impl DriveGenerator {
             0.02
         };
         let expires_at_ms = now_ms.saturating_add(self.lifetime_ms.clamp(1, 300_000));
-        let protect = (affect.alarm * 0.95 + regulation.stability_need * 0.12)
-            .clamp(0.0, 1.0);
+        let protect = (affect.alarm * 0.95 + regulation.stability_need * 0.12).clamp(0.0, 1.0);
         let verify = (affect.alarm * (0.45 + uncertainty * 0.55)
             + affect.anticipation * uncertainty * 0.2
             + regulation.uncertainty_pressure * 0.18)
@@ -74,14 +73,21 @@ impl DriveGenerator {
         let candidates = [
             (
                 DriveKind::Explore,
-                (affect.curiosity * (1.0 - affect.alarm * 0.70)
+                (affect.curiosity
+                    * (1.0 - affect.alarm * 0.70)
                     * (1.0 - regulation.cognitive_load * 0.20)
                     + regulation.exploration_need * 0.08)
                     .clamp(0.0, 1.0),
             ),
-            (DriveKind::Continue, affect.satisfaction * (1.0 - regulation.cognitive_load * 0.12)),
-            (DriveKind::Prepare, (affect.anticipation * 0.85
-                + regulation.uncertainty_pressure * 0.08).clamp(0.0, 1.0)),
+            (
+                DriveKind::Continue,
+                affect.satisfaction * (1.0 - regulation.cognitive_load * 0.12),
+            ),
+            (
+                DriveKind::Prepare,
+                (affect.anticipation * 0.85 + regulation.uncertainty_pressure * 0.08)
+                    .clamp(0.0, 1.0),
+            ),
             (
                 DriveKind::SwitchTask,
                 affect.boredom * (1.0 - affect.alarm * 0.50),
@@ -95,8 +101,10 @@ impl DriveGenerator {
                     + regulation.cognitive_load * 0.12)
                     .clamp(0.0, 1.0),
             ),
-            (DriveKind::Consolidate, (affect.satisfaction * 0.55
-                + regulation.cognitive_load * 0.08).clamp(0.0, 1.0)),
+            (
+                DriveKind::Consolidate,
+                (affect.satisfaction * 0.55 + regulation.cognitive_load * 0.08).clamp(0.0, 1.0),
+            ),
         ];
 
         candidates
@@ -383,13 +391,20 @@ mod tests {
         let calm_drives = generator.generate(&calm, 10, &[]);
         let loaded_drives = generator.generate(&loaded, 10, &[]);
         let intensity = |drives: &[Drive], kind| {
-            drives.iter().find(|drive| drive.kind == kind)
-                .map(|drive| drive.intensity).unwrap_or(0.0)
+            drives
+                .iter()
+                .find(|drive| drive.kind == kind)
+                .map(|drive| drive.intensity)
+                .unwrap_or(0.0)
         };
-        assert!(intensity(&loaded_drives, DriveKind::Replan)
-            > intensity(&calm_drives, DriveKind::Replan));
-        assert!(intensity(&loaded_drives, DriveKind::Consolidate)
-            > intensity(&calm_drives, DriveKind::Consolidate));
+        assert!(
+            intensity(&loaded_drives, DriveKind::Replan)
+                > intensity(&calm_drives, DriveKind::Replan)
+        );
+        assert!(
+            intensity(&loaded_drives, DriveKind::Consolidate)
+                > intensity(&calm_drives, DriveKind::Consolidate)
+        );
     }
 
     #[test]

@@ -63,9 +63,7 @@ pub struct OutcomeFeedback {
 
 impl OutcomeFeedback {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if !self.predicted_valence.is_finite()
-            || !(-1.0..=1.0).contains(&self.predicted_valence)
-        {
+        if !self.predicted_valence.is_finite() || !(-1.0..=1.0).contains(&self.predicted_valence) {
             return Err("predicted_valence");
         }
         if !self.actual_valence.is_finite() || !(-1.0..=1.0).contains(&self.actual_valence) {
@@ -112,11 +110,9 @@ impl NeuroState {
         appraisal.impulses.alarm = finite_unit(appraisal.impulses.alarm * alerting);
         appraisal.impulses.frustration =
             finite_unit(appraisal.impulses.frustration * (0.9 + 0.2 * alerting));
-        appraisal.impulses.satisfaction =
-            finite_unit(appraisal.impulses.satisfaction * reward);
-        appraisal.impulses.anticipation = finite_unit(
-            appraisal.impulses.anticipation * (0.9 + 0.1 * alerting + 0.1 * attention),
-        );
+        appraisal.impulses.satisfaction = finite_unit(appraisal.impulses.satisfaction * reward);
+        appraisal.impulses.anticipation =
+            finite_unit(appraisal.impulses.anticipation * (0.9 + 0.1 * alerting + 0.1 * attention));
         appraisal.dimension_targets.arousal =
             finite_unit(appraisal.dimension_targets.arousal * (0.85 + 0.3 * alerting));
         appraisal
@@ -149,11 +145,8 @@ impl NeuroState {
             + 0.25 * context.information_gap
             + 0.20 * context.learnability)
             .clamp(0.0, 1.0);
-        let alerting_target = (0.45
-            + 0.25 * surprise
-            + 0.20 * uncertainty
-            + 0.10 * stability_need)
-            .clamp(0.0, 1.0);
+        let alerting_target =
+            (0.45 + 0.25 * surprise + 0.20 * uncertainty + 0.10 * stability_need).clamp(0.0, 1.0);
 
         self.homeostasis.cognitive_load =
             lerp(self.homeostasis.cognitive_load, cognitive_load, 0.20);
@@ -165,8 +158,7 @@ impl NeuroState {
             lerp(self.homeostasis.stability_need, stability_need, 0.22);
         self.modulators.attention_precision =
             lerp(self.modulators.attention_precision, attention_target, 0.20);
-        self.modulators.alerting_gain =
-            lerp(self.modulators.alerting_gain, alerting_target, 0.25);
+        self.modulators.alerting_gain = lerp(self.modulators.alerting_gain, alerting_target, 0.25);
         self.precision_weighted_surprise = finite_unit(surprise);
     }
 
@@ -195,8 +187,12 @@ impl NeuroState {
     pub(crate) fn advance(&mut self, elapsed_ms: u64) {
         self.homeostasis.cognitive_load =
             relax(self.homeostasis.cognitive_load, 0.10, elapsed_ms, 45_000);
-        self.homeostasis.uncertainty_pressure =
-            relax(self.homeostasis.uncertainty_pressure, 0.10, elapsed_ms, 60_000);
+        self.homeostasis.uncertainty_pressure = relax(
+            self.homeostasis.uncertainty_pressure,
+            0.10,
+            elapsed_ms,
+            60_000,
+        );
         self.homeostasis.exploration_need =
             relax(self.homeostasis.exploration_need, 0.10, elapsed_ms, 90_000);
         self.homeostasis.stability_need =
@@ -365,7 +361,9 @@ mod tests {
             state.reward_prediction_error.abs(),
             state.precision_weighted_surprise,
         ];
-        assert!(values.iter().all(|value| value.is_finite() && (0.0..=1.0).contains(value)));
+        assert!(values
+            .iter()
+            .all(|value| value.is_finite() && (0.0..=1.0).contains(value)));
     }
 
     #[test]
