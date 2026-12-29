@@ -380,7 +380,8 @@ mod tests {
                 },
             ],
             0.0,
-        ).unwrap();
+        )
+        .unwrap();
         let config = AnnealingConfig {
             temperature_steps: 160,
             sweeps_per_temperature: 32,
