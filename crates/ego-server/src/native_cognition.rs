@@ -3,6 +3,8 @@
 //! It provides inspectable symbolic structures that later learning can refine.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::{Path, PathBuf};
+use serde::{Deserialize, Serialize};
 
 const MAX_INPUT_CHARS: usize = 12_000;
 const MAX_TOKENS: usize = 2_048;
@@ -131,16 +133,60 @@ pub struct Plan {
 pub struct LearningState {
     pub rule_success: BTreeMap<String, (u32, u32)>,
     pub revision_count: u64,
+    path: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct LearningFile {
+    schema_version: u16,
+    rule_success: BTreeMap<String, (u32, u32)>,
+    revision_count: u64,
 }
 
 impl Default for LearningState {
     fn default() -> Self {
-        Self { rule_success: BTreeMap::new(), revision_count: 0 }
+        Self { rule_success: BTreeMap::new(), revision_count: 0, path: PathBuf::new() }
     }
 }
 
 impl LearningState {
+    pub fn open_file(path: impl AsRef<Path>) -> Result<Self, String> {
+        let path = path.as_ref().to_path_buf();
+        let stored = match std::fs::metadata(&path) {
+            Ok(meta) => {
+                if meta.len() > 64 * 1024 { return Err("native learning state exceeds size limit".into()); }
+                let bytes = std::fs::read(&path).map_err(|_| "cannot read native learning state")?;
+                let file: LearningFile = serde_json::from_slice(&bytes).map_err(|_| "native learning state is invalid")?;
+                if file.schema_version != 1 || file.rule_success.len() > 256
+                    || file.rule_success.iter().any(|(key, _)| key.is_empty() || key.len() > 64
+                        || !key.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')) {
+                    return Err("native learning state schema or values are invalid".into());
+                }
+                file
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => LearningFile {
+                schema_version: 1, rule_success: BTreeMap::new(), revision_count: 0,
+            },
+            Err(_) => return Err("cannot inspect native learning state".into()),
+        };
+        Ok(Self { rule_success: stored.rule_success, revision_count: stored.revision_count, path })
+    }
+
+    pub fn persist(&self) -> Result<(), String> {
+        if self.path.as_os_str().is_empty() || self.rule_success.len() > 256 {
+            return Err("native learning state path or capacity is invalid".into());
+        }
+        let file = LearningFile { schema_version: 1, rule_success: self.rule_success.clone(), revision_count: self.revision_count };
+        let bytes = serde_json::to_vec(&file).map_err(|_| "cannot serialize native learning state")?;
+        if bytes.len() > 64 * 1024 { return Err("native learning state exceeds size limit".into()); }
+        let temp = self.path.with_extension("tmp");
+        std::fs::write(&temp, bytes).map_err(|_| "cannot write native learning state")?;
+        std::fs::rename(&temp, &self.path).map_err(|_| "cannot commit native learning state")
+    }
+
     pub fn observe(&mut self, rule: &str, accepted: bool) {
+        if rule.is_empty() || rule.len() > 64 || !rule.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-') { return; }
+        if !self.rule_success.contains_key(rule) && self.rule_success.len() >= 256 { return; }
         let entry = self.rule_success.entry(rule.to_owned()).or_insert((0, 0));
         if accepted { entry.0 = entry.0.saturating_add(1); }
         else { entry.1 = entry.1.saturating_add(1); }
