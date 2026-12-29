@@ -1,10 +1,12 @@
 use std::env;
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use aoi_llm::{
-    chat_corpus_text, evaluate_chat_corpus, evaluate_corpus, load_checkpoint, save_checkpoint,
-    train_chat_corpus, train_corpus, BpeTokenizer, ModelConfig, NativeTransformer, TrainingConfig,
+    chat_corpus_text, evaluate_chat_corpus, evaluate_corpus, load_checkpoint,
+    load_quantized_checkpoint, save_checkpoint, save_quantized_checkpoint, train_chat_corpus,
+    train_corpus, BpeTokenizer, ModelConfig, NativeTransformer, TrainingConfig,
 };
 
 const MAX_CORPUS_BYTES: u64 = 128 * 1024 * 1024;
@@ -24,6 +26,7 @@ fn run() -> Result<(), String> {
         Some("evaluate") => evaluate_command(&args[1..], false),
         Some("evaluate-chat") => evaluate_command(&args[1..], true),
         Some("inspect") => inspect_command(&args[1..]),
+        Some("quantize") => quantize_command(&args[1..]),
         _ => {
             print_usage();
             Err("a command is required".into())
@@ -155,25 +158,84 @@ fn inspect_command(args: &[String]) -> Result<(), String> {
     let path = args
         .first()
         .ok_or_else(|| "inspect requires a checkpoint path".to_owned())?;
-    let (model, tokenizer) =
-        load_checkpoint(path).map_err(|error| format!("cannot load checkpoint: {error}"))?;
-    let report = serde_json::json!({
-        "engine": "AOI Native Transformer",
-        "checkpoint_format": aoi_llm::CHECKPOINT_FORMAT_VERSION,
-        "vocabulary_size": tokenizer.vocab_size(),
-        "bpe_merge_count": tokenizer.merge_count(),
-        "hidden_size": model.config().hidden_size,
-        "layers": model.config().num_layers,
-        "attention_heads": model.config().num_heads,
-        "intermediate_size": model.config().intermediate_size,
-        "context_window": model.config().max_seq_len,
-        "parameters": model.config().parameter_count(),
-        "weight_format": "FP32"
-    });
+    let mut magic = [0u8; 8];
+    fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut magic))
+        .map_err(|error| format!("cannot read checkpoint header: {error}"))?;
+    let report = if &magic == b"AOIQ8V01" {
+        let (model, tokenizer) = load_quantized_checkpoint(path)
+            .map_err(|error| format!("cannot load Q8 checkpoint: {error}"))?;
+        serde_json::json!({
+            "engine": "AOI Native Transformer",
+            "checkpoint_format": "AOIQ8V01",
+            "vocabulary_size": tokenizer.vocab_size(),
+            "bpe_merge_count": tokenizer.merge_count(),
+            "hidden_size": model.config().hidden_size,
+            "layers": model.config().num_layers,
+            "attention_heads": model.config().num_heads,
+            "intermediate_size": model.config().intermediate_size,
+            "context_window": model.config().max_seq_len,
+            "parameters": model.config().parameter_count(),
+            "weight_format": "INT8 per-channel with FP32 scales and norms"
+        })
+    } else {
+        let (model, tokenizer) =
+            load_checkpoint(path).map_err(|error| format!("cannot load FP32 checkpoint: {error}"))?;
+        serde_json::json!({
+            "engine": "AOI Native Transformer",
+            "checkpoint_format": aoi_llm::CHECKPOINT_FORMAT_VERSION,
+            "vocabulary_size": tokenizer.vocab_size(),
+            "bpe_merge_count": tokenizer.merge_count(),
+            "hidden_size": model.config().hidden_size,
+            "layers": model.config().num_layers,
+            "attention_heads": model.config().num_heads,
+            "intermediate_size": model.config().intermediate_size,
+            "context_window": model.config().max_seq_len,
+            "parameters": model.config().parameter_count(),
+            "weight_format": "FP32"
+        })
+    };
     println!(
         "{}",
         serde_json::to_string_pretty(&report)
             .map_err(|error| format!("cannot serialize checkpoint information: {error}"))?
+    );
+    Ok(())
+}
+
+fn quantize_command(args: &[String]) -> Result<(), String> {
+    if args.len() != 2 {
+        print_usage();
+        return Err("quantize requires an FP32 source and Q8 destination".into());
+    }
+    if args[0] == args[1] {
+        return Err("source and destination checkpoint paths must differ".into());
+    }
+    let source = Path::new(&args[0]);
+    let destination = Path::new(&args[1]);
+    if destination.exists() {
+        return Err("Q8 destination already exists; choose another path".into());
+    }
+    let (model, tokenizer) =
+        load_checkpoint(source).map_err(|error| format!("cannot load FP32 checkpoint: {error}"))?;
+    let source_bytes = fs::metadata(source)
+        .map_err(|error| format!("cannot inspect source checkpoint: {error}"))?
+        .len();
+    save_quantized_checkpoint(destination, &model, &tokenizer)
+        .map_err(|error| format!("cannot save Q8 checkpoint: {error}"))?;
+    let destination_bytes = fs::metadata(destination)
+        .map_err(|error| format!("cannot inspect Q8 checkpoint: {error}"))?
+        .len();
+    println!(
+        "{}",
+        serde_json::json!({
+            "source_bytes": source_bytes,
+            "quantized_bytes": destination_bytes,
+            "size_ratio": destination_bytes as f64 / source_bytes.max(1) as f64,
+            "format": "AOIQ8V01",
+            "quantization": "symmetric-int8-per-output-channel",
+            "note": "This is weight-storage compression; runtime latency and energy require device benchmarks."
+        })
     );
     Ok(())
 }
@@ -309,6 +371,7 @@ fn print_usage() {
          Train chat:  aoi-train train-chat <conversations.jsonl> <checkpoint.aoi> [options]\n\
          Evaluate:    aoi-train evaluate <checkpoint.aoi> <held-out.txt> [sequence-length]\n\
          Evaluate chat: aoi-train evaluate-chat <checkpoint.aoi> <held-out.jsonl> [sequence-length]\n\
-         Inspect:  aoi-train inspect <checkpoint.aoi>"
+         Inspect:  aoi-train inspect <checkpoint.aoi|checkpoint.aoiq8>\n\
+         Quantize:  aoi-train quantize <checkpoint.aoi> <checkpoint.aoiq8>"
     );
 }
