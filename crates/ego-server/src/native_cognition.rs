@@ -1851,7 +1851,7 @@ mod tests {
 
     #[test]
     fn japanese_long_distance_reference_searches_more_than_eight_turns() {
-        let mut history = vec!["user: 無関係な短い発話です。".to_owned(); 12];
+        let mut history = vec!["user: はい。".to_owned(); 12];
         history[0] = "user: AOIは独自の認知システムです。".into();
         let parsed = parse_with_context("それは学習します。", &history);
         assert_eq!(parsed.references.len(), 1);
