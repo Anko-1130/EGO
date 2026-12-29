@@ -462,12 +462,12 @@ fn build_chat_samples(
         for (role, content) in &conversation {
             transcript.push_str("<|");
             transcript.push_str(role);
-            transcript.push_str("|>\\n");
+            transcript.push_str("|>\n");
             let start = transcript.len();
             transcript.push_str(content);
             let end = transcript.len();
             if role == "assistant" { assistant_spans.push((start, end)); }
-            transcript.push('\\n');
+            transcript.push('\n');
             final_message_is_assistant = role == "assistant";
         }
 
@@ -654,7 +654,7 @@ mod tests {
 
     #[test]
     fn chat_sft_trains_only_assistant_response_spans() {
-        let corpus = r#"{\"messages\":[{\"role\":\"system\",\"content\":\"丁寧に答える。\"},{\"role\":\"user\",\"content\":\"AOIとは？\"},{\"role\":\"assistant\",\"content\":\"AOIは独自の知能システムです。\"}]}"#;
+        let corpus = r#"{"messages":[{"role":"system","content":"丁寧に答える。"},{"role":"user","content":"AOIとは？"},{"role":"assistant","content":"AOIは独自の知能システムです。"}]}"#;
         let tokenizer_corpus = chat_corpus_text(corpus).unwrap();
         let tokenizer = BpeTokenizer::train(&tokenizer_corpus, 270).unwrap();
         let model = NativeTransformer::new(
@@ -674,7 +674,7 @@ mod tests {
 
     #[test]
     fn chat_sft_rejects_unsupported_tool_roles_instead_of_silently_mislearning() {
-        let corpus = r#"{\"messages\":[{\"role\":\"user\",\"content\":\"run\"},{\"role\":\"tool\",\"content\":\"done\"},{\"role\":\"assistant\",\"content\":\"done\"}]}"#;
+        let corpus = r#"{"messages":[{"role":"user","content":"run"},{"role":"tool","content":"done"},{"role":"assistant","content":"done"}]}"#;
         assert!(chat_corpus_text(corpus).is_err());
     }
 
