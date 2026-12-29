@@ -274,15 +274,23 @@ pub fn form_concepts(parsed: &ParsedUtterance) -> ConceptGraph {
         for label in &labels {
             let id = concept_id(label);
             if id.is_empty() || graph.concepts.len() >= MAX_CONCEPTS { continue; }
-            graph.concepts.entry(id.clone()).or_insert_with(|| Concept {
+            let concept = graph.concepts.entry(id.clone()).or_insert_with(|| Concept {
                 id, label: label.clone(), attributes: BTreeSet::new(), evidence: Vec::new(),
-            }).evidence.push(clause.text.clone());
+            });
+            if let Some(predicate) = &clause.predicate {
+                concept.attributes.insert(predicate.clone());
+            }
+            concept.evidence.push(clause.text.clone());
         }
         if let (Some(subject), Some(object)) = (&clause.subject, &clause.object) {
-            let kind = if clause.predicate.as_deref().map(|p| p.contains("原因") || p.contains("ため")).unwrap_or(false) {
-                RelationKind::Causes
-            } else if clause.negated { RelationKind::Contradicts }
-            else { RelationKind::RelatedTo };
+            let predicate = clause.predicate.as_deref().unwrap_or("");
+            let kind = if clause.negated { RelationKind::Contradicts }
+                else if predicate.contains("原因") || predicate.contains("ため") { RelationKind::Causes }
+                else if predicate.contains("依存") { RelationKind::DependsOn }
+                else if predicate.contains("一部") || predicate.contains("構成") { RelationKind::PartOf }
+                else if predicate.contains("属性") || predicate.contains("性質") { RelationKind::HasProperty }
+                else if predicate.contains("種類") || predicate.contains("分類") { RelationKind::IsA }
+                else { RelationKind::RelatedTo };
             graph.relations.insert(Relation { from: concept_id(subject), kind, to: concept_id(object) });
         }
     }
