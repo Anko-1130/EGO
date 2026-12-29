@@ -3,14 +3,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::sessions::StoredMessage;
-use aoi_llm::{load_checkpoint, BpeTokenizer, GenerationConfig, NativeTransformer};
+use aoi_llm::{load_checkpoint, BpeTokenizer, GenerationConfig, NativeTransformer, QuantizedNativeTransformer};
 
 const MAX_PROMPT_BYTES: usize = 48 * 1024;
 const MAX_HISTORY_MESSAGES: usize = 24;
 
 #[derive(Clone)]
 pub struct LocalLanguageModel {
-    model: Arc<NativeTransformer>,
+    model: Arc<QuantizedNativeTransformer>,
     tokenizer: Arc<BpeTokenizer>,
     model_name: String,
 }
@@ -32,14 +32,19 @@ impl LocalLanguageModel {
         let Some(path) = path else {
             return Ok(None);
         };
-        let (model, tokenizer) = load_checkpoint(&path)
+        let (training_model, tokenizer) = load_checkpoint(&path)
             .map_err(|error| format!("cannot load AOI native checkpoint: {error}"))?;
         let model_name = format!(
-            "AOI Native Transformer ({} layers, {} hidden, {} vocab)",
-            model.config().num_layers,
-            model.config().hidden_size,
+            "AOI Native Transformer INT8 ({} layers, {} hidden, {} vocab)",
+            training_model.config().num_layers,
+            training_model.config().hidden_size,
             tokenizer.vocab_size(),
         );
+        // Convert once during startup. The FP32 training model is dropped after
+        // conversion; all subsequent requests share this immutable INT8 model.
+        let model = training_model
+            .quantized_inference()
+            .map_err(|error| format!("cannot quantize AOI inference weights: {error}"))?;
         Ok(Some(Self {
             model: Arc::new(model),
             tokenizer: Arc::new(tokenizer),
@@ -52,10 +57,13 @@ impl LocalLanguageModel {
         if model.config().vocab_size != tokenizer.vocab_size() {
             return Err("AOI model and tokenizer vocabulary sizes do not match".into());
         }
+        let quantized = model
+            .quantized_inference()
+            .map_err(|error| format!("cannot quantize AOI inference weights: {error}"))?;
         Ok(Self {
-            model: Arc::new(model),
+            model: Arc::new(quantized),
             tokenizer: Arc::new(tokenizer),
-            model_name: "AOI Native Transformer".into(),
+            model_name: "AOI Native Transformer INT8".into(),
         })
     }
 
