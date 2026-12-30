@@ -193,9 +193,7 @@ impl AffectiveHeartCore {
                     | DriveKind::Prepare
                     | DriveKind::SwitchTask
                     | DriveKind::Replan
-                    | DriveKind::Consolidate => {
-                        0.5 + 0.5 * values.respect_for_user_agency
-                    }
+                    | DriveKind::Consolidate => 0.5 + 0.5 * values.respect_for_user_agency,
                     DriveKind::Verify | DriveKind::Protect => 1.0,
                 };
 
