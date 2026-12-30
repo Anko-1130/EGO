@@ -202,6 +202,7 @@ pub fn analysis_prompt(user_request: &str, plan: &str, assessment: &TaskAssessme
          Follow every requirement and constraint. Use explicit intermediate results where useful, \
          but provide conclusions and concise justifications rather than private chain-of-thought. \
          Address edge cases, failure modes, security, performance and maintainability where relevant. \
+         For formal_results in the task specification, treat entailed as implication from the listed premises only; not_entailed includes a counterexample; inconsistent_premises supports no conclusion. Never treat symbolic premises as independently verified real-world facts. \
          Task class: {:?}.\n\
          Validation checklist:\n{}\n\
          Task specification:\n{}\n\
