@@ -3,6 +3,7 @@
 //! causal Transformer decoder, AdamW trainer, checkpoint format and reasoning helpers.
 
 mod checkpoint;
+mod logic;
 mod model;
 mod reasoning;
 mod tensor;
@@ -10,6 +11,10 @@ mod tokenizer;
 mod training;
 
 pub use aoi_quantum::{AnnealingConfig, IsingModel, QuboError, QuboModel, QuboSolution, QuboTerm};
+pub use logic::{
+    check_entailment, check_tautology, EntailmentResult, EntailmentStatus, LogicError, Proposition,
+    MAX_LOGIC_ARITY, MAX_LOGIC_ATOMS, MAX_LOGIC_DEPTH, MAX_LOGIC_NODES, MAX_LOGIC_PREMISES,
+};
 pub use checkpoint::{
     load_checkpoint, load_compact_checkpoint, load_inference_checkpoint, load_quantized_checkpoint,
     save_checkpoint, save_compact_checkpoint, save_quantized_checkpoint, CheckpointError,
