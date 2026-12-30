@@ -6,9 +6,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[cfg(test)]
 use pathos::{AffectEvent, AppraisalContext};
 use pathos::{AffectiveComplexes, DriveKind, SocialAffectEvidence};
+use pecp::PecpCore;
 #[cfg(test)]
 use pecp::{ExperienceInput, ExperienceProcessResult};
-use pecp::PecpCore;
 use uuid::Uuid;
 
 use crate::learning::{DialogueLearning, DialogueSignals};
