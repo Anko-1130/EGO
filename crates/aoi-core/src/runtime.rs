@@ -923,5 +923,4 @@ mod tests {
         assert_eq!(runtime.eab().concept_count(), 1);
         assert!(runtime.verify_memory().is_ok());
     }
-
 }
