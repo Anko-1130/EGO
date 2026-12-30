@@ -330,9 +330,18 @@ fn analyze_shared_row_command(args: &[String]) -> Result<(), String> {
     let report = model
         .analyze_shared_row_basis(config)
         .map_err(|error| format!("shared-row compression analysis failed: {error}"))?;
-    let total_fp32 = report.iter().map(|item| item.fp32_source_bytes).sum::<usize>();
-    let total_int4 = report.iter().map(|item| item.groupwise_int4_bytes).sum::<usize>();
-    let total_shared = report.iter().map(|item| item.shared_basis_bytes).sum::<usize>();
+    let total_fp32 = report
+        .iter()
+        .map(|item| item.fp32_source_bytes)
+        .sum::<usize>();
+    let total_int4 = report
+        .iter()
+        .map(|item| item.groupwise_int4_bytes)
+        .sum::<usize>();
+    let total_shared = report
+        .iter()
+        .map(|item| item.shared_basis_bytes)
+        .sum::<usize>();
     let total_dense_macs = report.iter().map(|item| item.dense_macs).sum::<usize>();
     let total_estimated_macs = report
         .iter()
