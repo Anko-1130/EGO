@@ -1,7 +1,12 @@
+use aoi_llm::{
+    analysis_prompt as native_analysis_prompt, assess_task,
+    planning_prompt as native_planning_prompt, synthesis_prompt as native_synthesis_prompt,
+    ReasoningMode as NativeReasoningMode,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::cognition::ReasoningControl;
-use crate::provider::{OpenAiCompatibleProvider, ProviderError};
+use crate::inference::{InferenceError, LocalLanguageModel};
 use crate::sessions::StoredMessage;
 
 const PLAN_TOKENS: u32 = 768;
@@ -44,7 +49,7 @@ fn parse_policy(value: &str) -> Result<ReasoningPolicy, String> {
 pub struct ReasoningTelemetry {
     pub mode: &'static str,
     pub complexity_score: u8,
-    pub provider_calls: u8,
+    pub inference_passes: u8,
     pub learning_extraction_calls: u8,
     pub learning_extraction_succeeded: bool,
     pub drive_triggered_deliberation: bool,
@@ -94,21 +99,27 @@ enum ReviewDecision {
 }
 
 pub async fn generate(
-    provider: &OpenAiCompatibleProvider,
+    model: &LocalLanguageModel,
     policy: ReasoningPolicy,
     system_prompt: &str,
     history: &[StoredMessage],
     user_message: &str,
     control: ReasoningControl,
-) -> Result<(String, ReasoningTelemetry), ProviderError> {
+) -> Result<(String, ReasoningTelemetry), InferenceError> {
     let control = bounded_control(control);
     let score = complexity_score(user_message);
+    let native_mode = match policy {
+        ReasoningPolicy::Direct => NativeReasoningMode::Direct,
+        ReasoningPolicy::Deep => NativeReasoningMode::Deep,
+        ReasoningPolicy::Auto => NativeReasoningMode::Deliberate,
+    };
+    let assessment = assess_task(user_message, native_mode);
     let drive_triggered =
         policy == ReasoningPolicy::Auto && score < 2 && drive_requests_deliberation(control);
     let deliberate = match policy {
         ReasoningPolicy::Direct => false,
         ReasoningPolicy::Deep => true,
-        ReasoningPolicy::Auto => score >= 2 || drive_triggered,
+        ReasoningPolicy::Auto => score >= 2 || drive_triggered || assessment.use_plan,
     };
     let review_budget = if deliberate {
         selected_review_budget(control)
@@ -117,16 +128,17 @@ pub async fn generate(
     };
     let explorer_temperature = explorer_temperature(control);
     if !deliberate {
-        let answer = provider
+        let answer = model
             .complete_with_options(system_prompt, history, user_message, ANSWER_TOKENS, 0.35)
             .await?;
         return Ok((answer, direct_telemetry(score, control)));
     }
 
-    let plan_prompt = format!("{system_prompt}\n\n{}",
-        "AOI TASK PLANNER: Identify the user's outcome, constraints, dependencies, assumptions, and verifiable checks. Return only JSON with exactly these keys: summary (string), subproblems (2-7 concise strings), assumptions (0-5 strings), verification_checks (2-7 concrete strings). Do not solve the task yet. Do not invent sources, tools, or facts. Do not reveal private chain-of-thought."
+    let plan_prompt = format!(
+        "{system_prompt}\n\n{}",
+        native_planning_prompt(user_message, &assessment)
     );
-    let raw_plan = provider
+    let raw_plan = model
         .complete_with_options(&plan_prompt, history, user_message, PLAN_TOKENS, 0.1)
         .await?;
     let parsed = parse_plan(&raw_plan);
@@ -134,8 +146,9 @@ pub async fn generate(
     let plan = parsed.unwrap_or_else(fallback_plan);
     let plan_json = serde_json::to_string(&plan).unwrap_or_else(|_| "{}".into());
 
-    let primary_prompt = format!("{system_prompt}\n\n{}",
-        "AOI PRIMARY ANALYST: Build the strongest complete solution for the user's actual target. Preserve the full ambition and every explicit requirement; do not silently downgrade scope. Explore technically strong routes, dependencies, implementation details, and trade-offs. Convert obstacles into concrete alternatives. Identify only material claims that genuinely need evidence. Treat the plan as a checklist, not evidence. Return concise actionable findings, not private chain-of-thought."
+    let primary_prompt = format!(
+        "{system_prompt}\n\n{}",
+        native_analysis_prompt(user_message, &plan_json, &assessment)
     );
     let challenger_prompt = format!("{system_prompt}\n\n{}",
         "AOI INDEPENDENT CHALLENGER: Independently derive another approach. Seek counterexamples, omitted requirements, hidden assumptions, boundary conditions, failure modes, security and performance risks. For code inspect types, error paths, concurrency, security, and compatibility. For quantitative tasks inspect assumptions, units, and limiting cases. Do not invent objections. You cannot browse or execute code. Return concise actionable findings, not private chain-of-thought."
@@ -148,23 +161,23 @@ pub async fn generate(
     let challenger_input = format!("REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nIndependently challenge the solution and find material failure modes.");
     let explorer_input = format!("REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nExplore high-capability alternative approaches and combinations.");
     let (primary_result, challenger_result, explorer_result) = tokio::join!(
-        provider.complete_with_model(
-            provider.analyst_model(),
+        model.complete_with_model(
+            model.analyst_model(),
             &primary_prompt,
             history,
             &primary_input,
             ANALYSIS_TOKENS,
             0.25
         ),
-        provider.complete_with_model(
-            provider.critic_model(),
+        model.complete_with_model(
+            model.critic_model(),
             &challenger_prompt,
             history,
             &challenger_input,
             ANALYSIS_TOKENS,
             0.15
         ),
-        provider.complete_with_options(
+        model.complete_with_options(
             &explorer_prompt,
             history,
             &explorer_input,
@@ -176,7 +189,7 @@ pub async fn generate(
     let challenger = challenger_result.ok();
     let explorer = explorer_result.ok();
     if primary.is_none() && challenger.is_none() && explorer.is_none() {
-        return Err(ProviderError::Transport);
+        return Err(InferenceError::Generation);
     }
     let tracks =
         u8::from(primary.is_some()) + u8::from(challenger.is_some()) + u8::from(explorer.is_some());
@@ -188,16 +201,20 @@ pub async fn generate(
         "Creative exploration unavailable; continue with the available solution tracks.".into()
     });
 
-    let synthesis_prompt = format!("{system_prompt}\n\n{}",
-        "AOI SYNTHESIZER: Integrate the strongest useful findings from the primary solution, independent challenge, and creative exploration. Preserve the user's full target and explicit requirements. Do not downgrade scope merely because one route is difficult; choose or combine the strongest viable routes and explain how to overcome obstacles. Resolve material disagreements, discard unsupported factual claims, and use the plan as a coverage checklist. Separate facts, assumptions, and inferences where it materially matters. Check calculations, types, error paths, security, concurrency, performance, and compatibility conceptually. Never claim browsing, source verification, compilation, tests, or execution that did not happen. Do not reveal private chain-of-thought."
-    );
-    let synthesis_input = format!(
-        "REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nPRIMARY SOLUTION\n{}\n\nINDEPENDENT CHALLENGE\n{}\n\nCREATIVE EXPLORATION\n{}\n\nProduce the strongest complete candidate answer. Retain useful ambition while keeping factual claims accurate.",
+    let candidate_bundle = format!(
+        "PRIMARY SOLUTION\n{}\n\nINDEPENDENT CHALLENGE\n{}\n\nCREATIVE EXPLORATION\n{}",
         bounded_text(&primary, 10000),
         bounded_text(&challenger, 10000),
         bounded_text(&explorer, 10000)
     );
-    let mut draft = provider
+    let synthesis_prompt = format!(
+        "{system_prompt}\n\n{}",
+        native_synthesis_prompt(user_message, &plan_json, &candidate_bundle, &challenger)
+    );
+    let synthesis_input = format!(
+        "REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nCANDIDATE FINDINGS\n{candidate_bundle}\n\nProduce the strongest complete user-facing answer."
+    );
+    let mut draft = model
         .complete_with_options(
             &synthesis_prompt,
             history,
@@ -220,9 +237,9 @@ pub async fn generate(
         let review_input = format!("REQUEST\n{user_message}\n\nPLAN\n{plan_json}\n\nCANDIDATE\n{draft}\n\nAudit this answer.");
         calls = calls.saturating_add(1);
         review_rounds = review_rounds.saturating_add(1);
-        let raw = match provider
+        let raw = match model
             .complete_with_model(
-                provider.reviewer_model(),
+                model.reviewer_model(),
                 &review_prompt,
                 history,
                 &review_input,
@@ -286,7 +303,7 @@ pub async fn generate(
             fixes.join("\n- ")
         );
         calls = calls.saturating_add(1);
-        draft = provider
+        draft = model
             .complete_with_options(&repair_prompt, history, &repair_input, ANSWER_TOKENS, 0.2)
             .await?;
         revision_rounds = revision_rounds.saturating_add(1);
@@ -300,7 +317,7 @@ pub async fn generate(
         ReasoningTelemetry {
             mode: "deliberative",
             complexity_score: score,
-            provider_calls: calls,
+            inference_passes: calls,
             learning_extraction_calls: 0,
             learning_extraction_succeeded: false,
             drive_triggered_deliberation: drive_triggered,
@@ -332,7 +349,7 @@ fn direct_telemetry(score: u8, control: ReasoningControl) -> ReasoningTelemetry 
     ReasoningTelemetry {
         mode: "direct",
         complexity_score: score,
-        provider_calls: 1,
+        inference_passes: 1,
         learning_extraction_calls: 0,
         learning_extraction_succeeded: false,
         drive_triggered_deliberation: false,

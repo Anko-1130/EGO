@@ -1,0 +1,33 @@
+//! AOI's independent language-model implementation.
+//! The crate contains its own byte-level BPE tokenizer, tensor/autograd engine,
+//! causal Transformer decoder, AdamW trainer, checkpoint format and reasoning helpers.
+
+mod checkpoint;
+mod model;
+mod reasoning;
+mod tensor;
+mod tokenizer;
+mod training;
+
+pub use aoi_quantum::{AnnealingConfig, IsingModel, QuboError, QuboModel, QuboSolution, QuboTerm};
+pub use checkpoint::{
+    load_checkpoint, load_inference_checkpoint, load_quantized_checkpoint, save_checkpoint,
+    save_quantized_checkpoint, CheckpointError,
+};
+pub use model::{
+    GenerationConfig, ModelConfig, ModelError, NativeTransformer, QuantizedNativeTransformer,
+};
+pub use reasoning::{
+    analysis_prompt, assess_task, planning_prompt, review_prompt, synthesis_prompt, ReasoningMode,
+    TaskAssessment, TaskClass,
+};
+pub use tensor::Tensor;
+pub use tokenizer::{escape_chat_content, BpeTokenizer, TokenizerError, BOS_ID, EOS_ID};
+pub use training::{
+    chat_corpus_text, evaluate_chat_corpus, evaluate_corpus, evaluate_quantized_corpus,
+    train_chat_corpus, train_corpus, EvaluationReport, TrainingConfig, TrainingError,
+    TrainingReport,
+};
+
+pub const ENGINE_NAME: &str = "AOI Native Transformer";
+pub const CHECKPOINT_FORMAT_VERSION: u32 = 1;

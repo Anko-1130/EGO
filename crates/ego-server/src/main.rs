@@ -1,7 +1,7 @@
 mod api;
 mod cognition;
+mod inference;
 mod learning;
-mod provider;
 mod reasoning;
 mod sessions;
 
@@ -10,17 +10,20 @@ use std::error::Error;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
+use aoi_core::AoiRuntime;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 use axum::Router;
-use pecp::PecpCore;
+use pathos::AffectObserver;
+use pecp::MemoryAccessController;
 use tokio::net::TcpListener;
 use tower_http::services::ServeDir;
 
 use crate::api::AppState;
+use crate::inference::LocalLanguageModel;
 use crate::learning::LearningMemoryStore;
-use crate::provider::OpenAiCompatibleProvider;
 use crate::reasoning::ReasoningPolicy;
 use crate::sessions::SessionStore;
 
@@ -32,10 +35,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     std::fs::create_dir_all(&data_dir)?;
 
     let ledger_path = data_dir.join("experiences.jsonl");
-    let cognitive = PecpCore::open_file(ledger_path, 100_000)?;
+    let cognitive = AoiRuntime::open_file(ledger_path, 100_000)?;
     let learning_memory = LearningMemoryStore::open_file(data_dir.join("learning-memory.json"))?;
     let sessions = SessionStore::load(data_dir.join("conversations"))?;
-    let provider = OpenAiCompatibleProvider::from_env()?;
+    let model = LocalLanguageModel::from_env()?;
     let reasoning_policy = ReasoningPolicy::from_env()?;
 
     let address: SocketAddr = env::var("AOI_BIND_ADDRESS")
@@ -46,10 +49,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
 
     let state = Arc::new(AppState {
-        provider,
+        model,
         reasoning_policy,
         cognitive: Mutex::new(cognitive),
+        affect_observer: Mutex::new(AffectObserver::default()),
         learning_memory: Mutex::new(learning_memory),
+        memory_access: Mutex::new(MemoryAccessController::default()),
+        runtime_started_at: Instant::now(),
         sessions,
     });
 
@@ -58,6 +64,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/api/v1/health", get(api::health))
         .route("/api/v1/chat", post(api::chat))
         .route("/api/v1/feedback", post(api::feedback))
+        .route(
+            "/api/v1/memory/consent/challenge",
+            post(api::memory_consent_challenge),
+        )
+        .route("/api/v1/memory/consent", post(api::update_memory_consent))
         .fallback_service(ServeDir::new(web_dir).append_index_html_on_directories(true))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
         .with_state(state.clone());
@@ -66,11 +77,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
     println!("AOI runtime listening on http://{address}");
     println!("Reasoning policy: {}", state.reasoning_policy.name());
     println!(
-        "Inference provider: {}",
-        if state.provider.is_some() {
-            "configured"
+        "AOI native inference: {}",
+        if state.model.is_some() {
+            "local checkpoint loaded"
         } else {
-            "not configured (set AOI_API_KEY and AOI_MODEL)"
+            "not loaded (set AOI_MODEL_PATH to a trained .aoi checkpoint)"
         }
     );
 

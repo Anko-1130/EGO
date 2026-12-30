@@ -1,0 +1,15 @@
+[package]
+name = "aoi-core"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "AOI integrated cognitive runtime: EAB, AHC, PATHOS, and PECP"
+
+[lib]
+name = "aoi_core"
+path = "src/lib.rs"
+
+[dependencies]
+pathos = { package = "pathos-core", path = "../pathos" }
+pecp = { package = "pecp-core", path = "../pecp" }
