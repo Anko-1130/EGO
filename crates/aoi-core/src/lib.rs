@@ -1,8 +1,8 @@
 //! AOI's EAB/AHC cognitive architecture integrated with PECP governance.
 mod ahc;
 mod eab;
-mod runtime;
 pub mod lingua;
+mod runtime;
 
 pub use ahc::{
     AffectiveHeartCore, AffectiveHeartSnapshot, AhcError, CoreValueProfile, MotivationSignal,
