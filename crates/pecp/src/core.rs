@@ -316,6 +316,11 @@ impl PecpCore {
         self.ledger.len()
     }
 
+    /// Read-only idempotency check used by AOI's integrated cognitive runtime.
+    pub fn contains_event_id(&self, event_id: &str) -> bool {
+        self.ledger.contains_event_id(event_id)
+    }
+
     pub fn hippocampal_snapshot(&self) -> HippocampalSnapshot {
         self.hippocampus.snapshot()
     }
