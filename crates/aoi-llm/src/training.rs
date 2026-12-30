@@ -946,7 +946,10 @@ mod tests {
             comparison.mixed_int8_int4.weight_ratio_to_fp32 < comparison.int8.weight_ratio_to_fp32
         );
         assert_eq!(comparison.int8.kv_cache_bytes_per_token, Some(40));
-        assert_eq!(comparison.mixed_int8_int4.kv_cache_bytes_per_token, Some(24));
+        assert_eq!(
+            comparison.mixed_int8_int4.kv_cache_bytes_per_token,
+            Some(24)
+        );
         assert!(
             comparison.mixed_int8_int4.kv_cache_bytes_per_token
                 < comparison.int8.kv_cache_bytes_per_token
