@@ -231,6 +231,29 @@ impl AoiRuntime {
         history: &[String],
         recalled_memories: &[String],
     ) -> Result<AoiUtteranceReport, AoiRuntimeError> {
+        self.process_utterance_with_context(
+            input,
+            history,
+            recalled_memories,
+            AppraisalContext {
+                expected_outcome_valence: 0.0,
+                forecast_confidence: 0.0,
+                temporal_proximity: 0.0,
+                learnability: 0.5,
+                information_gap: 0.5,
+                learning_progress: 0.0,
+                task_value: 0.5,
+            },
+        )
+    }
+
+    pub fn process_utterance_with_context(
+        &mut self,
+        input: &str,
+        history: &[String],
+        recalled_memories: &[String],
+        appraisal: AppraisalContext,
+    ) -> Result<AoiUtteranceReport, AoiRuntimeError> {
         let analysis = lingua::analyze_with_memory(input, history, recalled_memories);
         let occurred_at_ms = now_ms();
         let sequence = UTTERANCE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -327,13 +350,15 @@ impl AoiRuntime {
             reliability: confidence,
             novelty: unknown_ratio.clamp(0.0, 1.0),
             prediction_error: ambiguity_ratio.clamp(0.0, 1.0),
-            goal_relevance: 0.5,
-            information_gain: (analysis.frames.len() as f32 / 4.0).clamp(0.0, 1.0),
+            goal_relevance: appraisal.task_value,
+            information_gain: (analysis.frames.len() as f32 / 4.0)
+                .max(appraisal.information_gap * 0.5)
+                .clamp(0.0, 1.0),
             threat_estimate: 0.0,
-            potential_impact: 0.0,
-            urgency: 0.0,
+            potential_impact: appraisal.task_value,
+            urgency: appraisal.temporal_proximity,
             controllability: 0.8,
-            progress: 0.0,
+            progress: appraisal.learning_progress,
             obstruction: 0.0,
             uncertainty: (ambiguity_ratio * 0.7 + unknown_ratio * 0.3).clamp(0.0, 1.0),
             repetition: 0.0,
@@ -346,10 +371,10 @@ impl AoiRuntime {
                 expected_outcome_valence: 0.0,
                 forecast_confidence: 0.0,
                 temporal_proximity: 0.0,
-                learnability: confidence,
-                information_gap: unknown_ratio,
-                learning_progress: 0.0,
-                task_value: 0.5,
+                learnability: appraisal.learnability.min(confidence.max(0.1)),
+                information_gap: appraisal.information_gap.max(unknown_ratio),
+                learning_progress: appraisal.learning_progress,
+                task_value: appraisal.task_value,
             },
             domain_tags: vec!["lingua".into()],
             actual_outcome_valence: 0.0,
@@ -362,6 +387,74 @@ impl AoiRuntime {
         };
         let cycle = self.process_experience(observation, experience)?;
         Ok(AoiUtteranceReport { analysis, cycle })
+    }
+
+    /// Record explicit user feedback as an outcome event through the same
+    /// PECP commit path used by language observations and authorized execution.
+    pub fn record_feedback(
+        &mut self,
+        conversation_id: &str,
+        message_id: &str,
+        rating: i8,
+    ) -> Result<AoiCycleResult, AoiRuntimeError> {
+        if rating != -1 && rating != 1 {
+            return Err(AoiRuntimeError::Pecp("rating must be -1 or 1".into()));
+        }
+        let event_id = format!("chat-feedback/{conversation_id}/{message_id}");
+        let occurred_at_ms = now_ms();
+        let actual_valence = rating as f32;
+        let event = AffectEvent {
+            event_id: event_id.clone(),
+            source: "chat:explicit-user-feedback".into(),
+            occurred_at_ms,
+            reliability: 1.0,
+            novelty: 0.1,
+            prediction_error: 0.5,
+            goal_relevance: 1.0,
+            information_gain: 0.2,
+            threat_estimate: 0.0,
+            potential_impact: 0.1,
+            urgency: 0.0,
+            controllability: 0.9,
+            progress: if rating > 0 { 1.0 } else { 0.0 },
+            obstruction: if rating < 0 { 0.6 } else { 0.0 },
+            uncertainty: 0.05,
+            repetition: 0.0,
+            repeated_failure: 0.0,
+            outcome_confidence: 0.95,
+        };
+        let experience = ExperienceInput {
+            event,
+            context: AppraisalContext {
+                expected_outcome_valence: 0.0,
+                forecast_confidence: 0.5,
+                temporal_proximity: 0.1,
+                learnability: 0.8,
+                information_gap: 0.2,
+                learning_progress: 0.2,
+                task_value: 1.0,
+            },
+            domain_tags: vec!["dialogue-feedback".into()],
+            actual_outcome_valence: actual_valence,
+            predicted_risk: 0.0,
+            actual_risk: 0.0,
+            explored: false,
+            verified: true,
+            continued_after_obstruction: false,
+            replanned: false,
+        };
+        let observation = CognitiveObservation {
+            id: event_id,
+            source: "chat:explicit-user-feedback".into(),
+            occurred_at_ms,
+            confidence: 0.95,
+            concepts: vec![ConceptEvidence {
+                name: "user_feedback".into(),
+                confidence: 0.95,
+            }],
+            relations: Vec::new(),
+        };
+        self.process_experience(observation, experience)
     }
 
     /// AHC motivational priorities directly bias EAB's ready-task ordering.
