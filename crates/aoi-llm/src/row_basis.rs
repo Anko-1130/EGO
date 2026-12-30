@@ -194,7 +194,7 @@ struct EncodedMatrix {
     row_codes: Vec<u16>,
     row_gains: Vec<f32>,
     residual_scales: Vec<f32>,
-    residual_offsets: Vec<usize>,
+    residual_offsets: Vec<u32>,
     residuals: Vec<SparseResidual>,
 }
 
@@ -346,7 +346,8 @@ impl SharedRowBasisPack {
             || matrix.residual_scales.len() != matrix.rows
             || matrix.residual_offsets.len() != matrix.rows + 1
             || matrix.residual_offsets[0] != 0
-            || *matrix.residual_offsets.last().unwrap_or(&usize::MAX) != matrix.residuals.len()
+            || *matrix.residual_offsets.last().unwrap_or(&u32::MAX) as usize
+                != matrix.residuals.len()
         {
             return Err(RowBasisError::InvalidEncodedState);
         }
@@ -376,8 +377,8 @@ impl SharedRowBasisPack {
             if activation == 0.0 {
                 continue;
             }
-            let start = matrix.residual_offsets[row];
-            let end = matrix.residual_offsets[row + 1];
+            let start = matrix.residual_offsets[row] as usize;
+            let end = matrix.residual_offsets[row + 1] as usize;
             for residual in &matrix.residuals[start..end] {
                 let column = residual.column as usize;
                 if column >= self.cols {
@@ -412,8 +413,9 @@ impl SharedRowBasisPack {
                 values[row * matrix.cols + column] =
                     matrix.row_gains[row] * prototype.value(column);
             }
-            for residual in
-                &matrix.residuals[matrix.residual_offsets[row]..matrix.residual_offsets[row + 1]]
+            let start = matrix.residual_offsets[row] as usize;
+            let end = matrix.residual_offsets[row + 1] as usize;
+            for residual in &matrix.residuals[start..end]
             {
                 let column = residual.column as usize;
                 if column >= matrix.cols {
@@ -683,7 +685,8 @@ pub fn compress_shared_rows(
                     });
                 }
             }
-            target.residual_offsets[row_index + 1] = residual_entries.len();
+            target.residual_offsets[row_index + 1] = u32::try_from(residual_entries.len())
+                .map_err(|_| RowBasisError::DimensionOverflow)?;
         }
         target.residuals = residual_entries;
     }
