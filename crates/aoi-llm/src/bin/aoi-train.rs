@@ -2,6 +2,7 @@ use std::env;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
+use std::time::Instant;
 
 use aoi_llm::{
     chat_corpus_text, compare_precision_profiles, evaluate_chat_corpus, evaluate_corpus,
@@ -30,6 +31,7 @@ fn run() -> Result<(), String> {
         Some("evaluate-mixed") => evaluate_mixed_command(&args[1..]),
         Some("compare-precision") => compare_precision_command(&args[1..]),
         Some("analyze-shared-row") => analyze_shared_row_command(&args[1..]),
+        Some("benchmark-shared-row-forward") => benchmark_shared_row_forward_command(&args[1..]),
         Some("inspect") => inspect_command(&args[1..]),
         Some("quantize") => quantize_command(&args[1..]),
         Some("quantize-mixed") => quantize_mixed_command(&args[1..]),
@@ -374,6 +376,169 @@ fn analyze_shared_row_command(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn benchmark_shared_row_forward_command(args: &[String]) -> Result<(), String> {
+    if args.len() < 2 || args.len() > 7 {
+        print_usage();
+        return Err(
+            "benchmark-shared-row-forward requires checkpoint, prompt and optional budget/codebook/residuals/iterations/repeats".into(),
+        );
+    }
+    let (model, tokenizer) = load_checkpoint(&args[0])
+        .map_err(|error| format!("cannot load FP32 checkpoint: {error}"))?;
+    let mut input_ids = tokenizer.encode(&args[1]);
+    if input_ids.is_empty() {
+        return Err("benchmark prompt encodes to an empty token sequence".into());
+    }
+    if input_ids.len() > model.config().max_seq_len {
+        return Err("benchmark prompt exceeds the model context length".into());
+    }
+    let error_budget_l2 = args
+        .get(2)
+        .map(|value| parse_f32(value, "error budget") )
+        .transpose()?
+        .unwrap_or(0.0) as f64;
+    if error_budget_l2 < 0.0 {
+        return Err("error budget must be non-negative".into());
+    }
+    let config = RowBasisConfig {
+        codebook_size: args
+            .get(3)
+            .map(|value| parse_usize(value, "codebook size"))
+            .transpose()?
+            .unwrap_or(16),
+        residuals_per_row: args
+            .get(4)
+            .map(|value| parse_usize(value, "residuals per row"))
+            .transpose()?
+            .unwrap_or(4),
+        iterations: args
+            .get(5)
+            .map(|value| parse_usize(value, "clustering iterations"))
+            .transpose()?
+            .unwrap_or(4),
+        ..RowBasisConfig::default()
+    };
+    let repeats = args
+        .get(6)
+        .map(|value| parse_usize(value, "repeats"))
+        .transpose()?
+        .unwrap_or(5);
+    if !(1..=100).contains(&repeats) {
+        return Err("repeats must be between 1 and 100".into());
+    }
+
+    let build_started = Instant::now();
+    let runtime = model
+        .shared_row_basis_runtime(config)
+        .map_err(|error| format!("cannot build shared-row runtime: {error}"))?;
+    let build_micros = build_started.elapsed().as_micros();
+    let storage = runtime
+        .storage_stats()
+        .map_err(|error| format!("cannot calculate shared-row storage: {error}"))?;
+
+    let _ = model
+        .forward_logits(&input_ids)
+        .map_err(|error| format!("baseline warm-up failed: {error}"))?;
+    let _ = runtime
+        .forward_logits(&input_ids, error_budget_l2)
+        .map_err(|error| format!("shared-row warm-up failed: {error}"))?;
+
+    let mut baseline_total_micros = 0u128;
+    let mut shared_total_micros = 0u128;
+    let mut baseline_logits = Vec::new();
+    let mut shared_logits = Vec::new();
+    let mut shared_stats = Default::default();
+    for iteration in 0..repeats {
+        if iteration % 2 == 0 {
+            let started = Instant::now();
+            baseline_logits = model
+                .forward_logits(&input_ids)
+                .map_err(|error| format!("baseline forward failed: {error}"))?;
+            baseline_total_micros = baseline_total_micros.saturating_add(started.elapsed().as_micros());
+
+            let started = Instant::now();
+            let result = runtime
+                .forward_logits(&input_ids, error_budget_l2)
+                .map_err(|error| format!("shared-row forward failed: {error}"))?;
+            shared_total_micros = shared_total_micros.saturating_add(started.elapsed().as_micros());
+            shared_logits = result.0;
+            shared_stats = result.1;
+        } else {
+            let started = Instant::now();
+            let result = runtime
+                .forward_logits(&input_ids, error_budget_l2)
+                .map_err(|error| format!("shared-row forward failed: {error}"))?;
+            shared_total_micros = shared_total_micros.saturating_add(started.elapsed().as_micros());
+            shared_logits = result.0;
+            shared_stats = result.1;
+
+            let started = Instant::now();
+            baseline_logits = model
+                .forward_logits(&input_ids)
+                .map_err(|error| format!("baseline forward failed: {error}"))?;
+            baseline_total_micros = baseline_total_micros.saturating_add(started.elapsed().as_micros());
+        }
+    }
+    if baseline_logits.len() != shared_logits.len() || baseline_logits.is_empty() {
+        return Err("baseline and shared-row logits have incompatible shapes".into());
+    }
+    let mut maximum_absolute_logit_error = 0.0f64;
+    let mut squared_error = 0.0f64;
+    let mut squared_baseline = 0.0f64;
+    for (baseline, shared) in baseline_logits.iter().zip(shared_logits.iter()) {
+        let difference = *baseline as f64 - *shared as f64;
+        maximum_absolute_logit_error = maximum_absolute_logit_error.max(difference.abs());
+        squared_error += difference * difference;
+        squared_baseline += (*baseline as f64) * (*baseline as f64);
+    }
+    let rms_logit_error = (squared_error / baseline_logits.len() as f64).sqrt();
+    let relative_logit_error = if squared_baseline > f64::MIN_POSITIVE {
+        (squared_error / squared_baseline).sqrt()
+    } else {
+        rms_logit_error
+    };
+    let baseline_micros_per_forward = baseline_total_micros as f64 / repeats as f64;
+    let shared_micros_per_forward = shared_total_micros as f64 / repeats as f64;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "checkpoint": args[0],
+            "prompt_tokens": input_ids.len(),
+            "repeats": repeats,
+            "row_basis_config": config,
+            "per_token_projection_error_budget_l2": error_budget_l2,
+            "preprocessing_micros": build_micros,
+            "baseline_fp32_forward_micros_per_call": baseline_micros_per_forward,
+            "shared_row_forward_micros_per_call": shared_micros_per_forward,
+            "measured_forward_speed_ratio_shared_over_baseline": shared_micros_per_forward / baseline_micros_per_forward.max(1.0),
+            "measured_forward_speedup": baseline_micros_per_forward / shared_micros_per_forward.max(1.0),
+            "logit_max_abs_error": maximum_absolute_logit_error,
+            "logit_rms_error": rms_logit_error,
+            "logit_relative_l2_error": relative_logit_error,
+            "projection_storage": storage,
+            "projection_macs": {
+                "estimated_dense_macs": shared_stats.estimated_dense_projection_macs,
+                "estimated_shared_row_macs": shared_stats.estimated_shared_projection_macs,
+                "estimated_shared_over_dense_ratio": shared_stats.estimated_shared_projection_macs as f64 / shared_stats.estimated_dense_projection_macs.max(1) as f64,
+                "residual_macs_executed": shared_stats.residual_macs_applied,
+                "residual_macs_available": shared_stats.total_residual_macs,
+                "priority_rows_scanned": shared_stats.priority_rows_scanned
+            },
+            "local_error_budget_telemetry": {
+                "sum_of_per_projection_skipped_l2_bounds": shared_stats.sum_of_local_skipped_l2_bounds,
+                "bound_scope": "individual token/projection operations; not a final-logit error bound"
+            },
+            "energy_measured": false,
+            "full_autoregressive_decode_measured": false,
+            "production_server_integrated": false,
+            "hardware_arch": std::env::consts::ARCH,
+            "hardware_os": std::env::consts::OS,
+            "note": "This command benchmarks full-sequence FP32 versus experimental shared-row forward on the current host. It excludes model loading, tokenizer time and energy; repeat on target hardware. Estimated MACs are not measured energy or a guarantee of lower latency."
+        }))
+        .map_err(|error| format!("cannot serialize shared-row benchmark: {error}"))?
+    );
+    Ok(())
+}
 fn quantize_command(args: &[String]) -> Result<(), String> {
     if args.len() != 2 {
         print_usage();
