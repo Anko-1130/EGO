@@ -2316,7 +2316,7 @@ mod tests {
         );
         assert_eq!(adaptive_stats.residual_macs_applied, 0);
         assert!(adaptive_stats.total_residual_macs > 0);
-        assert!(adaptive_stats.priority_rows_scanned > 0);
+        assert_eq!(adaptive_stats.priority_rows_scanned, 0);
         assert!(adaptive_stats.sum_of_local_skipped_l2_bounds.is_finite());
 
         assert_eq!(model.forward_logits(&input).unwrap(), baseline);

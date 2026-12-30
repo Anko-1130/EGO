@@ -472,47 +472,71 @@ impl SharedRowBasisPack {
         let matrix = self.validate_projection(matrix_index, input)?;
         let mut output = self.project_shared_basis(matrix, input)?;
 
-        let mut priorities = Vec::with_capacity(matrix.rows);
-        for (row, activation) in input.iter().copied().enumerate() {
-            let bound = activation.abs() as f64 * matrix.residual_l2_norms[row] as f64;
+        // Fast paths avoid allocating and sorting priorities when the caller
+        // requests every correction or when the entire residual bound already
+        // fits the budget. These cases are common during exact evaluation and
+        // aggressive approximation sweeps.
+        let mut total_residual_bound = 0.0f64;
+        for (activation, residual_norm) in input
+            .iter()
+            .copied()
+            .zip(matrix.residual_l2_norms.iter().copied())
+        {
+            let bound = activation.abs() as f64 * residual_norm as f64;
             if !bound.is_finite() {
                 return Err(RowBasisError::NonFiniteValue);
             }
-            if bound > 0.0 {
-                priorities.push((bound, row));
+            total_residual_bound += bound;
+            if !total_residual_bound.is_finite() {
+                return Err(RowBasisError::NonFiniteValue);
             }
         }
-        priorities.sort_by(|left, right| {
-            right
-                .0
-                .total_cmp(&left.0)
-                .then_with(|| left.1.cmp(&right.1))
-        });
 
-        // Suffix sums find the smallest high-impact prefix that leaves the
-        // omitted residual contribution within the requested error budget.
-        let mut suffix_bounds = vec![0.0f64; priorities.len() + 1];
-        for index in (0..priorities.len()).rev() {
-            suffix_bounds[index] = suffix_bounds[index + 1] + priorities[index].0;
-        }
-        let mut rows_to_apply = 0usize;
-        while let Some(skipped_bound) = suffix_bounds.get(rows_to_apply) {
-            if *skipped_bound <= max_error_budget_l2 {
-                break;
+        let mut selected_rows = Vec::new();
+        let apply_all_residual_rows = max_error_budget_l2 == 0.0;
+        let (skipped_residual_l2_upper_bound, priority_rows_ranked) = if apply_all_residual_rows {
+            (0.0, 0)
+        } else if total_residual_bound <= max_error_budget_l2 {
+            (total_residual_bound, 0)
+        } else {
+            selected_rows.resize(matrix.rows, false);
+            let mut priorities = Vec::with_capacity(matrix.rows);
+            for (row, activation) in input.iter().copied().enumerate() {
+                let bound = activation.abs() as f64 * matrix.residual_l2_norms[row] as f64;
+                if bound > 0.0 {
+                    priorities.push((bound, row));
+                }
             }
-            rows_to_apply += 1;
-        }
+            priorities.sort_by(|left, right| {
+                right
+                    .0
+                    .total_cmp(&left.0)
+                    .then_with(|| left.1.cmp(&right.1))
+            });
 
-        let mut selected_rows = vec![false; matrix.rows];
-        for (_, row) in priorities.iter().take(rows_to_apply) {
-            selected_rows[*row] = true;
-        }
+            // Suffix sums find the smallest high-impact prefix that leaves the
+            // omitted residual contribution within the requested error budget.
+            let mut suffix_bounds = vec![0.0f64; priorities.len() + 1];
+            for index in (0..priorities.len()).rev() {
+                suffix_bounds[index] = suffix_bounds[index + 1] + priorities[index].0;
+            }
+            let mut rows_to_apply = 0usize;
+            while suffix_bounds[rows_to_apply] > max_error_budget_l2 {
+                rows_to_apply += 1;
+            }
+            for (_, row) in priorities.iter().take(rows_to_apply) {
+                selected_rows[*row] = true;
+            }
+            (suffix_bounds[rows_to_apply], priorities.len())
+        };
         let mut residual_rows_applied = 0usize;
         let mut residual_macs_applied = 0usize;
         // Apply in source-row order so a zero-budget result follows the same
         // floating-point accumulation order as the full reference projection.
         for (row, activation) in input.iter().copied().enumerate() {
-            if selected_rows[row] && activation != 0.0 {
+            if (apply_all_residual_rows || selected_rows.get(row).copied().unwrap_or(false))
+                && activation != 0.0
+            {
                 residual_macs_applied = residual_macs_applied
                     .checked_add(self.apply_residual_row(matrix, row, activation, &mut output)?)
                     .ok_or(RowBasisError::DimensionOverflow)?;
@@ -526,11 +550,11 @@ impl SharedRowBasisPack {
         Ok(AdaptiveProjection {
             output,
             requested_error_budget_l2: max_error_budget_l2,
-            skipped_residual_l2_upper_bound: suffix_bounds[rows_to_apply],
+            skipped_residual_l2_upper_bound,
             residual_rows_applied,
             residual_macs_applied,
             total_residual_macs: matrix.residual_count(),
-            priority_rows_ranked: priorities.len(),
+            priority_rows_ranked,
         })
     }
 
@@ -1125,6 +1149,35 @@ mod tests {
         assert_eq!(exact.output, full);
         assert_eq!(exact.skipped_residual_l2_upper_bound, 0.0);
         assert_eq!(exact.residual_macs_applied, exact.total_residual_macs);
+        assert_eq!(exact.priority_rows_ranked, 0);
+    }
+
+    #[test]
+    fn budget_above_total_residual_bound_skips_sorting_and_all_corrections() {
+        let matrices = make_family();
+        let pack = compress_shared_rows(
+            &matrices,
+            RowBasisConfig {
+                codebook_size: 4,
+                iterations: 8,
+                residuals_per_row: 1,
+                seed: 37,
+            },
+        )
+        .unwrap();
+        let input = vec![1.0f32; matrices[0].rows()];
+        let expected_bound = pack.matrices[0]
+            .residual_l2_norms
+            .iter()
+            .map(|norm| *norm as f64)
+            .sum::<f64>();
+        let adaptive = pack
+            .project_with_residual_budget(0, &input, f64::MAX)
+            .unwrap();
+        assert_eq!(adaptive.priority_rows_ranked, 0);
+        assert_eq!(adaptive.residual_rows_applied, 0);
+        assert_eq!(adaptive.residual_macs_applied, 0);
+        assert_eq!(adaptive.skipped_residual_l2_upper_bound, expected_bound);
     }
 
     #[test]
