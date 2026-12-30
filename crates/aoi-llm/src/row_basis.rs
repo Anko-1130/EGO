@@ -74,7 +74,7 @@ impl DenseMatrix {
 
 /// Offline comparison for one same-shape matrix family. Byte counts are
 /// logical format estimates; MAC counts are algorithmic estimates, not timing.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SharedRowBasisEvaluation {
     pub family: String,
     pub matrix_count: usize,
