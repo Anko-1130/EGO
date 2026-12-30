@@ -800,7 +800,7 @@ fn bounded_prompt_field(value: &str, max_chars: usize) -> String {
 
 fn lingua_context(analysis: &LinguaAnalysis) -> String {
     let mut output = format!(
-        "language={:?}; confidence={:.3}; frames={} references={} ambiguities={}\\n",
+        "language={:?}; confidence={:.3}; frames={} references={} ambiguities={}\n",
         analysis.language,
         analysis.confidence,
         analysis.frames.len(),
@@ -809,7 +809,7 @@ fn lingua_context(analysis: &LinguaAnalysis) -> String {
     );
     for (index, frame) in analysis.frames.iter().take(12).enumerate() {
         output.push_str(&format!(
-            "frame[{index}]: predicate={} polarity={:?} modality={:?} tense={} conditional={}\\n",
+            "frame[{index}]: predicate={} polarity={:?} modality={:?} tense={} conditional={}\n",
             bounded_prompt_field(&frame.predicate, 96),
             frame.polarity,
             frame.modality,
@@ -818,7 +818,7 @@ fn lingua_context(analysis: &LinguaAnalysis) -> String {
         ));
         for argument in frame.arguments.iter().take(8) {
             output.push_str(&format!(
-                "  role={:?} text={}\\n",
+                "  role={:?} text={}\n",
                 argument.role,
                 bounded_prompt_field(&argument.text, 128),
             ));
@@ -826,7 +826,7 @@ fn lingua_context(analysis: &LinguaAnalysis) -> String {
     }
     for reference in analysis.references.iter().take(8) {
         output.push_str(&format!(
-            "reference: expression={} antecedent={} score={:.3} resolved={}\\n",
+            "reference: expression={} antecedent={} score={:.3} resolved={}\n",
             bounded_prompt_field(&reference.expression, 96),
             bounded_prompt_field(&reference.antecedent, 96),
             reference.score,
@@ -835,7 +835,7 @@ fn lingua_context(analysis: &LinguaAnalysis) -> String {
     }
     for ambiguity in analysis.ambiguities.iter().take(8) {
         output.push_str(&format!(
-            "ambiguity: kind={:?} expression={} alternatives={} explanation={}\\n",
+            "ambiguity: kind={:?} expression={} alternatives={} explanation={}\n",
             ambiguity.kind,
             bounded_prompt_field(&ambiguity.expression, 96),
             ambiguity
