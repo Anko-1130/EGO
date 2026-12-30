@@ -258,7 +258,7 @@ export AOI_REASONING_MODE="auto" # auto / deep / direct
 cargo run -p aoi-server
 ```
 
-ブラウザーで `http://127.0.0.1:3030` を開きます。APIキーは環境変数だけで読み込み、ソースコード・ブラウザー・会話履歴へ保存しません。データは既定で `./data/` に保存されます。変更する場合は `AOI_DATA_DIR`、待受ポートを変える場合は `AOI_BIND_ADDRESS`（loopbackアドレス限定）、Webファイルの場所を変える場合は `AOI_WEB_DIR` を指定します。
+ブラウザーで `http://127.0.0.1:3030` を開きます。推論用APIキーは存在しません。AOIモデルのチェックポイントと会話データはローカルファイルから読み込み、既定で `./data/` に保存されます。変更する場合は `AOI_DATA_DIR`、待受ポートを変える場合は `AOI_BIND_ADDRESS`（loopbackアドレス限定）、Webファイルの場所を変える場合は `AOI_WEB_DIR` を指定します。
 
 ### 対話時の認知ループ
 
