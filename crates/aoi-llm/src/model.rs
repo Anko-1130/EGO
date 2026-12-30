@@ -162,7 +162,7 @@ pub struct SharedRowBasisProjectionStats {
     pub sum_of_local_skipped_l2_bounds: f64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct SharedRowBasisStorageStats {
     pub fp32_projection_bytes: usize,
     pub groupwise_int4_projection_bytes: usize,
