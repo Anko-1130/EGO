@@ -28,8 +28,8 @@ pub use reasoning::{
     TaskAssessment, TaskClass,
 };
 pub use row_basis::{
-    compress_shared_rows, DenseMatrix as CompressionMatrix, RowBasisConfig, RowBasisError,
-    SharedRowBasisPack,
+    compress_shared_rows, evaluate_shared_row_pack, DenseMatrix as CompressionMatrix,
+    RowBasisConfig, RowBasisError, SharedRowBasisEvaluation, SharedRowBasisPack,
 };
 pub use tensor::Tensor;
 pub use tokenizer::{escape_chat_content, BpeTokenizer, TokenizerError, BOS_ID, EOS_ID};
