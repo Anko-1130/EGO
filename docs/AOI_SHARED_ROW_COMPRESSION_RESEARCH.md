@@ -27,7 +27,8 @@ The runtime ranks these contributions and applies the largest first until the su
 Scope and caveats:
 - This bound applies to residual omission relative to the complete shared-row projection, not relative to the original FP32 matrix product.
 - It is a local bound for one token and one projection. It is not a bound on final logits, model output, perplexity, or task accuracy; attention and nonlinear layers can amplify errors.
-- The current selector scans and sorts row priorities. Sorting and metadata traffic can cost more than the residual MACs it saves.
+- Intermediate budgets currently scan and sort all non-zero row priorities. Sorting and metadata traffic can cost more than the residual MACs it saves.
+- Endpoint fast paths avoid priority sorting and the selection-mask allocation: a zero budget applies every residual correction directly; a budget at least as large as the aggregate residual bound skips every correction directly. These paths reduce selector overhead by construction, but their latency benefit has not been measured.
 - The zero-budget path applies all residual corrections; prototype representation error remains.
 - The shared-row runtime currently recomputes full-sequence forward passes. It does not implement a compressed persistent checkpoint format or optimized incremental token decoding.
 
