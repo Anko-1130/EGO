@@ -689,13 +689,13 @@ mod tests {
                 for row in 0..32 {
                     let base = &prototypes[(row + matrix_index) % prototypes.len()];
                     let gain = 0.5 + ((row * 3 + matrix_index) % 7) as f32 * 0.1;
-                    for column in 0..64 {
+                    for (column, base_value) in base.iter().copied().enumerate() {
                         let correction = if column == 63 {
                             0.001 * (matrix_index + 1) as f32
                         } else {
                             0.0
                         };
-                        values.push(gain * base[column] + correction);
+                        values.push(gain * base_value + correction);
                     }
                 }
                 DenseMatrix::new(32, 64, values).unwrap()
@@ -719,9 +719,8 @@ mod tests {
         assert!(packed.storage_ratio_to_f32() < 0.1);
         assert!(packed.storage_bytes() < packed.groupwise_int4_storage_bytes(32).unwrap());
         assert!(packed.storage_ratio_to_groupwise_int4(32).unwrap() < 1.0);
-        for matrix_index in 0..matrices.len() {
+        for (matrix_index, source) in matrices.iter().enumerate() {
             let reconstructed = packed.reconstruct(matrix_index).unwrap();
-            let source = &matrices[matrix_index];
             let maximum_error = reconstructed
                 .values()
                 .iter()
