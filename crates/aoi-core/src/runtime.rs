@@ -275,20 +275,20 @@ impl AoiRuntime {
                     | PartOfSpeech::Adjective
             ) && !morpheme.lemma.trim().is_empty()
             {
-                let name = morpheme.lemma.trim().to_lowercase();
-                if seen_concepts.insert(name.clone()) && name.len() <= 48 {
-                    concepts.push(ConceptEvidence {
-                        name,
-                        confidence: confidence * 0.8,
-                    });
+                if let Some(name) = cognitive_label(&morpheme.lemma) {
+                    if seen_concepts.insert(name.clone()) {
+                        concepts.push(ConceptEvidence {
+                            name,
+                            confidence: confidence * 0.8,
+                        });
+                    }
                 }
             }
         }
         for frame in &analysis.frames {
-            let predicate = frame.predicate.trim().to_lowercase();
-            if predicate.is_empty() || predicate.len() > 48 {
+            let Some(predicate) = cognitive_label(&frame.predicate) else {
                 continue;
-            }
+            };
             if seen_concepts.insert(predicate.clone()) {
                 concepts.push(ConceptEvidence {
                     name: predicate.clone(),
@@ -296,10 +296,9 @@ impl AoiRuntime {
                 });
             }
             for argument in &frame.arguments {
-                let from = argument.text.trim().to_lowercase();
-                if from.is_empty() || from.len() > 48 {
+                let Some(from) = cognitive_label(&argument.text) else {
                     continue;
-                }
+                };
                 let role = match argument.role {
                     SemanticRole::Topic => "topic_of",
                     SemanticRole::Agent => "agent_of",
@@ -574,6 +573,21 @@ impl AoiRuntime {
 
     pub fn verify_memory(&self) -> Result<(), LedgerError> {
         self.pecp.verify_memory()
+    }
+}
+
+fn cognitive_label(value: &str) -> Option<String> {
+    let normalized = value.trim().to_lowercase();
+    if normalized.is_empty()
+        || normalized.len() > 48
+        || normalized.chars().any(char::is_control)
+        || normalized.contains('>')
+        || normalized.contains('|')
+        || normalized.contains('@')
+    {
+        None
+    } else {
+        Some(normalized)
     }
 }
 
