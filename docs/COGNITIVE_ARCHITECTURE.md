@@ -53,9 +53,9 @@ The initial AHC implementation is in `crates/aoi-core/src/ahc.rs`.
 
 - AHC owns the live `pathos::AffectEngine` in the integrated AOI runtime.
 - PATHOS continues to perform appraisal, affect dynamics, homeostasis, metacognitive regulation, personality modulation, and intrinsic-drive generation.
-- AHC converts PATHOS state into a bounded motivation vector and value-weighted priorities.
+- AHC converts PATHOS state into a bounded motivation vector and value-weighted priorities. Its learning-attention signal controls EAB's bounded working-memory retention without changing evidence confidence or truth status.
 - The default value profile makes epistemic integrity, user agency, harm avoidance, learning, and cognitive coherence explicit and configurable.
-- AHC priorities are advisory signals. `AoiRuntime::plan_motivated_tasks` applies drive-specific motivation to EAB's ready-task priority while preserving hard prerequisite edges. They do not grant consent, permissions, or execution capability.
+- AHC priorities are advisory signals. `AoiRuntime::plan_motivated_tasks` applies drive-specific motivation to EAB's ready-task priority while preserving hard prerequisite edges. AHC's learning-attention signal also changes which observations remain in bounded working memory, never their evidence confidence. They do not grant consent, permissions, or execution capability.
 
 The AHC implementation does not claim that computational affect values establish subjective feeling or consciousness.
 
