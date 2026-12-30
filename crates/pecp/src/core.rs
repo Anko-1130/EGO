@@ -724,4 +724,77 @@ mod tests {
         assert_eq!(pecp.knowledge_snapshot(), knowledge_before);
         assert_eq!(pecp.record_count(), 0);
     }
+
+    #[test]
+    fn human_affect_evidence_is_journaled_and_replayed_after_restart() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "ego-pecp-human-affect-{}-{unique}.jsonl",
+            std::process::id()
+        ));
+        let evidence = HumanAffectEvidence {
+            moral: Some(pathos::MoralAffectEvidence {
+                self_responsibility: 0.8,
+                external_agent_attribution: 0.6,
+                norm_violation_confidence: 0.9,
+                injustice_confidence: 0.8,
+                impact_severity: 0.9,
+                repairability: 0.7,
+                evidence_confidence: 0.95,
+            }),
+            relational: Some(pathos::RelationalAffectEvidence {
+                reliability: 0.9,
+                behavioral_consistency: 0.9,
+                transparency: 0.95,
+                boundary_respect: 1.0,
+                evidence_confidence: 0.95,
+                welfare_salience: 0.9,
+                care_commitment: 0.9,
+                autonomy_respect: 1.0,
+                shared_history_depth: 0.9,
+                longitudinal_consistency: 0.9,
+                mutuality_confidence: 0.9,
+                relationship_continuity: 0.95,
+            }),
+        };
+        let original_human_state = {
+            let mut pecp = PecpCore::open_file(&path, 100).unwrap();
+            let mut input = experience("human-affect-persisted", 1_000);
+            input.event.threat_estimate = 0.9;
+            input.event.potential_impact = 0.9;
+            input.event.urgency = 0.8;
+            input.event.controllability = 0.1;
+            pecp.process_experience_with_human_evidence(input, evidence)
+                .unwrap();
+            assert_eq!(
+                pecp.memory_records()
+                    .next()
+                    .unwrap()
+                    .human_affect_evidence(),
+                evidence
+            );
+            assert!(pecp.verify_memory().is_ok());
+            pecp.snapshot().state.human_affect
+        };
+        {
+            let restored = PecpCore::open_file(&path, 100).unwrap();
+            assert_eq!(restored.snapshot().state.human_affect, original_human_state);
+            assert!(restored.snapshot().state.human_affect.attachment.strength > 0.0);
+            assert!(
+                restored
+                    .snapshot()
+                    .state
+                    .human_affect
+                    .effective_channels()
+                    .trust
+                    > 0.0
+            );
+            assert!(restored.verify_memory().is_ok());
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
 }
