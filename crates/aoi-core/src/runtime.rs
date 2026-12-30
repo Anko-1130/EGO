@@ -8,7 +8,7 @@ use std::error::Error;
 use std::fmt::{Display, Formatter};
 use std::path::Path;
 
-use pecp::{ExperienceInput, ExperienceProcessResult, LedgerError, PecpCore};
+use pecp::{CoreError, ExperienceInput, ExperienceProcessResult, LedgerError, PecpCore};
 
 use crate::ahc::{AffectiveHeartCore, AffectiveHeartSnapshot, AhcError, CoreValueProfile};
 use crate::eab::{
