@@ -26,6 +26,21 @@ use crate::lingua::{self, LinguaAnalysis, PartOfSpeech, SemanticRole};
 
 static UTTERANCE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
+fn retain_relations_with_available_concepts(
+    concepts: &[ConceptEvidence],
+    relations: &mut Vec<RelationEvidence>,
+    is_existing_concept: impl Fn(&str) -> bool,
+) {
+    let local_concepts: BTreeSet<&str> =
+        concepts.iter().map(|concept| concept.name.as_str()).collect();
+    relations.retain(|relation| {
+        (local_concepts.contains(relation.from.as_str())
+            || is_existing_concept(&relation.from))
+            && (local_concepts.contains(relation.to.as_str())
+                || is_existing_concept(&relation.to))
+    });
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AoiUtteranceReport {
     pub analysis: LinguaAnalysis,
@@ -367,6 +382,12 @@ impl AoiRuntime {
         // PECP reserves three tags for observation provenance. Keep the
         // semantic projection within the remaining per-experience budget.
         concepts.truncate(10);
+        // Truncating the concept candidates can otherwise leave edges whose
+        // endpoints are absent from both this observation and the existing
+        // graph. EAB rejects such dangling edges, so discard them before commit.
+        retain_relations_with_available_concepts(&concepts, &mut relations, |name| {
+            self.eab.contains_concept(name)
+        });
         relations.truncate(10);
         let observation = CognitiveObservation {
             id: event_id.clone(),
@@ -734,6 +755,58 @@ mod tests {
                 confidence: 0.8,
             }],
         }
+    }
+
+    #[test]
+    fn relation_projection_discards_edges_with_unavailable_concept_endpoints() {
+        let concepts = vec![
+            ConceptEvidence {
+                name: "local_source".into(),
+                confidence: 0.9,
+            },
+            ConceptEvidence {
+                name: "local_target".into(),
+                confidence: 0.9,
+            },
+        ];
+        let existing = BTreeSet::from(["known_concept".to_owned()]);
+        let mut relations = vec![
+            RelationEvidence {
+                from: "local_source".into(),
+                relation: "supports".into(),
+                to: "local_target".into(),
+                confidence: 0.9,
+            },
+            RelationEvidence {
+                from: "local_source".into(),
+                relation: "references".into(),
+                to: "known_concept".into(),
+                confidence: 0.8,
+            },
+            RelationEvidence {
+                from: "missing_source".into(),
+                relation: "supports".into(),
+                to: "local_target".into(),
+                confidence: 0.8,
+            },
+            RelationEvidence {
+                from: "local_source".into(),
+                relation: "supports".into(),
+                to: "missing_target".into(),
+                confidence: 0.8,
+            },
+        ];
+
+        retain_relations_with_available_concepts(&concepts, &mut relations, |name| {
+            existing.contains(name)
+        });
+
+        assert_eq!(relations.len(), 2);
+        assert!(relations.iter().all(|relation| {
+            (["local_source", "local_target", "known_concept"].contains(&relation.from.as_str()))
+                && (["local_source", "local_target", "known_concept"]
+                    .contains(&relation.to.as_str()))
+        }));
     }
 
     #[test]
