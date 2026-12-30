@@ -947,8 +947,10 @@ mod tests {
         );
         assert_eq!(comparison.int8.kv_cache_bytes_per_token, 40);
         assert_eq!(comparison.mixed_int8_int4.kv_cache_bytes_per_token, 24);
-        assert!(comparison.mixed_int8_int4.kv_cache_bytes_per_token
-            < comparison.int8.kv_cache_bytes_per_token);
+        assert!(
+            comparison.mixed_int8_int4.kv_cache_bytes_per_token
+                < comparison.int8.kv_cache_bytes_per_token
+        );
         assert!(comparison.mixed_int8_int4.evaluation.mean_loss.is_finite());
         assert!(comparison.mixed_int8_int4.evaluation.perplexity.is_finite());
         assert!(comparison
