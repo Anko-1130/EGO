@@ -142,6 +142,23 @@ impl AffectiveHeartCore {
         self.snapshot = Self::derive_snapshot(&self.pathos.snapshot(), self.values);
     }
 
+    /// Attention priority sent from AHC to EAB. This controls bounded
+    /// working-memory retention, not the truth confidence of evidence.
+    pub fn learning_attention_priority(&self) -> f32 {
+        let consolidation = self
+            .snapshot
+            .motivations
+            .iter()
+            .find(|signal| signal.kind == DriveKind::Consolidate)
+            .map(|signal| signal.value_weighted_priority)
+            .unwrap_or(0.0);
+        (self.snapshot.exploration_pressure * 0.35
+            + self.snapshot.verification_pressure * 0.30
+            + self.snapshot.protection_pressure * 0.20
+            + consolidation * 0.15)
+            .clamp(0.0, 1.0)
+    }
+
     pub(crate) fn pathos_engine_mut(&mut self) -> &mut AffectEngine {
         &mut self.pathos
     }
