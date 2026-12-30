@@ -671,7 +671,7 @@ fn ascii_word_tokens_with_offsets(sentence: &str) -> Vec<(String, usize)> {
     let mut tokens = Vec::new();
     let mut index = 0usize;
     while index < bytes.len() {
-        let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'\\'';
+        let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'\'';
         if !is_word(bytes[index]) {
             index += 1;
             continue;
