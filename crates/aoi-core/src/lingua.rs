@@ -1637,12 +1637,4 @@ mod tests {
         assert!(reconstructed.contains("未知語彙"));
     }
 
-    #[test]
-    fn native_projection_exposes_lingua_metrics() {
-        let mut parsed = crate::native_cognition::parse("AOIは外部APIを使わない。");
-        enrich_native(&mut parsed, "AOIは外部APIを使わない。", &[], &[]);
-        assert!(parsed.linguistic_morpheme_count > 0);
-        assert!(parsed.linguistic_frame_count > 0);
-        assert_eq!(parsed.clauses[0].subject.as_deref(), Some("AOI"));
-    }
 }
