@@ -44,7 +44,7 @@ For each output column j and input-row group g of 32 rows:
 
 The scalar inference kernel quantizes the activation vector to INT8, accumulates activation×INT4 products in INT64 for each group, then restores FP32 values with the activation and weight scales. This is a deterministic AOI runtime profile, not a claim that group-wise INT4 itself is a new field-wide algorithm. Its usefulness must be established by held-out quality and device measurements.
 
-### INT8 K/V cache
+### Versioned K/V cache precision
 
 Each token and layer stores a key vector and a value vector independently. For each vector:
 
@@ -98,7 +98,7 @@ A candidate is accepted only if it meets the project's predeclared quality floor
 2. **Activation-aware quantization:** compare per-token and groupwise activation quantization with the current dynamic symmetric INT8 baseline.
 3. **Attention architecture:** evaluate grouped-query attention to reduce K/V state further, but version the training/checkpoint config and preserve quality tests.
 4. **Cache kernel tuning:** benchmark INT4 unpack/dequantization against INT8 on target ARM64 hardware. Keep INT4 as the deployment default only when the measured memory win does not cause unacceptable latency or energy regression.
-4. **Low-rank/tensor-network experiments:** evaluate MPS/low-rank decompositions only with matched quality/latency/memory/energy measurements.
+5. **Low-rank/tensor-network experiments:** evaluate MPS/low-rank decompositions only with matched quality/latency/memory/energy measurements.
 
 ## Constraints
 
