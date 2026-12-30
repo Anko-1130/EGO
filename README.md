@@ -10,14 +10,18 @@ AOIは、情と理を不可分の中核として、自律的な学習・認識�
 
 PATHOSは感情ラベルを出す分類器ではなく、出来事を評価し、複数の情動を同時に形成・持続・変化させ、内発的動機へつなぐ制御層です。
 
-- 6つの情動チャネル：Curiosity / Boredom / Alarm / Frustration / Satisfaction / Anticipation
+- 6つの基礎情動チャネル：Curiosity / Boredom / Alarm / Frustration / Satisfaction / Anticipation
+- 追加の人間情動信号：Fear / Guilt / Anger / Love / Trust。明示的な証拠がある場合だけ更新
+- 長期関係状態としてのAttachment。Trust・Loveとは別状態であり、長期履歴・相互性・継続性を要求
+- Fear / Guilt / Angerを独立評価し、保護・検証・修復へ接続
+- Love / Attachmentをケアの継続性へ接続。愛着だけから愛情を生成しない
 - 下位評価要素と最新イベントの説明可能なAppraisal breakdown
 - 予測誤差・報酬予測誤差に基づく注意、警戒、学習感度の調整
 - 感覚・文脈・タスク・目標の4階層を持つ予測符号化
 - 予測確信度と実績精度、リスク校正、過信／過小信頼を評価するメタ認知
 - 認知負荷・不確実性・探索必要性・安定化必要性を持つ恒常性制御
 - phasic / episode / mood baselineの時間発展
-- 内発的Drive生成と競合調停（Explore / Continue / Prepare / SwitchTask / Verify / Protect / Replan / Consolidate）
+- 内発的Drive生成と競合調停（Explore / Continue / Prepare / SwitchTask / Verify / Protect / Replan / Consolidate / Repair / Care）。Repair / Careは計画意図であり実行権限ではありません
 - 感情状態とは別に保持する長期的なPersonalityProfile
 - 高次情動合成と社会的配慮信号
 - 経験窓に基づく自己評価と、PECP評価後の緩やかな性格・気分基線の更新
@@ -42,10 +46,12 @@ PATHOSは感情ラベルを出す分類器ではなく、出来事を評価し�
 - **Transformer**：因果マスク付きMulti-Head Self-Attention、RoPE、RMSNorm、SwiGLU、残差接続、Embedding共有出力層。
 - **Generation**：Greedy、temperature、top-k、top-p、repetition penalty、EOS停止、コンテキスト上限。
 - **Incremental inference**：各層のKey/Value cacheで新規トークンのみを計算し、コンテキスト窓の更新時は保持窓を再構築。
-- **INT8 inference weights**：出力チャネル単位の対称量子化で推論用重みを圧縮し、サーバー起動時に一度だけ変換して複数ワーカーで共有。活性値も動的INT8化し、スカラーINT8×INT8・INT64累積で射影します。ARM NEON専用SIMDは未実装です。
+- **Mixed-precision inference**：Attention / EmbeddingはINT8、FFNのGate / Up / Downは32入力行グループ単位のpacked INT4。旧AOIQ8V01も読み込め、AOIMX001は直接ロード可能です。
+- **INT8 KV cache**：key/valueをトークン単位で量子化し、FP32 scaleとともに保存します。
+- **ARM64 SIMD**：基準NEON射影カーネル、scalar参照パス、CIのAArch64クロスビルド。Android実機の速度・電力は未測定です。
 - **Training**：Next-token cross entropy、AdamW、gradient clipping、warmup、cosine learning-rate decay、コーパスシャッフル。会話JSONLではユーザー／システム文脈を保持し、assistant応答だけに損失を適用する教師あり会話微調整（SFT）にも対応。
 - **Evaluation**：held-out cross entropyとperplexity。
-- **Checkpoint**：学習用FP32形式と推論用INT8形式（AOIQ8V01）を分離。どちらもTokenizer・モデル構成・形式バージョン・整合性チェックを含み、temporary file、fsync、atomic renameで保存。サーバーは形式を自動判定し、Q8形式ならFP32モデルを再構築せず直接ロード。
+- **Checkpoint**：学習用FP32、旧INT8形式AOIQ8V01、混合精度形式AOIMX001を分離。Tokenizer・モデル構成・形式バージョン・整合性チェックを含み、temporary file、fsync、atomic renameで保存。サーバーは形式を自動判定します。
 - **Reasoning**：タスク分類、計画、主分析、チャレンジ分析、創造的探索、統合、反証監査、修正をローカルモデルで実行。
 
 複数の推論役割は同じAOIモデルの重みを共有し、プロンプトとサンプリング条件を変えます。別々に学習された複数モデルと同等の独立性があるとは扱いません。
@@ -82,20 +88,23 @@ cargo run -p aoi-llm --bin aoi-train -- train ./corpus/train.txt ./models/aoi.ao
 cargo run -p aoi-llm --bin aoi-train -- evaluate \\
   ./models/aoi.aoi ./corpus/validation.txt
 
-# 学習済みFP32モデルをコンパクトなINT8推論形式へ変換
-cargo run -p aoi-llm --bin aoi-train -- quantize \\
-  ./models/aoi.aoi ./models/aoi.aoiq8
+# 旧互換INT8推論形式
+cargo run -p aoi-llm --bin aoi-train -- quantize ./models/aoi.aoi ./models/aoi.aoiq8
 
-# 形式・サイズ・モデル構成の確認
-cargo run -p aoi-llm --bin aoi-train -- inspect ./models/aoi.aoiq8
+# コンパクト混合精度（INT8 Attention/Embedding + groupwise INT4 FFN）
+cargo run -p aoi-llm --bin aoi-train -- quantize-mixed ./models/aoi.aoi ./models/aoi.aoimx
 
-# 同じ検証コーパスでINT8モデルのLoss / Perplexityを測定
-cargo run -p aoi-llm --bin aoi-train -- evaluate-q8 \\
-  ./models/aoi.aoiq8 ./corpus/validation.txt
+# 形式・モデル構成・容量の確認
+cargo run -p aoi-llm --bin aoi-train -- inspect ./models/aoi.aoimx
 
-# Q8モデルのロード時間・生成速度・重みサイズを測定
-cargo run -p aoi-llm --bin aoi-bench -- \\
-  ./models/aoi.aoiq8 "AOIの設計方針を説明してください。" 5 64
+# 混合精度モデルのheld-out Loss / Perplexity
+cargo run -p aoi-llm --bin aoi-train -- evaluate-mixed ./models/aoi.aoimx ./corpus/validation.txt
+
+# FP32 / Q8 / 混合精度を同一held-outコーパスで比較（Loss/Perplexity/論理容量）
+cargo run -p aoi-llm --bin aoi-train -- compare-precision ./models/aoi.aoi ./corpus/validation.txt
+
+# 混合精度モデルの速度・遅延・論理KVサイズ
+cargo run -p aoi-llm --bin aoi-bench -- ./models/aoi.aoimx "AOIの設計方針を説明してください。" 5 64
 \`\`\`
 
 会話JSONLでassistant応答だけを学習する場合は、各行を次の形式にします。
@@ -226,7 +235,7 @@ node --check web/app.js
 ## 現時点の重要な限界
 
 - 大規模な事前学習済み重み・学習データはリポジトリに含まれません。学習コーパスを別途準備する必要があります。
-- 学習はCPU FP32です。推論はINT8量子化重みと増分KV cacheを利用し、AOIQ8V01の量子化済みチェックポイントから直接起動できます。ただし専用整数dotカーネル、INT4、Android実機での速度・電力測定はまだありません。
+- 学習と自動微分はCPU FP32です。推論はAOIQ8V01（INT8）またはAOIMX001（INT8 + groupwise INT4）を直接ロードでき、K/VキャッシュもINT8化します。ARM64 NEONはCIクロスビルド済みですが、Android実機での速度・メモリ・電力は未測定です。
 - 同じモデル重みを使う複数役割のレビューは、独立したモデルや外部の事実検証者と同等ではありません。
 - モデル品質、Android実機性能、長時間運用は独立した評価が必要です。
 - セッションJSONとPECP台帳は平文です。暗号化、鍵管理、バックアップ、削除ポリシー、認証、CSRF防御、レート制限、マルチユーザー分離は本番デプロイ前の課題です。

@@ -39,7 +39,8 @@ impl LocalLanguageModel {
         let (model, tokenizer) = load_inference_checkpoint(&path)
             .map_err(|error| format!("cannot load AOI inference checkpoint: {error}"))?;
         let model_name = format!(
-            "AOI Native Transformer INT8 ({} layers, {} hidden, {} vocab)",
+            "AOI Native Transformer {} ({} layers, {} hidden, {} vocab)",
+            model.quantization_profile(),
             model.config().num_layers,
             model.config().hidden_size,
             tokenizer.vocab_size(),

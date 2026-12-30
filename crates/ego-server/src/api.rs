@@ -383,6 +383,10 @@ pub(crate) async fn chat(
             AffectObservationTelemetry::from(observation),
         )
     };
+    // Cues are a bounded lexical aid only. The original user message remains
+    // the source of truth; excerpts are serialized as untrusted data.
+    system_prompt.push_str("\n\n");
+    system_prompt.push_str(&crate::language::prompt_context(message));
     if !memory_context.is_empty() {
         system_prompt.push_str("\n\n");
         system_prompt.push_str(&memory_context);

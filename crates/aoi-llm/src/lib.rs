@@ -11,8 +11,8 @@ mod training;
 
 pub use aoi_quantum::{AnnealingConfig, IsingModel, QuboError, QuboModel, QuboSolution, QuboTerm};
 pub use checkpoint::{
-    load_checkpoint, load_inference_checkpoint, load_quantized_checkpoint, save_checkpoint,
-    save_quantized_checkpoint, CheckpointError,
+    load_checkpoint, load_compact_checkpoint, load_inference_checkpoint, load_quantized_checkpoint,
+    save_checkpoint, save_compact_checkpoint, save_quantized_checkpoint, CheckpointError,
 };
 pub use model::{
     GenerationConfig, ModelConfig, ModelError, NativeTransformer, QuantizedNativeTransformer,
@@ -24,8 +24,9 @@ pub use reasoning::{
 pub use tensor::Tensor;
 pub use tokenizer::{escape_chat_content, BpeTokenizer, TokenizerError, BOS_ID, EOS_ID};
 pub use training::{
-    chat_corpus_text, evaluate_chat_corpus, evaluate_corpus, evaluate_quantized_corpus,
-    train_chat_corpus, train_corpus, EvaluationReport, TrainingConfig, TrainingError,
+    chat_corpus_text, compare_precision_profiles, evaluate_chat_corpus, evaluate_corpus,
+    evaluate_quantized_corpus, train_chat_corpus, train_corpus, EvaluationReport,
+    PrecisionComparisonReport, PrecisionProfileEvaluation, TrainingConfig, TrainingError,
     TrainingReport,
 };
 

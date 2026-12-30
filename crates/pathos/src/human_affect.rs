@@ -379,44 +379,55 @@ impl HumanAffectState {
                     * relational.transparency
                     * relational.boundary_respect,
             );
-            // The transient channel reflects the evidence-weighted estimate;
-            // the baseline stores the estimate separately from its confidence.
-            impulses.trust = finite_unit(trust_target * confidence);
-            self.mood_baseline.trust = lerp(
-                finite_unit(self.mood_baseline.trust),
-                trust_target,
-                0.08 * confidence,
-            );
-            self.trust_evidence_confidence = lerp(
-                finite_unit(self.trust_evidence_confidence),
-                confidence,
-                0.08,
-            );
-            if confidence > 0.0 {
+            // Do not interpret absent trust evidence as evidence of distrust.
+            // Each relationship dimension updates only from its own appraisal.
+            if trust_target >= 0.20 {
+                impulses.trust = finite_unit(trust_target * confidence);
+                self.mood_baseline.trust = lerp(
+                    finite_unit(self.mood_baseline.trust),
+                    trust_target,
+                    0.08 * confidence,
+                );
+                self.trust_evidence_confidence = lerp(
+                    finite_unit(self.trust_evidence_confidence),
+                    confidence,
+                    0.08,
+                );
                 self.trust_observations = self.trust_observations.saturating_add(1);
             }
 
             // Love may be expressed as a care orientation without an
-            // established attachment. Only repeated history moves its baseline.
-            let attachment_support = 0.50 + 0.50 * finite_unit(self.attachment.strength);
-            let love_learning_rate = 0.025
-                * confidence
-                * finite_unit(relational.shared_history_depth)
-                * finite_unit(relational.longitudinal_consistency)
-                * attachment_support;
-            self.mood_baseline.love = lerp(
-                finite_unit(self.mood_baseline.love),
-                impulses.love,
-                love_learning_rate,
+            // established attachment. Trust-only evidence must not erase it.
+            let care_basis = finite_unit(
+                relational.welfare_salience
+                    * relational.care_commitment
+                    * relational.autonomy_respect,
             );
-            if confidence > 0.0 {
+            if care_basis >= 0.20 {
+                let attachment_support = 0.50 + 0.50 * finite_unit(self.attachment.strength);
+                let history_support = 0.35
+                    + 0.65
+                        * finite_unit(
+                            relational.shared_history_depth * relational.longitudinal_consistency,
+                        );
+                let love_learning_rate = 0.025 * confidence * history_support * attachment_support;
+                self.mood_baseline.love = lerp(
+                    finite_unit(self.mood_baseline.love),
+                    impulses.love,
+                    love_learning_rate,
+                );
+                self.love_evidence_confidence = lerp(
+                    finite_unit(self.love_evidence_confidence),
+                    confidence,
+                    0.025,
+                );
                 self.love_observations = self.love_observations.saturating_add(1);
             }
 
             // Attachment requires depth, longitudinal consistency, mutuality,
             // continuity, boundary respect, and evidence. A single interaction
             // cannot create a strong bond.
-            let attachment_target = finite_unit(
+            let attachment_evidence = finite_unit(
                 relational.shared_history_depth
                     * relational.longitudinal_consistency
                     * relational.mutuality_confidence
@@ -424,14 +435,12 @@ impl HumanAffectState {
                     * relational.boundary_respect
                     * confidence,
             );
+            let attachment_target = attachment_evidence;
             let attachment_rate = 0.06 * confidence;
             // Do not treat missing longitudinal history as evidence that an
-            // existing bond has ended. Reassess attachment only when the input
-            // contains a meaningful historical basis.
-            let longitudinal_basis = finite_unit(
-                relational.shared_history_depth * relational.longitudinal_consistency * confidence,
-            );
-            if longitudinal_basis >= 0.20 {
+            // existing bond has ended. Reassess only when every longitudinal
+            // relationship dimension is supported by the evidence.
+            if attachment_evidence >= 0.20 {
                 self.attachment.strength = lerp(
                     finite_unit(self.attachment.strength),
                     attachment_target,
@@ -444,16 +453,13 @@ impl HumanAffectState {
                 );
                 self.attachment.observations = self.attachment.observations.saturating_add(1);
             }
-            self.love_evidence_confidence = lerp(
-                finite_unit(self.love_evidence_confidence),
-                confidence,
-                0.025,
-            );
-            self.autonomy_respect = lerp(
-                finite_unit(self.autonomy_respect),
-                finite_unit(relational.autonomy_respect),
-                0.12 * confidence,
-            );
+            if care_basis >= 0.20 || attachment_evidence >= 0.20 {
+                self.autonomy_respect = lerp(
+                    finite_unit(self.autonomy_respect),
+                    finite_unit(relational.autonomy_respect),
+                    0.12 * confidence,
+                );
+            }
         }
 
         // Trust is an evidence-calibrated estimate, not an accumulating
@@ -463,7 +469,7 @@ impl HumanAffectState {
         additive_impulses.trust = 0.0;
         self.phasic.add_scaled(additive_impulses, 1.0);
         self.episode.add_scaled(additive_impulses, 0.24);
-        if evidence.relational.is_some() {
+        if impulses.trust > 0.0 {
             self.phasic.trust = lerp(self.phasic.trust, impulses.trust, 0.35);
             self.episode.trust = lerp(self.episode.trust, impulses.trust, 0.12);
         }
@@ -823,6 +829,110 @@ mod tests {
         assert_eq!(channels.trust, 0.0);
         assert_eq!(state.attachment.strength, 0.0);
         assert!(state.interaction_profile().love_without_attachment > 0.0);
+    }
+
+    #[test]
+    fn attachment_can_exist_without_love_or_trust() {
+        let mut state = HumanAffectState::default();
+        let relational = RelationalAffectEvidence {
+            reliability: 0.0,
+            behavioral_consistency: 0.0,
+            transparency: 0.0,
+            boundary_respect: 1.0,
+            evidence_confidence: 0.95,
+            welfare_salience: 0.0,
+            care_commitment: 0.0,
+            autonomy_respect: 0.0,
+            shared_history_depth: 0.95,
+            longitudinal_consistency: 0.95,
+            mutuality_confidence: 0.95,
+            relationship_continuity: 0.95,
+        };
+        for _ in 0..20 {
+            state.observe_validated(
+                &event(),
+                HumanAffectEvidence {
+                    moral: None,
+                    relational: Some(relational),
+                },
+            );
+        }
+
+        let channels = state.effective_channels();
+        assert!(state.attachment.strength > 0.05);
+        assert_eq!(channels.trust, 0.0);
+        assert_eq!(channels.love, 0.0);
+        assert!(state.interaction_profile().attachment_without_love > 0.05);
+    }
+
+    #[test]
+    fn trust_only_evidence_does_not_erase_love_or_attachment() {
+        let mut state = HumanAffectState {
+            mood_baseline: HumanEmotionChannels {
+                love: 0.7,
+                trust: 0.6,
+                ..HumanEmotionChannels::ZERO
+            },
+            love_evidence_confidence: 0.8,
+            attachment: AttachmentState {
+                strength: 0.5,
+                evidence_confidence: 0.9,
+                observations: 6,
+            },
+            ..HumanAffectState::default()
+        };
+        let relational = RelationalAffectEvidence {
+            reliability: 0.9,
+            behavioral_consistency: 0.9,
+            transparency: 0.9,
+            boundary_respect: 1.0,
+            evidence_confidence: 0.9,
+            ..RelationalAffectEvidence::default()
+        };
+        state.observe_validated(
+            &event(),
+            HumanAffectEvidence {
+                moral: None,
+                relational: Some(relational),
+            },
+        );
+        assert_eq!(state.mood_baseline.love, 0.7);
+        assert_eq!(state.love_evidence_confidence, 0.8);
+        assert_eq!(state.attachment.strength, 0.5);
+        assert_eq!(state.attachment.observations, 6);
+        assert!(state.mood_baseline.trust > 0.6);
+    }
+
+    #[test]
+    fn care_only_evidence_does_not_rewrite_trust_as_distrust() {
+        let mut state = HumanAffectState {
+            mood_baseline: HumanEmotionChannels {
+                love: 0.2,
+                trust: 0.8,
+                ..HumanEmotionChannels::ZERO
+            },
+            trust_evidence_confidence: 0.9,
+            ..HumanAffectState::default()
+        };
+        let relational = RelationalAffectEvidence {
+            evidence_confidence: 0.9,
+            welfare_salience: 0.9,
+            care_commitment: 0.9,
+            autonomy_respect: 1.0,
+            ..RelationalAffectEvidence::default()
+        };
+        state.observe_validated(
+            &event(),
+            HumanAffectEvidence {
+                moral: None,
+                relational: Some(relational),
+            },
+        );
+        assert_eq!(state.mood_baseline.trust, 0.8);
+        assert_eq!(state.trust_evidence_confidence, 0.9);
+        assert_eq!(state.trust_observations, 0);
+        assert!(state.mood_baseline.love > 0.2);
+        assert!(state.love_observations > 0);
     }
 
     #[test]

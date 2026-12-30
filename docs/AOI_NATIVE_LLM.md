@@ -16,9 +16,11 @@ The \`aoi-llm\` workspace crate contains the full inference and training path:
 - Greedy and temperature sampling, top-k, nucleus (top-p) filtering, repetition penalty, EOS stopping, deterministic role-specific seeds, and bounded context/generation lengths.
 - Next-token cross-entropy training, AdamW, gradient clipping, warmup, cosine learning-rate decay, corpus shuffling, and held-out loss/perplexity evaluation.
 - Versioned local checkpoints containing model configuration, tokenizer vocabulary/merges, parameter layout, FP32 weights, and an integrity checksum. Checkpoint writes use a temporary file, fsync and atomic rename; loads validate dimensions, vocabulary, tensor layout, finite weights, file size, and checksum.
+- Persistent inference-only representations: legacy AOIQ8V01 (INT8 weights) and AOIMX001 (INT8 attention/embedding plus group-wise packed INT4 feed-forward weights). The compact loader reads directly into the quantized representation without reconstructing a resident FP32 Transformer.
+- Incremental decoder with per-layer INT8 key/value caches. Each token stores two INT8 vectors and one FP32 scale for each vector, while attention accumulation remains FP32.
 - Structured task classification and reasoning prompt construction. The server uses one local set of weights for planning, primary analysis, challenger analysis, creative exploration, synthesis, review and repair. Role prompts and sampling seeds diversify passes; they are not separate independently trained models.
 
-The tensor engine is currently CPU FP32. The model config imposes bounds on vocabulary, hidden dimensions, depth, context size and total parameter count. The default training configuration is deliberately small; users can choose larger dimensions within those bounds.
+Training and automatic differentiation remain CPU FP32. Inference uses quantized weights and INT8 activations; ARM64 uses a baseline NEON projection kernel with a scalar reference fallback. The model config imposes bounds on vocabulary, hidden dimensions, depth, context size and total parameter count. The default training configuration is deliberately small; users can choose larger dimensions within those bounds.
 
 ## Build and train
 
@@ -63,7 +65,7 @@ The API's \`inference_passes\` counter reports native model generations used in 
 
 The implementation is a complete, trainable native LLM software stack, not a pre-trained high-capability model. This repository does not contain a sufficiently large, curated pre-training/instruction-tuning corpus or trained weights. A fresh model starts with random weights and is not expected to produce useful language until trained. No claim of ChatGPT-level language or reasoning quality is made without a held-out benchmark demonstrating it.
 
-The included model/trainer has no GPU backend, quantized kernels, KV cache, distributed training, retrieval-augmented external knowledge service, or model-download path. The current inference loop recomputes the context for each generated token; this favors an auditable self-contained first implementation over high-throughput serving. These are explicit implementation boundaries, not hidden service dependencies.
+The included model/trainer has no GPU backend, distributed training, retrieval-augmented external knowledge service, or model-download path. The compact AOIMX001 inference profile uses INT8 attention/embedding, group-wise packed INT4 FFN weights, and INT8 K/V caching; AOIQ8V01 remains readable for compatibility. This reduces logical weight/cache storage, but can add quantization/dequantization work and numerical error. Device-specific latency, peak memory, thermal behavior and energy must be measured. These are explicit implementation boundaries, not hidden service dependencies.
 
 No hardware validation or quality benchmark result is implied by the existence of the source code. Those measurements must be reported separately from source-level completion.
 

@@ -399,6 +399,14 @@ fn bounded_control(control: ReasoningControl) -> ReasoningControl {
         cognitive_load: bounded(control.cognitive_load),
         attention_precision: bounded(control.attention_precision),
         self_model_error: bounded(control.self_model_error),
+        fear: bounded(control.fear),
+        guilt: bounded(control.guilt),
+        anger: bounded(control.anger),
+        love: bounded(control.love),
+        trust: bounded(control.trust),
+        attachment: bounded(control.attachment),
+        repair: bounded(control.repair),
+        care: bounded(control.care),
     }
 }
 
@@ -412,6 +420,9 @@ fn drive_requests_deliberation(control: ReasoningControl) -> bool {
         || control.self_monitoring_need >= 0.62
         || control.prediction_error >= 0.48
         || control.self_model_error >= 0.48
+        || control.fear >= 0.55
+        || control.anger >= 0.55
+        || control.repair >= 0.50
         || (control.memory_confidence < 0.20 && control.cognitive_load >= 0.35)
 }
 
@@ -423,6 +434,9 @@ fn selected_review_budget(control: ReasoningControl) -> u8 {
         || control.self_monitoring_need >= 0.78
         || control.prediction_error >= 0.72
         || control.self_model_error >= 0.70
+        || control.fear >= 0.72
+        || control.anger >= 0.72
+        || control.repair >= 0.70
     {
         MAX_REVIEW_ROUNDS
     } else {
@@ -646,6 +660,43 @@ mod tests {
         };
         assert!(drive_requests_deliberation(self_model_miss));
         assert_eq!(selected_review_budget(self_model_miss), MAX_REVIEW_ROUNDS);
+    }
+
+    #[test]
+    fn grounded_fear_anger_and_repair_pressure_trigger_deliberation() {
+        let fear = bounded_control(ReasoningControl {
+            fear: 0.8,
+            ..ReasoningControl::default()
+        });
+        assert!(drive_requests_deliberation(fear));
+        assert_eq!(selected_review_budget(fear), MAX_REVIEW_ROUNDS);
+
+        let anger = bounded_control(ReasoningControl {
+            anger: 0.8,
+            ..ReasoningControl::default()
+        });
+        assert!(drive_requests_deliberation(anger));
+        assert_eq!(selected_review_budget(anger), MAX_REVIEW_ROUNDS);
+
+        let repair = bounded_control(ReasoningControl {
+            repair: 0.8,
+            ..ReasoningControl::default()
+        });
+        assert!(drive_requests_deliberation(repair));
+        assert_eq!(selected_review_budget(repair), MAX_REVIEW_ROUNDS);
+    }
+
+    #[test]
+    fn care_trust_love_and_attachment_do_not_grant_reasoning_authority() {
+        let control = bounded_control(ReasoningControl {
+            care: 1.0,
+            trust: 1.0,
+            love: 1.0,
+            attachment: 1.0,
+            ..ReasoningControl::default()
+        });
+        assert!(!drive_requests_deliberation(control));
+        assert_eq!(selected_review_budget(control), 1);
     }
 
     #[test]

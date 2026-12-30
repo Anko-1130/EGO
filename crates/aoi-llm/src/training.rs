@@ -45,6 +45,31 @@ pub struct EvaluationReport {
     pub perplexity: f64,
 }
 
+/// One deterministic quality/storage observation for an inference precision profile.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrecisionProfileEvaluation {
+    pub profile: String,
+    pub evaluation: EvaluationReport,
+    /// Logical weight bytes, including quantization scales and normalization vectors.
+    pub logical_weight_bytes: usize,
+    /// Ratio against the FP32 source model's logical weight bytes.
+    pub weight_ratio_to_fp32: f64,
+    /// Incremental INT8 key/value cache bytes per token; unavailable for FP32 training weights.
+    pub kv_cache_bytes_per_token: Option<usize>,
+    pub loss_delta_vs_fp32: f32,
+    pub perplexity_ratio_vs_fp32: f64,
+}
+
+/// Same tokenizer, held-out corpus and sequence length evaluated at all three profiles.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrecisionComparisonReport {
+    pub sequence_length: usize,
+    pub fp32: PrecisionProfileEvaluation,
+    pub int8: PrecisionProfileEvaluation,
+    pub mixed_int8_int4: PrecisionProfileEvaluation,
+    pub resource_measurement_note: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrainingReport {
     pub steps: usize,
@@ -420,6 +445,69 @@ pub fn evaluate_quantized_corpus(
         tokens_evaluated,
         mean_loss,
         perplexity,
+    })
+}
+
+/// Evaluate FP32, legacy INT8 and AOI mixed INT8/INT4 inference on exactly
+/// the same held-out text and sequence partition. This reports logical model
+/// storage, not process RSS, latency or energy consumption.
+pub fn compare_precision_profiles(
+    model: &NativeTransformer,
+    tokenizer: &BpeTokenizer,
+    corpus: &str,
+    sequence_length: usize,
+) -> Result<PrecisionComparisonReport, TrainingError> {
+    let fp32_evaluation = evaluate_corpus(model, tokenizer, corpus, sequence_length)?;
+    let fp32_weight_bytes = model
+        .config()
+        .parameter_count()
+        .checked_mul(std::mem::size_of::<f32>())
+        .ok_or_else(|| TrainingError::InvalidConfig("FP32 weight byte count overflow".into()))?;
+
+    let int8_model = model.quantized_inference()?;
+    let int8_weight_bytes = int8_model.weight_storage_bytes();
+    let int8_cache_bytes = int8_model.kv_cache_bytes_per_token();
+    let int8_evaluation =
+        evaluate_quantized_corpus(&int8_model, tokenizer, corpus, sequence_length)?;
+    drop(int8_model);
+
+    let mixed_model = model.compact_inference()?;
+    let mixed_weight_bytes = mixed_model.weight_storage_bytes();
+    let mixed_cache_bytes = mixed_model.kv_cache_bytes_per_token();
+    let mixed_evaluation =
+        evaluate_quantized_corpus(&mixed_model, tokenizer, corpus, sequence_length)?;
+
+    let fp32_perplexity = fp32_evaluation.perplexity.max(f64::MIN_POSITIVE);
+    let fp32_bytes = fp32_weight_bytes.max(1) as f64;
+    let profile = |name: &str,
+                   evaluation: EvaluationReport,
+                   weight_bytes: usize,
+                   cache_bytes: Option<usize>| PrecisionProfileEvaluation {
+        profile: name.to_owned(),
+        loss_delta_vs_fp32: evaluation.mean_loss - fp32_evaluation.mean_loss,
+        perplexity_ratio_vs_fp32: evaluation.perplexity / fp32_perplexity,
+        weight_ratio_to_fp32: weight_bytes as f64 / fp32_bytes,
+        logical_weight_bytes: weight_bytes,
+        kv_cache_bytes_per_token: cache_bytes,
+        evaluation,
+    };
+
+    Ok(PrecisionComparisonReport {
+        sequence_length,
+        fp32: profile("FP32 training weights", fp32_evaluation.clone(), fp32_weight_bytes, None),
+        int8: profile(
+            "INT8 attention/embedding/FFN + INT8 KV",
+            int8_evaluation,
+            int8_weight_bytes,
+            Some(int8_cache_bytes),
+        ),
+        mixed_int8_int4: profile(
+            "INT8 attention/embedding + group-wise INT4 FFN + INT8 KV",
+            mixed_evaluation,
+            mixed_weight_bytes,
+            Some(mixed_cache_bytes),
+        ),
+        resource_measurement_note: "Logical model storage and INT8 KV-cache size only. This report does not measure peak process memory, latency, throughput, thermal behavior or energy; use aoi-bench and target-device power instrumentation for those metrics.".into(),
     })
 }
 
@@ -839,6 +927,33 @@ mod tests {
             fp32.mean_loss,
             quantized.mean_loss
         );
+
+        let comparison = compare_precision_profiles(&model, &tokenizer, &corpus, 16).unwrap();
+        assert_eq!(
+            comparison.fp32.evaluation.tokens_evaluated,
+            comparison.int8.evaluation.tokens_evaluated
+        );
+        assert_eq!(
+            comparison.fp32.evaluation.tokens_evaluated,
+            comparison.mixed_int8_int4.evaluation.tokens_evaluated
+        );
+        assert_eq!(
+            comparison.fp32.logical_weight_bytes,
+            model.config().parameter_count() * std::mem::size_of::<f32>()
+        );
+        assert!(comparison.int8.weight_ratio_to_fp32 < 1.0);
+        assert!(
+            comparison.mixed_int8_int4.weight_ratio_to_fp32 < comparison.int8.weight_ratio_to_fp32
+        );
+        assert_eq!(
+            comparison.int8.kv_cache_bytes_per_token,
+            comparison.mixed_int8_int4.kv_cache_bytes_per_token
+        );
+        assert!(comparison.mixed_int8_int4.evaluation.mean_loss.is_finite());
+        assert!(comparison.mixed_int8_int4.evaluation.perplexity.is_finite());
+        assert!(comparison
+            .resource_measurement_note
+            .contains("does not measure"));
     }
 
     #[test]

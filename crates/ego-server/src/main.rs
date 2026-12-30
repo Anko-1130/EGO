@@ -1,6 +1,7 @@
 mod api;
 mod cognition;
 mod inference;
+mod language;
 mod learning;
 mod reasoning;
 mod sessions;

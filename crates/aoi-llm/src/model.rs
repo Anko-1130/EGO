@@ -322,10 +322,20 @@ impl NativeTransformer {
         Ok(value)
     }
 
+    /// Legacy per-channel INT8 inference snapshot retained for compatibility.
     pub fn quantized_inference(&self) -> Result<QuantizedNativeTransformer, ModelError> {
         Ok(QuantizedNativeTransformer {
             config: self.config.clone(),
-            weights: InferenceWeights::from_model(self)?,
+            weights: InferenceWeights::from_model_q8(self)?,
+        })
+    }
+
+    /// Compact mixed-precision snapshot: INT8 attention/embeddings and
+    /// group-wise packed INT4 feed-forward projections.
+    pub fn compact_inference(&self) -> Result<QuantizedNativeTransformer, ModelError> {
+        Ok(QuantizedNativeTransformer {
+            config: self.config.clone(),
+            weights: InferenceWeights::from_model_compact(self)?,
         })
     }
 
@@ -433,10 +443,27 @@ impl NativeTransformer {
     }
 }
 
+/// Symmetric INT8 vector used by the incremental attention cache.
+struct QuantizedVector {
+    values: Vec<i8>,
+    scale: f32,
+}
+
+impl QuantizedVector {
+    fn from_slice(input: &[f32]) -> Result<Self, ModelError> {
+        let (values, scale) = quantize_activation(input)?;
+        Ok(Self { values, scale })
+    }
+
+    fn dequantized_value(&self, index: usize) -> f32 {
+        self.values[index] as f32 * self.scale
+    }
+}
+
 #[derive(Default)]
 struct LayerKvCache {
-    keys: VecDeque<Vec<f32>>,
-    values: VecDeque<Vec<f32>>,
+    keys: VecDeque<QuantizedVector>,
+    values: VecDeque<QuantizedVector>,
 }
 
 /// Symmetric per-output-channel INT8 weights. Each output column has its
@@ -486,6 +513,126 @@ impl QuantizedMatrix {
 
     fn storage_bytes(&self) -> usize {
         self.values.len() + self.scales.len() * std::mem::size_of::<f32>()
+    }
+}
+
+pub(crate) const INT4_GROUP_SIZE: usize = 32;
+
+/// Signed symmetric INT4 weights packed two values per byte. Each input-row
+/// group and output column has an independent scale, limiting outlier impact.
+pub(crate) struct GroupedInt4Matrix {
+    pub(crate) rows: usize,
+    pub(crate) cols: usize,
+    pub(crate) group_size: usize,
+    pub(crate) packed: Vec<u8>,
+    pub(crate) scales: Vec<f32>,
+}
+
+impl GroupedInt4Matrix {
+    fn from_tensor(tensor: &Tensor, group_size: usize) -> Result<Self, ModelError> {
+        let (rows, cols) = (tensor.rows(), tensor.cols());
+        let source = tensor.data();
+        if rows == 0 || cols == 0 || group_size == 0 || source.len() != rows.saturating_mul(cols) {
+            return Err(ModelError::InvalidConfig(
+                "cannot INT4-quantize an invalid matrix shape".into(),
+            ));
+        }
+        if source.iter().any(|value| !value.is_finite()) {
+            return Err(ModelError::Tensor(
+                "cannot INT4-quantize non-finite model weights".into(),
+            ));
+        }
+
+        let groups = rows.div_ceil(group_size);
+        let scale_count = groups
+            .checked_mul(cols)
+            .ok_or_else(|| ModelError::InvalidConfig("INT4 scale count overflow".into()))?;
+        let mut scales = vec![1.0f32; scale_count];
+        let mut quantized = vec![0i8; source.len()];
+        for group in 0..groups {
+            let row_start = group * group_size;
+            let row_end = (row_start + group_size).min(rows);
+            for column in 0..cols {
+                let maximum = (row_start..row_end)
+                    .map(|row| source[row * cols + column].abs())
+                    .fold(0.0f32, f32::max);
+                let scale = if maximum == 0.0 {
+                    1.0
+                } else {
+                    (maximum / 7.0).max(f32::MIN_POSITIVE)
+                };
+                scales[group * cols + column] = scale;
+                for row in row_start..row_end {
+                    let index = row * cols + column;
+                    quantized[index] = (source[index] / scale).round().clamp(-7.0, 7.0) as i8;
+                }
+            }
+        }
+
+        let mut packed = vec![0u8; quantized.len().div_ceil(2)];
+        for (index, value) in quantized.into_iter().enumerate() {
+            let nibble = (value as u8) & 0x0f;
+            if index % 2 == 0 {
+                packed[index / 2] = nibble;
+            } else {
+                packed[index / 2] |= nibble << 4;
+            }
+        }
+        Ok(Self {
+            rows,
+            cols,
+            group_size,
+            packed,
+            scales,
+        })
+    }
+
+    fn quantized_value(&self, index: usize) -> i8 {
+        let byte = self.packed[index / 2];
+        let nibble = if index % 2 == 0 {
+            byte & 0x0f
+        } else {
+            byte >> 4
+        };
+        if nibble & 0x08 != 0 {
+            (nibble as i8) - 16
+        } else {
+            nibble as i8
+        }
+    }
+
+    fn storage_bytes(&self) -> usize {
+        self.packed.len() + self.scales.len() * std::mem::size_of::<f32>()
+    }
+}
+
+/// Feed-forward projections support legacy INT8 and compact group-wise INT4.
+pub(crate) enum FeedForwardMatrix {
+    Int8(QuantizedMatrix),
+    Int4(GroupedInt4Matrix),
+}
+
+impl FeedForwardMatrix {
+    fn int8(tensor: &Tensor) -> Result<Self, ModelError> {
+        Ok(Self::Int8(QuantizedMatrix::from_tensor(tensor)?))
+    }
+
+    fn int4(tensor: &Tensor) -> Result<Self, ModelError> {
+        Ok(Self::Int4(GroupedInt4Matrix::from_tensor(
+            tensor,
+            INT4_GROUP_SIZE,
+        )?))
+    }
+
+    fn storage_bytes(&self) -> usize {
+        match self {
+            Self::Int8(matrix) => matrix.storage_bytes(),
+            Self::Int4(matrix) => matrix.storage_bytes(),
+        }
+    }
+
+    fn is_int4(&self) -> bool {
+        matches!(self, Self::Int4(_))
     }
 }
 
@@ -592,9 +739,9 @@ pub(crate) struct InferenceLayerWeights {
     pub(crate) value: QuantizedMatrix,
     pub(crate) attention_output: QuantizedMatrix,
     pub(crate) mlp_norm: Vec<f32>,
-    pub(crate) gate: QuantizedMatrix,
-    pub(crate) up: QuantizedMatrix,
-    pub(crate) down: QuantizedMatrix,
+    pub(crate) gate: FeedForwardMatrix,
+    pub(crate) up: FeedForwardMatrix,
+    pub(crate) down: FeedForwardMatrix,
 }
 
 pub(crate) struct InferenceWeights {
@@ -604,7 +751,7 @@ pub(crate) struct InferenceWeights {
 }
 
 impl InferenceWeights {
-    fn from_model(model: &NativeTransformer) -> Result<Self, ModelError> {
+    fn from_model_q8(model: &NativeTransformer) -> Result<Self, ModelError> {
         let layers = model
             .layers
             .iter()
@@ -616,9 +763,34 @@ impl InferenceWeights {
                     value: QuantizedMatrix::from_tensor(&layer.value)?,
                     attention_output: QuantizedMatrix::from_tensor(&layer.attention_output)?,
                     mlp_norm: layer.mlp_norm.data(),
-                    gate: QuantizedMatrix::from_tensor(&layer.gate)?,
-                    up: QuantizedMatrix::from_tensor(&layer.up)?,
-                    down: QuantizedMatrix::from_tensor(&layer.down)?,
+                    gate: FeedForwardMatrix::int8(&layer.gate)?,
+                    up: FeedForwardMatrix::int8(&layer.up)?,
+                    down: FeedForwardMatrix::int8(&layer.down)?,
+                })
+            })
+            .collect::<Result<Vec<_>, ModelError>>()?;
+        Ok(Self {
+            token_embedding: QuantizedEmbedding::from_tensor(&model.token_embedding)?,
+            layers,
+            final_norm: model.final_norm.data(),
+        })
+    }
+
+    fn from_model_compact(model: &NativeTransformer) -> Result<Self, ModelError> {
+        let layers = model
+            .layers
+            .iter()
+            .map(|layer| {
+                Ok(InferenceLayerWeights {
+                    attention_norm: layer.attention_norm.data(),
+                    query: QuantizedMatrix::from_tensor(&layer.query)?,
+                    key: QuantizedMatrix::from_tensor(&layer.key)?,
+                    value: QuantizedMatrix::from_tensor(&layer.value)?,
+                    attention_output: QuantizedMatrix::from_tensor(&layer.attention_output)?,
+                    mlp_norm: layer.mlp_norm.data(),
+                    gate: FeedForwardMatrix::int4(&layer.gate)?,
+                    up: FeedForwardMatrix::int4(&layer.up)?,
+                    down: FeedForwardMatrix::int4(&layer.down)?,
                 })
             })
             .collect::<Result<Vec<_>, ModelError>>()?;
@@ -803,6 +975,70 @@ unsafe fn linear_accumulators_neon(input: &[i8], weights: &QuantizedMatrix) -> V
     output
 }
 
+fn linear_grouped_int4(input: &[f32], weights: &GroupedInt4Matrix) -> Result<Vec<f32>, ModelError> {
+    let expected_groups = weights.rows.div_ceil(weights.group_size.max(1));
+    if input.len() != weights.rows
+        || weights.group_size == 0
+        || weights.packed.len() != weights.rows.saturating_mul(weights.cols).div_ceil(2)
+        || weights.scales.len() != expected_groups.saturating_mul(weights.cols)
+    {
+        return Err(ModelError::InvalidInput(
+            "group-wise INT4 linear input or weight shape mismatch".into(),
+        ));
+    }
+    if weights
+        .scales
+        .iter()
+        .any(|scale| !scale.is_finite() || *scale <= 0.0)
+    {
+        return Err(ModelError::Tensor(
+            "group-wise INT4 weight scales are invalid".into(),
+        ));
+    }
+    let (quantized_input, activation_scale) = quantize_activation(input)?;
+    let mut output = vec![0.0f32; weights.cols];
+    for column in 0..weights.cols {
+        let mut projected = 0.0f32;
+        for group in 0..expected_groups {
+            let row_start = group * weights.group_size;
+            let row_end = (row_start + weights.group_size).min(weights.rows);
+            let mut accumulator = 0i64;
+            for (row, activation) in quantized_input
+                .iter()
+                .copied()
+                .enumerate()
+                .take(row_end)
+                .skip(row_start)
+            {
+                let index = row * weights.cols + column;
+                let product = (activation as i64)
+                    .checked_mul(weights.quantized_value(index) as i64)
+                    .ok_or_else(|| ModelError::Tensor("INT4 dot product overflow".into()))?;
+                accumulator = accumulator
+                    .checked_add(product)
+                    .ok_or_else(|| ModelError::Tensor("INT4 dot accumulator overflow".into()))?;
+            }
+            projected += accumulator as f32
+                * activation_scale
+                * weights.scales[group * weights.cols + column];
+        }
+        output[column] = projected;
+    }
+    if output.iter().any(|value| !value.is_finite()) {
+        return Err(ModelError::Tensor(
+            "group-wise INT4 projection produced non-finite values".into(),
+        ));
+    }
+    Ok(output)
+}
+
+fn linear_feed_forward(input: &[f32], weights: &FeedForwardMatrix) -> Result<Vec<f32>, ModelError> {
+    match weights {
+        FeedForwardMatrix::Int8(matrix) => linear(input, matrix),
+        FeedForwardMatrix::Int4(matrix) => linear_grouped_int4(input, matrix),
+    }
+}
+
 fn rms_norm_vector(input: &[f32], weight: &[f32], epsilon: f32) -> Vec<f32> {
     let mean_square = input.iter().map(|value| value * value).sum::<f32>() / input.len() as f32;
     let inverse_rms = 1.0 / (mean_square + epsilon).sqrt();
@@ -868,8 +1104,8 @@ fn incremental_forward(
         apply_rope(&mut query, position, config.num_heads);
         apply_rope(&mut key, position, config.num_heads);
 
-        cache.keys.push_back(key);
-        cache.values.push_back(value);
+        cache.keys.push_back(QuantizedVector::from_slice(&key)?);
+        cache.values.push_back(QuantizedVector::from_slice(&value)?);
         if cache.keys.len() > max_context {
             cache.keys.pop_front();
             cache.values.pop_front();
@@ -888,8 +1124,8 @@ fn incremental_forward(
             let mut scores = Vec::with_capacity(cache.keys.len());
             for cached_key in &cache.keys {
                 let mut score = 0.0;
-                for dimension in start..end {
-                    score += query[dimension] * cached_key[dimension];
+                for (dimension, query_component) in query.iter().enumerate().take(end).skip(start) {
+                    score += query_component * cached_key.dequantized_value(dimension);
                 }
                 scores.push(score * scale);
             }
@@ -906,8 +1142,10 @@ fn incremental_forward(
                 *probability /= denominator;
             }
             for (probability, cached_value) in probabilities.iter().zip(cache.values.iter()) {
-                for dimension in start..end {
-                    attended[dimension] += probability * cached_value[dimension];
+                for (dimension, attended_component) in
+                    attended.iter_mut().enumerate().take(end).skip(start)
+                {
+                    *attended_component += probability * cached_value.dequantized_value(dimension);
                 }
             }
         }
@@ -918,15 +1156,15 @@ fn incremental_forward(
         }
 
         let normalized = rms_norm_vector(&hidden, &layer_weights.mlp_norm, config.rms_norm_epsilon);
-        let mut gated = linear(&normalized, &layer_weights.gate)?;
+        let mut gated = linear_feed_forward(&normalized, &layer_weights.gate)?;
         for value in &mut gated {
             *value *= 1.0 / (1.0 + (-*value).exp());
         }
-        let up = linear(&normalized, &layer_weights.up)?;
+        let up = linear_feed_forward(&normalized, &layer_weights.up)?;
         for (gate, up_value) in gated.iter_mut().zip(up.iter()) {
             *gate *= up_value;
         }
-        let feed_forward = linear(&gated, &layer_weights.down)?;
+        let feed_forward = linear_feed_forward(&gated, &layer_weights.down)?;
         for (value, residual) in hidden.iter_mut().zip(feed_forward.iter()) {
             *value += residual;
         }
@@ -947,10 +1185,35 @@ impl QuantizedNativeTransformer {
         &self.config
     }
 
-    /// Logical bytes held by quantized weights, FP32 scales and normalization vectors.
-    /// Excludes allocator overhead, tokenizer data, KV caches and temporary buffers.
+    /// Logical weight bytes, including quantization scales and FP32 normalization.
+    /// Excludes allocator overhead, tokenizer data and temporary buffers.
     pub fn weight_storage_bytes(&self) -> usize {
         self.weights.storage_bytes()
+    }
+
+    /// Active weight precision profile. Existing AOIQ8V01 checkpoints report
+    /// INT8 FFN; compact checkpoints report group-wise INT4 FFN.
+    pub fn quantization_profile(&self) -> &'static str {
+        if self
+            .weights
+            .layers
+            .iter()
+            .all(|layer| layer.gate.is_int4() && layer.up.is_int4() && layer.down.is_int4())
+        {
+            "INT8 attention/embedding + group-wise INT4 FFN + INT8 KV"
+        } else {
+            "INT8 attention/embedding/FFN + INT8 KV"
+        }
+    }
+
+    /// Logical K/V cache bytes per token across every layer, using two INT8
+    /// vectors and one FP32 scale per vector. Allocator overhead is excluded.
+    pub fn kv_cache_bytes_per_token(&self) -> usize {
+        self.config.num_layers.saturating_mul(2).saturating_mul(
+            self.config
+                .hidden_size
+                .saturating_add(std::mem::size_of::<f32>()),
+        )
     }
 
     pub fn forward_logits(&self, input_ids: &[u32]) -> Result<Vec<f32>, ModelError> {
@@ -1310,7 +1573,7 @@ mod tests {
     #[test]
     fn quantized_incremental_kv_cache_stays_close_to_fp32_logits() {
         let model = tiny_model();
-        let weights = InferenceWeights::from_model(&model).unwrap();
+        let weights = InferenceWeights::from_model_q8(&model).unwrap();
         let mut caches = empty_kv_caches(model.layers.len());
         let tokens = [1u32, 7, 23, 42, 99];
         for (position, token) in tokens.iter().copied().enumerate() {
@@ -1342,13 +1605,133 @@ mod tests {
     #[test]
     fn int8_inference_snapshot_uses_substantially_less_weight_storage() {
         let model = tiny_model();
-        let quantized = InferenceWeights::from_model(&model).unwrap();
+        let quantized = InferenceWeights::from_model_q8(&model).unwrap();
         let original_bytes = model
             .parameter_tensors()
             .iter()
             .map(|(_, tensor)| tensor.data().len() * std::mem::size_of::<f32>())
             .sum::<usize>();
         assert!(quantized.storage_bytes() * 5 < original_bytes * 3);
+    }
+
+    #[test]
+    fn groupwise_int4_packs_signed_nibbles_and_handles_odd_payloads() {
+        let source: Vec<f32> = (0..15).map(|index| (index as f32 - 7.0) * 0.125).collect();
+        let tensor = Tensor::leaf(source.clone(), 5, 3).unwrap();
+        let quantized = GroupedInt4Matrix::from_tensor(&tensor, 4).unwrap();
+        assert_eq!(quantized.packed.len(), 8);
+        assert_eq!(quantized.scales.len(), 6);
+        for index in 0..source.len() {
+            let value = quantized.quantized_value(index);
+            assert!((-7..=7).contains(&value));
+        }
+        assert_eq!(quantized.quantized_value(0), -7);
+        assert!(quantized
+            .scales
+            .iter()
+            .all(|scale| scale.is_finite() && *scale > 0.0));
+    }
+
+    #[test]
+    fn grouped_int4_linear_matches_its_groupwise_scalar_reference() {
+        let rows = 37;
+        let cols = 9;
+        let source: Vec<f32> = (0..rows * cols)
+            .map(|index| ((index * 19 % 211) as f32 - 105.0) / 89.0)
+            .collect();
+        let matrix =
+            GroupedInt4Matrix::from_tensor(&Tensor::leaf(source, rows, cols).unwrap(), 16).unwrap();
+        let input: Vec<f32> = (0..rows)
+            .map(|index| (index as f32 - 18.0) / 17.0)
+            .collect();
+        let actual = linear_grouped_int4(&input, &matrix).unwrap();
+        let (quantized_input, activation_scale) = quantize_activation(&input).unwrap();
+        let groups = rows.div_ceil(matrix.group_size);
+        let mut expected = vec![0.0f32; cols];
+        for column in 0..cols {
+            for group in 0..groups {
+                let start = group * matrix.group_size;
+                let end = (start + matrix.group_size).min(rows);
+                let mut accumulator = 0i64;
+                for (row, activation) in quantized_input
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .take(end)
+                    .skip(start)
+                {
+                    accumulator +=
+                        activation as i64 * matrix.quantized_value(row * cols + column) as i64;
+                }
+                expected[column] +=
+                    accumulator as f32 * activation_scale * matrix.scales[group * cols + column];
+            }
+        }
+        assert_eq!(actual.len(), expected.len());
+        for (left, right) in actual.iter().zip(expected.iter()) {
+            assert!((left - right).abs() < 1.0e-5);
+        }
+    }
+
+    #[test]
+    fn compact_inference_uses_less_weight_storage_than_q8_and_fp32() {
+        let model = tiny_model();
+        let q8 = InferenceWeights::from_model_q8(&model).unwrap();
+        let compact = InferenceWeights::from_model_compact(&model).unwrap();
+        let fp32_bytes = model
+            .parameter_tensors()
+            .iter()
+            .map(|(_, tensor)| tensor.data().len() * std::mem::size_of::<f32>())
+            .sum::<usize>();
+        assert!(compact.storage_bytes() < q8.storage_bytes());
+        assert!(compact.storage_bytes() * 3 < fp32_bytes);
+        assert!(compact
+            .layers
+            .iter()
+            .all(|layer| layer.gate.is_int4() && layer.up.is_int4() && layer.down.is_int4()));
+    }
+
+    #[test]
+    fn compact_incremental_inference_stays_numerically_bounded() {
+        let model = tiny_model();
+        let compact = model.compact_inference().unwrap();
+        let mut caches = empty_kv_caches(model.layers.len());
+        let tokens = [1u32, 7, 23, 42, 99];
+        for (position, token) in tokens.iter().copied().enumerate() {
+            let compact_logits = incremental_forward(
+                &model.config,
+                &compact.weights,
+                &mut caches,
+                token,
+                position,
+                model.config.max_seq_len,
+            )
+            .unwrap();
+            let fp32_logits = model.forward_logits(&tokens[..=position]).unwrap();
+            let expected = &fp32_logits
+                [position * model.config.vocab_size..(position + 1) * model.config.vocab_size];
+            let maximum_error = compact_logits
+                .iter()
+                .zip(expected.iter())
+                .map(|(actual, expected)| (actual - expected).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                maximum_error < 0.35,
+                "compact INT4/INT8 logits drift {maximum_error} at position {position}"
+            );
+        }
+        assert!(compact.quantization_profile().contains("INT4"));
+    }
+
+    #[test]
+    fn int8_kv_cache_uses_about_a_quarter_of_fp32_payload() {
+        let model = tiny_model();
+        let inference = model.compact_inference().unwrap();
+        let expected =
+            model.config.num_layers * 2 * (model.config.hidden_size + std::mem::size_of::<f32>());
+        let fp32 = model.config.num_layers * 2 * model.config.hidden_size * 4;
+        assert_eq!(inference.kv_cache_bytes_per_token(), expected);
+        assert!(expected < fp32 / 3);
     }
 
     #[test]

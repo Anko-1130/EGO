@@ -4,9 +4,10 @@ use std::io::Read;
 use std::path::Path;
 
 use aoi_llm::{
-    chat_corpus_text, evaluate_chat_corpus, evaluate_corpus, evaluate_quantized_corpus,
-    load_checkpoint, load_quantized_checkpoint, save_checkpoint, save_quantized_checkpoint,
-    train_chat_corpus, train_corpus, BpeTokenizer, ModelConfig, NativeTransformer, TrainingConfig,
+    chat_corpus_text, compare_precision_profiles, evaluate_chat_corpus, evaluate_corpus,
+    evaluate_quantized_corpus, load_checkpoint, load_compact_checkpoint, load_quantized_checkpoint,
+    save_checkpoint, save_compact_checkpoint, save_quantized_checkpoint, train_chat_corpus,
+    train_corpus, BpeTokenizer, ModelConfig, NativeTransformer, TrainingConfig,
 };
 
 const MAX_CORPUS_BYTES: u64 = 128 * 1024 * 1024;
@@ -26,8 +27,11 @@ fn run() -> Result<(), String> {
         Some("evaluate") => evaluate_command(&args[1..], false),
         Some("evaluate-chat") => evaluate_command(&args[1..], true),
         Some("evaluate-q8") => evaluate_q8_command(&args[1..]),
+        Some("evaluate-mixed") => evaluate_mixed_command(&args[1..]),
+        Some("compare-precision") => compare_precision_command(&args[1..]),
         Some("inspect") => inspect_command(&args[1..]),
         Some("quantize") => quantize_command(&args[1..]),
+        Some("quantize-mixed") => quantize_mixed_command(&args[1..]),
         _ => {
             print_usage();
             Err("a command is required".into())
@@ -200,7 +204,27 @@ fn inspect_command(args: &[String]) -> Result<(), String> {
             "intermediate_size": model.config().intermediate_size,
             "context_window": model.config().max_seq_len,
             "parameters": model.config().parameter_count(),
-            "weight_format": "INT8 per-channel with FP32 scales and norms"
+            "weight_format": model.quantization_profile(),
+            "weight_storage_bytes": model.weight_storage_bytes(),
+            "kv_cache_bytes_per_token": model.kv_cache_bytes_per_token()
+        })
+    } else if &magic == b"AOIMX001" {
+        let (model, tokenizer) = load_compact_checkpoint(path)
+            .map_err(|error| format!("cannot load compact checkpoint: {error}"))?;
+        serde_json::json!({
+            "engine": "AOI Native Transformer",
+            "checkpoint_format": "AOIMX001",
+            "vocabulary_size": tokenizer.vocab_size(),
+            "bpe_merge_count": tokenizer.merge_count(),
+            "hidden_size": model.config().hidden_size,
+            "layers": model.config().num_layers,
+            "attention_heads": model.config().num_heads,
+            "intermediate_size": model.config().intermediate_size,
+            "context_window": model.config().max_seq_len,
+            "parameters": model.config().parameter_count(),
+            "weight_format": model.quantization_profile(),
+            "weight_storage_bytes": model.weight_storage_bytes(),
+            "kv_cache_bytes_per_token": model.kv_cache_bytes_per_token()
         })
     } else {
         let (model, tokenizer) = load_checkpoint(path)
@@ -223,6 +247,52 @@ fn inspect_command(args: &[String]) -> Result<(), String> {
         "{}",
         serde_json::to_string_pretty(&report)
             .map_err(|error| format!("cannot serialize checkpoint information: {error}"))?
+    );
+    Ok(())
+}
+
+fn evaluate_mixed_command(args: &[String]) -> Result<(), String> {
+    if args.len() < 2 {
+        print_usage();
+        return Err("evaluate-mixed requires an AOIMX001 checkpoint and held-out corpus".into());
+    }
+    let (model, tokenizer) = load_compact_checkpoint(&args[0])
+        .map_err(|error| format!("cannot load compact checkpoint: {error}"))?;
+    let corpus = read_corpus(Path::new(&args[1]))?;
+    let sequence_length = args
+        .get(2)
+        .map(|value| parse_usize(value, "sequence length"))
+        .transpose()?
+        .unwrap_or(model.config().max_seq_len.min(128));
+    let report = evaluate_quantized_corpus(&model, &tokenizer, &corpus, sequence_length)
+        .map_err(|error| format!("compact evaluation failed: {error}"))?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&report)
+            .map_err(|error| format!("cannot serialize compact evaluation report: {error}"))?
+    );
+    Ok(())
+}
+
+fn compare_precision_command(args: &[String]) -> Result<(), String> {
+    if args.len() < 2 {
+        print_usage();
+        return Err("compare-precision requires an FP32 checkpoint and held-out corpus".into());
+    }
+    let (model, tokenizer) = load_checkpoint(&args[0])
+        .map_err(|error| format!("cannot load FP32 checkpoint: {error}"))?;
+    let corpus = read_corpus(Path::new(&args[1]))?;
+    let sequence_length = args
+        .get(2)
+        .map(|value| parse_usize(value, "sequence length"))
+        .transpose()?
+        .unwrap_or(model.config().max_seq_len.min(128));
+    let report = compare_precision_profiles(&model, &tokenizer, &corpus, sequence_length)
+        .map_err(|error| format!("precision comparison failed: {error}"))?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&report)
+            .map_err(|error| format!("cannot serialize precision comparison: {error}"))?
     );
     Ok(())
 }
@@ -259,6 +329,44 @@ fn quantize_command(args: &[String]) -> Result<(), String> {
             "format": "AOIQ8V01",
             "quantization": "symmetric-int8-per-output-channel",
             "note": "This is weight-storage compression; runtime latency and energy require device benchmarks."
+        })
+    );
+    Ok(())
+}
+
+fn quantize_mixed_command(args: &[String]) -> Result<(), String> {
+    if args.len() != 2 {
+        print_usage();
+        return Err("quantize-mixed requires an FP32 source and compact destination".into());
+    }
+    if args[0] == args[1] {
+        return Err("source and destination checkpoint paths must differ".into());
+    }
+    let source = Path::new(&args[0]);
+    let destination = Path::new(&args[1]);
+    if destination.exists() {
+        return Err("compact destination already exists; choose another path".into());
+    }
+    let (model, tokenizer) =
+        load_checkpoint(source).map_err(|error| format!("cannot load FP32 checkpoint: {error}"))?;
+    let source_bytes = fs::metadata(source)
+        .map_err(|error| format!("cannot inspect source checkpoint: {error}"))?
+        .len();
+    save_compact_checkpoint(destination, &model, &tokenizer)
+        .map_err(|error| format!("cannot save compact checkpoint: {error}"))?;
+    let destination_bytes = fs::metadata(destination)
+        .map_err(|error| format!("cannot inspect compact checkpoint: {error}"))?
+        .len();
+    println!(
+        "{}",
+        serde_json::json!({
+            "source_bytes": source_bytes,
+            "compact_bytes": destination_bytes,
+            "size_ratio": destination_bytes as f64 / source_bytes.max(1) as f64,
+            "format": "AOIMX001",
+            "quantization": "INT8 attention and embedding; group-wise packed INT4 FFN",
+            "kv_cache": "per-token INT8 keys and values with FP32 scales",
+            "note": "This reports checkpoint storage only. Runtime latency and energy require device-specific benchmarks and held-out quality evaluation."
         })
     );
     Ok(())
@@ -396,7 +504,10 @@ fn print_usage() {
          Evaluate:    aoi-train evaluate <checkpoint.aoi> <held-out.txt> [sequence-length]\n\
          Evaluate chat: aoi-train evaluate-chat <checkpoint.aoi> <held-out.jsonl> [sequence-length]\n\
          Evaluate Q8: aoi-train evaluate-q8 <checkpoint.aoiq8> <held-out.txt> [sequence-length]\n\
-         Inspect:  aoi-train inspect <checkpoint.aoi|checkpoint.aoiq8>\n\
-         Quantize:  aoi-train quantize <checkpoint.aoi> <checkpoint.aoiq8>"
+         Evaluate compact: aoi-train evaluate-mixed <checkpoint.aoimx> <held-out.txt> [sequence-length]\n\
+         Compare precision: aoi-train compare-precision <checkpoint.aoi> <held-out.txt> [sequence-length]\n\
+         Inspect:  aoi-train inspect <checkpoint.aoi|checkpoint.aoiq8|checkpoint.aoimx>\n\
+         Quantize Q8: aoi-train quantize <checkpoint.aoi> <checkpoint.aoiq8>\n\
+         Quantize compact: aoi-train quantize-mixed <checkpoint.aoi> <checkpoint.aoimx>"
     );
 }

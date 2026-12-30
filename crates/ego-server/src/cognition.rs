@@ -30,6 +30,22 @@ pub struct ReasoningControl {
     pub attention_precision: f32,
     /// Error in PATHOS's forecast of its own predictive accuracy.
     pub self_model_error: f32,
+    /// Evidence-grounded defensive affect.
+    pub fear: f32,
+    /// Evidence-grounded self-responsibility signal.
+    pub guilt: f32,
+    /// Evidence-grounded external-injustice signal.
+    pub anger: f32,
+    /// Autonomy-respecting welfare orientation.
+    pub love: f32,
+    /// Evidence-calibrated relational reliability estimate.
+    pub trust: f32,
+    /// Persistent relation-continuity state, distinct from trust and love.
+    pub attachment: f32,
+    /// Repair planning pressure gated by explicit repairability evidence.
+    pub repair: f32,
+    /// Care planning pressure from welfare-oriented affect.
+    pub care: f32,
 }
 
 fn drive_strength(drives: &[pathos::Drive], kind: DriveKind) -> f32 {
@@ -118,8 +134,9 @@ pub fn record_user_observation(
         replanned: false,
     };
 
+    let human_evidence = learning.human_affect_evidence(message);
     match core
-        .process_experience(input)
+        .process_experience_with_human_evidence(input, human_evidence)
         .map_err(|error| error.to_string())?
     {
         ExperienceProcessResult::Applied { .. } | ExperienceProcessResult::Duplicate { .. } => {
@@ -220,6 +237,9 @@ pub fn build_system_prompt(
         * memory_coverage
         * (1.0 - hippocampus.reconsolidation_error * 0.5))
         .clamp(0.0, 1.0);
+    let human = snapshot.state.human_affect.effective_channels();
+    let human_links = snapshot.state.human_affect.interaction_profile();
+    let relation = snapshot.state.human_affect;
     let reasoning_control = ReasoningControl {
         exploration: drive_strength(&snapshot.drives, DriveKind::Explore),
         verification: drive_strength(&snapshot.drives, DriveKind::Verify),
@@ -235,8 +255,16 @@ pub fn build_system_prompt(
         cognitive_load: neuro.homeostasis.cognitive_load,
         attention_precision: neuro.modulators.attention_precision,
         self_model_error: neuro.predictive.self_model.absolute_error,
+        fear: human.fear,
+        guilt: human.guilt,
+        anger: human.anger,
+        love: human.love,
+        trust: human.trust,
+        attachment: relation.attachment.strength,
+        repair: drive_strength(&snapshot.drives, DriveKind::Repair)
+            .max(human_links.guilt_repair_pressure),
+        care: drive_strength(&snapshot.drives, DriveKind::Care).max(human_links.care_continuity),
     };
-
     let drives = snapshot
         .drives
         .iter()
@@ -316,6 +344,13 @@ Respond in the same language as the user's request, with natural grammar and pre
 CURRENT COGNITIVE CONTEXT
 PATHOS effective channels:
 curiosity={:.3}, boredom={:.3}, alarm={:.3}, frustration={:.3}, satisfaction={:.3}, anticipation={:.3}
+Evidence-grounded human affect:
+fear={:.3}, guilt={:.3}, anger={:.3}, love={:.3}, trust={:.3}
+Longitudinal relationship state (not an emotion):
+attachment={:.3}, trust_evidence_confidence={:.3}, love_evidence_confidence={:.3}
+Affect-to-planning links:
+anger_caution={:.3}, guilt_repair_pressure={:.3}, cautious_repair={:.3}, care_continuity={:.3}
+Human-affect rule: affect changes attention and planning only. Evidence outranks affect; trust is not factual proof or permission; love is care, not possession; attachment is not trust.
 Higher-order control signals:
 wonder={:.3}, awe_like={:.3}, determination={:.3}, relief={:.3}, epistemic_humility={:.3}, cognitive_tension={:.3}
 Social-affective regulation:
@@ -346,6 +381,18 @@ Epistemic next-step agenda (advisory priorities, not completed actions):
         channels.frustration,
         channels.satisfaction,
         channels.anticipation,
+        human.fear,
+        human.guilt,
+        human.anger,
+        human.love,
+        human.trust,
+        relation.attachment.strength,
+        relation.trust_evidence_confidence,
+        relation.love_evidence_confidence,
+        human_links.anger_caution,
+        human_links.guilt_repair_pressure,
+        human_links.cautious_repair,
+        human_links.care_continuity,
         complexes.wonder,
         complexes.awe_like,
         complexes.determination,
@@ -444,6 +491,45 @@ mod tests {
     }
 
     #[test]
+    fn dialogue_human_affect_flows_into_pecp_memory_and_pathos_state() {
+        let mut core = PecpCore::in_memory(100).unwrap();
+        let message = "AOIはこれまで複数回、根拠を確認してから回答し、誤りの訂正も継続してきた。";
+        let mut learning = DialogueLearning::fallback();
+        learning.human_affect.relational = Some(crate::learning::DialogueRelationalEvidence {
+            reliability: 0.9,
+            behavioral_consistency: 0.9,
+            transparency: 0.9,
+            boundary_respect: 1.0,
+            evidence_confidence: 0.9,
+            welfare_salience: 0.8,
+            care_commitment: 0.9,
+            autonomy_respect: 1.0,
+            shared_history_depth: 0.8,
+            longitudinal_consistency: 0.8,
+            mutuality_confidence: 0.8,
+            relationship_continuity: 0.8,
+            evidence_quote: message.into(),
+        });
+        record_user_observation(&mut core, message, &learning).unwrap();
+
+        let record = core.memory_records().next().unwrap();
+        let stored = record.human_affect_evidence();
+        assert!(stored.relational.is_some());
+        let state = core.snapshot().state.human_affect;
+        assert!(state.effective_channels().trust > 0.0);
+        assert!(state.effective_channels().love > 0.0);
+        assert!(state.attachment.strength > 0.0);
+
+        let (prompt, _, control) = build_system_prompt(&core, &DialogueSignals::default()).unwrap();
+        assert!(prompt.contains("Evidence-grounded human affect"));
+        assert!(prompt.contains("Longitudinal relationship state"));
+        assert!(control.trust > 0.0);
+        assert!(control.love > 0.0);
+        assert!(control.attachment > 0.0);
+        assert!(core.verify_memory().is_ok());
+    }
+
+    #[test]
     fn explicit_feedback_is_recorded_as_a_separate_verified_user_signal() {
         let mut core = PecpCore::in_memory(100).unwrap();
         record_explicit_feedback(&mut core, "conversation-id", "message-id", 1).unwrap();
@@ -498,6 +584,14 @@ mod tests {
             control.curiosity,
             control.alarm,
             control.cognitive_tension,
+            control.fear,
+            control.guilt,
+            control.anger,
+            control.love,
+            control.trust,
+            control.attachment,
+            control.repair,
+            control.care,
         ]
         .iter()
         .all(|value| value.is_finite() && (0.0..=1.0).contains(value)));
