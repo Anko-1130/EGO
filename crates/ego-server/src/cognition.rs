@@ -30,6 +30,10 @@ pub struct ReasoningControl {
     pub attention_precision: f32,
     /// Error in PATHOS's forecast of its own predictive accuracy.
     pub self_model_error: f32,
+    /// Mean squared forecast error against recorded outcome-agreement proxy.
+    pub calibration_brier_score: f32,
+    /// Five-bin expected calibration error for forecast confidence.
+    pub expected_calibration_error: f32,
     /// Evidence-grounded defensive affect.
     pub fear: f32,
     /// Evidence-grounded self-responsibility signal.
@@ -250,11 +254,16 @@ pub fn build_system_prompt(
         cognitive_tension: complexes.cognitive_tension.clamp(0.0, 1.0),
         epistemic_pressure,
         memory_confidence,
-        self_monitoring_need: neuro.metacognition.self_monitoring_need,
+        self_monitoring_need: neuro
+            .metacognition
+            .self_monitoring_need
+            .max(assessment.expected_calibration_error * assessment.evidence_confidence),
         prediction_error: neuro.precision_weighted_surprise,
         cognitive_load: neuro.homeostasis.cognitive_load,
         attention_precision: neuro.modulators.attention_precision,
         self_model_error: neuro.predictive.self_model.absolute_error,
+        calibration_brier_score: assessment.brier_score,
+        expected_calibration_error: assessment.expected_calibration_error,
         fear: human.fear,
         guilt: human.guilt,
         anger: human.anger,
@@ -361,7 +370,7 @@ Internal drive candidates: {}
 Personality dispositions (slow, evidence-gated):
 openness={:.3}, persistence={:.3}, caution={:.3}, deliberation={:.3}, frustration_tolerance={:.3}, emotional_reactivity={:.3}
 PECP self-monitoring:
-observations={}, outcome_accuracy={:.3}, risk_calibration={:.3}, confidence_calibration_error={:.3}, metacognitive_confidence={:.3}
+observations={}, outcome_accuracy={:.3}, risk_calibration={:.3}, confidence_calibration_error={:.3}, brier_score={:.3}, expected_calibration_error={:.3}, metacognitive_confidence={:.3}
 PATHOS regulation:
 self_monitoring_need={:.3}, prediction_error={:.3}, self_model_calibration_error={:.3}, cognitive_load={:.3}, attention_precision={:.3}
 PECP memory:
@@ -419,6 +428,8 @@ Epistemic next-step agenda (advisory priorities, not completed actions):
         assessment.outcome_accuracy,
         assessment.risk_calibration,
         assessment.confidence_calibration_error,
+        assessment.brier_score,
+        assessment.expected_calibration_error,
         assessment.metacognitive_confidence,
         neuro.metacognition.self_monitoring_need,
         neuro.precision_weighted_surprise,
