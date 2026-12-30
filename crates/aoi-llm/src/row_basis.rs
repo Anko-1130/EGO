@@ -96,7 +96,7 @@ pub struct SharedRowBasisEvaluation {
     pub relative_frobenius_error: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct RowBasisConfig {
     /// Shared prototype count for all matrices in this same-width family.
     pub codebook_size: usize,
@@ -897,10 +897,11 @@ mod tests {
             },
         )
         .unwrap();
-        let wrong_source = DenseMatrix::new(31, 64, vec![0.0; 31 * 64]).unwrap();
+        let mut wrong_sources = matrices.clone();
+        wrong_sources[0] = DenseMatrix::new(31, 64, vec![0.0; 31 * 64]).unwrap();
         let result = evaluate_shared_row_pack(
             "attention.query",
-            &[wrong_source],
+            &wrong_sources,
             &pack,
             32,
         );
