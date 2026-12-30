@@ -470,7 +470,7 @@ pub fn compress_shared_rows(
     }
 
     let mut rows = Vec::with_capacity(total_rows);
-    for (matrix_index, matrix) in matrices.iter().enumerate() {
+    for matrix in matrices {
         for row_index in 0..matrix.rows {
             let source = &matrix.values[row_index * cols..(row_index + 1) * cols];
             let norm = source
