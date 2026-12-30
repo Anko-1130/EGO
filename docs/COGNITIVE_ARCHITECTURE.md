@@ -45,7 +45,7 @@ The initial EAB implementation is in `crates/aoi-core/src/eab.rs`.
 - **Metacognitive calibration:** measures prediction error only from experiences explicitly marked verified. The journal stores the forecast and outcome from which the metric can be rebuilt.
 - **Bounded replay:** reconstructs recent concept/relationship candidates and calibration samples from the PECP journal after restart.
 
-Concept and relation metadata is encoded in reserved PECP domain tags (`aoi:c:` and `aoi:r:`). Only compact structured labels are stored; raw user message text is not duplicated into the PECP ledger. The existing 32-tag ledger limit is enforced before a write.
+Concept and relation metadata is encoded in reserved PECP domain tags (`aoi:c:` and `aoi:r:`). Additional tags preserve the observation source (`aoi:s:`), observation timestamp (`aoi:t:`), and observation confidence (`aoi:p:`). Each concept and relation tag also preserves its own confidence as the exact 32-bit float representation. Only compact structured labels and metadata are stored; raw user message text is not duplicated into the PECP ledger. The existing 32-tag ledger limit is enforced before a write.
 
 ## AHC — Artificial Heart Core
 
