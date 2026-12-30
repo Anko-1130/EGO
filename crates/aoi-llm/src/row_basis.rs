@@ -1168,16 +1168,18 @@ mod tests {
         )
         .unwrap();
         let input = vec![1.0f32; matrices[0].rows()];
+        let expected_bound = pack.matrices[0]
+            .residual_l2_norms
+            .iter()
+            .map(|norm| *norm as f64)
+            .sum::<f64>();
         let adaptive = pack
             .project_with_residual_budget(0, &input, f64::MAX)
             .unwrap();
         assert_eq!(adaptive.priority_rows_ranked, 0);
         assert_eq!(adaptive.residual_rows_applied, 0);
         assert_eq!(adaptive.residual_macs_applied, 0);
-        assert_eq!(adaptive.skipped_residual_l2_upper_bound, 0.0_f64.max(
-            adaptive.skipped_residual_l2_upper_bound
-        ));
-        assert!(adaptive.skipped_residual_l2_upper_bound <= f64::MAX);
+        assert_eq!(adaptive.skipped_residual_l2_upper_bound, expected_bound);
     }
 
     #[test]
