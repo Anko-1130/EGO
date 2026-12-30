@@ -15,8 +15,9 @@ use std::time::Instant;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 use axum::Router;
+use aoi_core::AoiRuntime;
 use pathos::AffectObserver;
-use pecp::{MemoryAccessController, PecpCore};
+use pecp::MemoryAccessController;
 use tokio::net::TcpListener;
 use tower_http::services::ServeDir;
 
@@ -34,7 +35,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     std::fs::create_dir_all(&data_dir)?;
 
     let ledger_path = data_dir.join("experiences.jsonl");
-    let cognitive = PecpCore::open_file(ledger_path, 100_000)?;
+    let cognitive = AoiRuntime::open_file(ledger_path, 100_000)?;
     let learning_memory = LearningMemoryStore::open_file(data_dir.join("learning-memory.json"))?;
     let sessions = SessionStore::load(data_dir.join("conversations"))?;
     let model = LocalLanguageModel::from_env()?;
