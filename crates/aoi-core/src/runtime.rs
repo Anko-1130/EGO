@@ -799,7 +799,9 @@ mod tests {
     #[test]
     fn subjective_feedback_is_not_treated_as_verified_prediction_truth() {
         let mut runtime = AoiRuntime::in_memory(100).unwrap();
-        let result = runtime.record_feedback("conversation-1", "message-1", 1).unwrap();
+        let result = runtime
+            .record_feedback("conversation-1", "message-1", 1)
+            .unwrap();
         assert!(matches!(result, AoiCycleResult::Applied(_)));
         assert_eq!(runtime.calibration_report().sample_count, 0);
     }
@@ -927,15 +929,11 @@ mod tests {
     }
 
     #[test]
-    fn peCP_denial_prevents_execution_and_does_not_commit_experience() {
+    fn pecp_denial_prevents_execution_and_does_not_commit_experience() {
         let mut runtime = AoiRuntime::in_memory(100).unwrap();
-        let mut gateway = ExecutionGateway::new(
-            PrivateNoConsentAuthority,
-            ReadExecutor,
-            TestClock(100),
-            32,
-        )
-        .unwrap();
+        let mut gateway =
+            ExecutionGateway::new(PrivateNoConsentAuthority, ReadExecutor, TestClock(100), 32)
+                .unwrap();
         let request = ExecutionRequest {
             operation_id: "runtime-exec-denied".into(),
             resource_id: "private-resource".into(),
