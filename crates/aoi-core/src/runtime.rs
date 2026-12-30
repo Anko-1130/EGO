@@ -8,7 +8,7 @@ use std::error::Error;
 use std::fmt::{Display, Formatter};
 use std::path::Path;
 
-use pecp::{CoreError, ExperienceInput, ExperienceProcessResult, PecpCore};
+use pecp::{ExperienceInput, ExperienceProcessResult, LedgerError, PecpCore};
 
 use crate::ahc::{AffectiveHeartCore, AffectiveHeartSnapshot, AhcError, CoreValueProfile};
 use crate::eab::{
@@ -211,7 +211,7 @@ impl AoiRuntime {
         self.eab.calibration_report()
     }
 
-    pub fn verify_memory(&self) -> Result<(), CoreError> {
+    pub fn verify_memory(&self) -> Result<(), LedgerError> {
         self.pecp.verify_memory()
     }
 }
