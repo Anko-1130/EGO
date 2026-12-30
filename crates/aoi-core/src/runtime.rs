@@ -12,9 +12,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use pathos::{AffectEvent, AppraisalContext, DriveKind};
 use pecp::{
-    CoreError, ExecutionExperiencePlan, ExecutionGateway, ExecutionRequest, ExperienceInput,
-    ExperienceProcessResult, Executor, GateError, LedgerError, MonotonicClock, PecpCore,
-    TrustedPermissionAuthority, ExecutedOperation,
+    CoreError, ExecutedOperation, ExecutionExperiencePlan, ExecutionGateway, ExecutionRequest,
+    Executor, ExperienceInput, ExperienceProcessResult, GateError, LedgerError, MonotonicClock,
+    PecpCore, TrustedPermissionAuthority,
 };
 
 use crate::ahc::{AffectiveHeartCore, AffectiveHeartSnapshot, AhcError, CoreValueProfile};
@@ -235,10 +235,10 @@ impl AoiRuntime {
         let occurred_at_ms = now_ms();
         let sequence = UTTERANCE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let event_id = format!("lingua/{occurred_at_ms}/{sequence}");
-        let ambiguity_ratio = analysis.ambiguities.len() as f32
-            / analysis.frames.len().max(1) as f32;
-        let confidence = (analysis.confidence * (1.0 - ambiguity_ratio.min(1.0) * 0.35))
-            .clamp(0.0, 1.0);
+        let ambiguity_ratio =
+            analysis.ambiguities.len() as f32 / analysis.frames.len().max(1) as f32;
+        let confidence =
+            (analysis.confidence * (1.0 - ambiguity_ratio.min(1.0) * 0.35)).clamp(0.0, 1.0);
 
         let mut concepts = Vec::new();
         let mut relations = Vec::new();
@@ -405,7 +405,8 @@ impl AoiRuntime {
         E: Executor,
         C: MonotonicClock,
     {
-        plan.validate().map_err(|_| GateError::InvalidRequestEncoding)?;
+        plan.validate()
+            .map_err(|_| GateError::InvalidRequestEncoding)?;
         let execution = gateway.execute(request)?;
         let feedback = &execution.feedback;
         let mut event = plan.event_template;
@@ -450,7 +451,10 @@ impl AoiRuntime {
             relations: Vec::new(),
         };
         let learning = self.process_experience(observation, experience);
-        Ok(AuthorizedCycleResult { execution, learning })
+        Ok(AuthorizedCycleResult {
+            execution,
+            learning,
+        })
     }
 
     pub fn plan_tasks(&self, tasks: &[PlanTask]) -> Result<Vec<String>, PlanError> {
