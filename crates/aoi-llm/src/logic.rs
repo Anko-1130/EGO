@@ -203,7 +203,10 @@ fn collect_atoms(
             if symbol.trim().is_empty() {
                 return Err(LogicError::EmptyAtom);
             }
-            if symbol.len() > 64 || symbol.trim() != symbol || symbol.chars().any(char::is_control) {
+            let invalid_symbol = symbol.len() > 64
+                || symbol.trim() != symbol
+                || symbol.chars().any(char::is_control);
+            if invalid_symbol {
                 return Err(LogicError::InvalidAtom);
             }
             atoms.insert(symbol.clone());
