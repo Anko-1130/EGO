@@ -872,13 +872,8 @@ mod tests {
     #[test]
     fn authorized_execution_is_committed_back_into_eab_and_ahc() {
         let mut runtime = AoiRuntime::in_memory(100).unwrap();
-        let mut gateway = ExecutionGateway::new(
-            PublicReadAuthority,
-            ReadExecutor,
-            TestClock(100),
-            32,
-        )
-        .unwrap();
+        let mut gateway =
+            ExecutionGateway::new(PublicReadAuthority, ReadExecutor, TestClock(100), 32).unwrap();
         let request = ExecutionRequest {
             operation_id: "runtime-exec-1".into(),
             resource_id: "public-resource".into(),
@@ -905,10 +900,7 @@ mod tests {
             .execute_via_pecp(&mut gateway, request, plan)
             .unwrap();
         assert_eq!(result.execution.output, "read-result");
-        assert!(matches!(
-            result.learning,
-            Ok(AoiCycleResult::Applied(_))
-        ));
+        assert!(matches!(result.learning, Ok(AoiCycleResult::Applied(_))));
         assert_eq!(runtime.pecp().record_count(), 1);
         assert_eq!(runtime.eab().concept_count(), 1);
         assert!(runtime.verify_memory().is_ok());
