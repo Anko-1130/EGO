@@ -11,6 +11,7 @@ name = "aoi-server"
 path = "src/main.rs"
 
 [dependencies]
+aoi-core = { path = "../aoi-core" }
 aoi-llm = { path = "../aoi-llm" }
 axum = { version = "0.7", features = ["json"] }
 pathos = { package = "pathos-core", path = "../pathos" }
