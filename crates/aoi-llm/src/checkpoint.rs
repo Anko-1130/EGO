@@ -1105,6 +1105,35 @@ mod tests {
     }
 
     #[test]
+    fn compact_v1_header_without_cache_field_defaults_to_int8() {
+        let header = serde_json::json!({
+            "format_version": 1,
+            "model_config": ModelConfig {
+                vocab_size: 258,
+                hidden_size: 16,
+                num_layers: 1,
+                num_heads: 2,
+                intermediate_size: 32,
+                max_seq_len: 16,
+                rms_norm_epsilon: 1.0e-5,
+            },
+            "tokenizer": BpeTokenizer::byte_level(),
+            "quantization_scheme": "int8-attention-int4-ffn-groupwise-v1",
+            "group_size": INT4_GROUP_SIZE,
+        });
+        let decoded: CompactCheckpointHeader = serde_json::from_value(header).unwrap();
+        assert_eq!(decoded.format_version, 1);
+        assert_eq!(
+            decoded.kv_cache_scheme,
+            "symmetric-int8-per-token-vector-v1"
+        );
+        assert_eq!(
+            (decoded.format_version, decoded.kv_cache_scheme.as_str()),
+            (1, "symmetric-int8-per-token-vector-v1")
+        );
+    }
+
+    #[test]
     fn compact_checkpoint_round_trip_preserves_quantized_generation_and_is_smaller() {
         let fp32_path =
             std::env::temp_dir().join(format!("aoi-compact-source-{}.aoi", std::process::id()));
