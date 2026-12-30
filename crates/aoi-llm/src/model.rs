@@ -162,6 +162,15 @@ pub struct SharedRowBasisProjectionStats {
     pub sum_of_local_skipped_l2_bounds: f64,
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SharedRowBasisStorageStats {
+    pub fp32_projection_bytes: usize,
+    pub groupwise_int4_projection_bytes: usize,
+    pub shared_row_basis_projection_bytes: usize,
+    pub shared_ratio_to_fp32: f64,
+    pub shared_ratio_to_groupwise_int4: f64,
+}
+
 /// Experimental inference view tied to its source FP32 transformer.
 /// Build once and reuse. Do not train/update the source model while this
 /// view is in use. This is not the production quantized server runtime.
@@ -582,6 +591,37 @@ impl NativeTransformer {
 }
 
 impl SharedRowBasisRuntime<'_> {
+    /// Logical storage profile for the seven projection families only.
+    /// Vec/allocator and temporary compression buffers are excluded.
+    pub fn storage_stats(&self) -> Result<SharedRowBasisStorageStats, RowBasisError> {
+        let packs = [
+            &self.query,
+            &self.key,
+            &self.value,
+            &self.attention_output,
+            &self.gate,
+            &self.up,
+            &self.down,
+        ];
+        let fp32_projection_bytes = packs.iter().map(|pack| pack.dense_source_bytes()).sum();
+        let groupwise_int4_projection_bytes = packs.iter().try_fold(0usize, |total, pack| {
+            total
+                .checked_add(pack.groupwise_int4_storage_bytes(INT4_GROUP_SIZE)?)
+                .ok_or(RowBasisError::DimensionOverflow)
+        })?;
+        let shared_row_basis_projection_bytes =
+            packs.iter().map(|pack| pack.storage_bytes()).sum::<usize>();
+        Ok(SharedRowBasisStorageStats {
+            fp32_projection_bytes,
+            groupwise_int4_projection_bytes,
+            shared_row_basis_projection_bytes,
+            shared_ratio_to_fp32: shared_row_basis_projection_bytes as f64
+                / fp32_projection_bytes.max(1) as f64,
+            shared_ratio_to_groupwise_int4: shared_row_basis_projection_bytes as f64
+                / groupwise_int4_projection_bytes.max(1) as f64,
+        })
+    }
+
     fn project_tensor(
         &self,
         input: &Tensor,
