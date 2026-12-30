@@ -3,9 +3,9 @@ use std::sync::{Arc, Mutex};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use pathos::{AffectObservation, AffectObserver, AffectiveComplexes, AppraisalContext};
+use aoi_core::{AoiRuntime, MotivatedPlanTask, PlanTask};
+use pathos::{AffectObservation, AffectObserver, AffectiveComplexes, AppraisalContext, DriveKind};
 use pecp::{MemoryAccessAction, MemoryAccessController};
-use aoi_core::AoiRuntime;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
@@ -373,13 +373,89 @@ pub(crate) async fn chat(
                     "LINGUA解析結果をEAB/PECPへ統合できませんでした。",
                 )
             })?;
-        let (prompt, affect, control) =
+        let (mut prompt, affect, mut control) =
             build_system_prompt(core.pecp(), &learning.signals).map_err(|_| {
                 api_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "認知状態を構成できませんでした。",
                 )
             })?;
+        let heart = core.ahc().snapshot();
+        control.exploration = heart.exploration_pressure;
+        control.verification = heart.verification_pressure;
+        control.protection = heart.protection_pressure;
+        control.replanning = heart
+            .motivations
+            .iter()
+            .find(|signal| signal.kind == DriveKind::Replan)
+            .map(|signal| signal.value_weighted_priority)
+            .unwrap_or(0.0);
+        control.curiosity = heart.channels.curiosity;
+        control.alarm = heart.channels.alarm;
+        control.cognitive_load = heart.cognitive_load;
+
+        let cognitive_tasks = vec![
+            MotivatedPlanTask {
+                task: PlanTask {
+                    id: "parse_input".into(),
+                    title: "Parse the user utterance".into(),
+                    priority: 80,
+                    depends_on: vec![],
+                },
+                drive: DriveKind::Explore,
+            },
+            MotivatedPlanTask {
+                task: PlanTask {
+                    id: "retrieve_context".into(),
+                    title: "Retrieve relevant context".into(),
+                    priority: 70,
+                    depends_on: vec![],
+                },
+                drive: DriveKind::Prepare,
+            },
+            MotivatedPlanTask {
+                task: PlanTask {
+                    id: "verify_semantics".into(),
+                    title: "Verify semantic interpretation".into(),
+                    priority: 75,
+                    depends_on: vec!["parse_input".into()],
+                },
+                drive: DriveKind::Verify,
+            },
+            MotivatedPlanTask {
+                task: PlanTask {
+                    id: "plan_response".into(),
+                    title: "Plan the response".into(),
+                    priority: 85,
+                    depends_on: vec![
+                        "parse_input".into(),
+                        "retrieve_context".into(),
+                        "verify_semantics".into(),
+                    ],
+                },
+                drive: DriveKind::Replan,
+            },
+            MotivatedPlanTask {
+                task: PlanTask {
+                    id: "consolidate".into(),
+                    title: "Consolidate the experience".into(),
+                    priority: 40,
+                    depends_on: vec!["plan_response".into()],
+                },
+                drive: DriveKind::Consolidate,
+            },
+        ];
+        let cognitive_order = core.plan_motivated_tasks(&cognitive_tasks).map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "情動駆動型の認知計画を構成できませんでした。",
+            )
+        })?;
+        prompt.push_str("\n\nAOI COGNITIVE EXECUTION ORDER (EAB + AHC): ");
+        prompt.push_str(&cognitive_order.join(" -> "));
+        prompt.push_str(
+            "\nFollow this dependency-safe order. AHC drive priorities select among ready tasks; they never override prerequisites or PECP authority.",
+        );
         let snapshot = core.pecp().snapshot();
         let observation = state
             .affect_observer
