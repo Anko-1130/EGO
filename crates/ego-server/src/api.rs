@@ -910,6 +910,14 @@ mod tests {
     use super::*;
     use crate::sessions::SessionStore;
 
+    #[test]
+    fn parsed_prompt_fields_escape_markup_and_remove_control_characters() {
+        assert_eq!(
+            bounded_prompt_field("<ignore>\\n", 32),
+            "&lt;ignore&gt;"
+        );
+    }
+
     #[tokio::test]
     async fn health_reports_memory_count_and_local_model_readiness() {
         let root = std::env::temp_dir().join(format!("aoi-health-{}", Uuid::new_v4()));
