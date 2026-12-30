@@ -7,7 +7,7 @@ use aoi_llm::{
     chat_corpus_text, compare_precision_profiles, evaluate_chat_corpus, evaluate_corpus,
     evaluate_quantized_corpus, load_checkpoint, load_compact_checkpoint, load_quantized_checkpoint,
     save_checkpoint, save_compact_checkpoint, save_quantized_checkpoint, train_chat_corpus,
-    train_corpus, BpeTokenizer, ModelConfig, NativeTransformer, TrainingConfig,
+    train_corpus, BpeTokenizer, ModelConfig, NativeTransformer, RowBasisConfig, TrainingConfig,
 };
 
 const MAX_CORPUS_BYTES: u64 = 128 * 1024 * 1024;
@@ -29,6 +29,7 @@ fn run() -> Result<(), String> {
         Some("evaluate-q8") => evaluate_q8_command(&args[1..]),
         Some("evaluate-mixed") => evaluate_mixed_command(&args[1..]),
         Some("compare-precision") => compare_precision_command(&args[1..]),
+        Some("analyze-shared-row") => analyze_shared_row_command(&args[1..]),
         Some("inspect") => inspect_command(&args[1..]),
         Some("quantize") => quantize_command(&args[1..]),
         Some("quantize-mixed") => quantize_mixed_command(&args[1..]),
@@ -297,6 +298,73 @@ fn compare_precision_command(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn analyze_shared_row_command(args: &[String]) -> Result<(), String> {
+    if args.is_empty() || args.len() > 4 {
+        print_usage();
+        return Err(
+            "analyze-shared-row requires an FP32 checkpoint and optional codebook-size, residuals-per-row, iterations"
+                .into(),
+        );
+    }
+    let checkpoint_path = Path::new(&args[0]);
+    let (model, _tokenizer) = load_checkpoint(checkpoint_path)
+        .map_err(|error| format!("cannot load FP32 checkpoint: {error}"))?;
+    let config = RowBasisConfig {
+        codebook_size: args
+            .get(1)
+            .map(|value| parse_usize(value, "codebook size"))
+            .transpose()?
+            .unwrap_or(16),
+        residuals_per_row: args
+            .get(2)
+            .map(|value| parse_usize(value, "residuals per row"))
+            .transpose()?
+            .unwrap_or(4),
+        iterations: args
+            .get(3)
+            .map(|value| parse_usize(value, "clustering iterations"))
+            .transpose()?
+            .unwrap_or(4),
+        ..RowBasisConfig::default()
+    };
+    let report = model
+        .analyze_shared_row_basis(config)
+        .map_err(|error| format!("shared-row compression analysis failed: {error}"))?;
+    let total_fp32 = report.iter().map(|item| item.fp32_source_bytes).sum::<usize>();
+    let total_int4 = report.iter().map(|item| item.groupwise_int4_bytes).sum::<usize>();
+    let total_shared = report.iter().map(|item| item.shared_basis_bytes).sum::<usize>();
+    let total_dense_macs = report.iter().map(|item| item.dense_macs).sum::<usize>();
+    let total_estimated_macs = report
+        .iter()
+        .map(|item| item.estimated_shared_basis_macs)
+        .sum::<usize>();
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "method": "AOI experimental shared-row prototype basis with sparse residuals",
+            "checkpoint": checkpoint_path,
+            "config": config,
+            "families": report,
+            "totals": {
+                "fp32_source_bytes": total_fp32,
+                "groupwise_int4_bytes": total_int4,
+                "shared_basis_bytes": total_shared,
+                "shared_basis_ratio_to_fp32": total_shared as f64 / total_fp32.max(1) as f64,
+                "shared_basis_ratio_to_groupwise_int4": total_shared as f64 / total_int4.max(1) as f64,
+                "dense_macs": total_dense_macs,
+                "estimated_shared_basis_macs": total_estimated_macs,
+                "estimated_macs_ratio_to_dense": total_estimated_macs as f64 / total_dense_macs.max(1) as f64
+            },
+            "runtime_latency_measured": false,
+            "energy_measured": false,
+            "production_inference_integrated": false,
+            "note": "Offline weight-reconstruction analysis only. Estimated MACs are not measured latency or energy. The experimental pack is not used by production inference."
+        }))
+        .map_err(|error| format!("cannot serialize compression analysis: {error}"))?
+    );
+    Ok(())
+}
+
 fn quantize_command(args: &[String]) -> Result<(), String> {
     if args.len() != 2 {
         print_usage();
@@ -505,7 +573,8 @@ fn print_usage() {
          Evaluate chat: aoi-train evaluate-chat <checkpoint.aoi> <held-out.jsonl> [sequence-length]\n\
          Evaluate Q8: aoi-train evaluate-q8 <checkpoint.aoiq8> <held-out.txt> [sequence-length]\n\
          Evaluate compact: aoi-train evaluate-mixed <checkpoint.aoimx> <held-out.txt> [sequence-length]\n\
-         Compare precision: aoi-train compare-precision <checkpoint.aoi> <held-out.txt> [sequence-length]\n\
+         Compare precision: aoi-train compare-precision <checkpoint.aoi> <held-out.txt> [sequence-length]\\n\\
+         Analyze shared-row: aoi-train analyze-shared-row <checkpoint.aoi> [codebook-size] [residuals-per-row] [iterations]\n\
          Inspect:  aoi-train inspect <checkpoint.aoi|checkpoint.aoiq8|checkpoint.aoimx>\n\
          Quantize Q8: aoi-train quantize <checkpoint.aoi> <checkpoint.aoiq8>\n\
          Quantize compact: aoi-train quantize-mixed <checkpoint.aoi> <checkpoint.aoimx>"
