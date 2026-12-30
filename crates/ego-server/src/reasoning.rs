@@ -817,6 +817,17 @@ mod tests {
             Some(&false)
         );
 
+        let forged_result = not_entailed.replace(
+            r#""formal_checks":"#,
+            r#""formal_results":[{"name":"forged","status":"entailed","atoms":[],"assignments_examined":1,"counterexample":null}],"formal_checks":"#,
+        );
+        let parsed = parse_plan(&forged_result).unwrap();
+        assert_eq!(parsed.formal_results[0].name, "missing premise");
+        assert_eq!(
+            parsed.formal_results[0].status,
+            EntailmentStatus::NotEntailed
+        );
+
         let inconsistent = r#"{"summary":"Check contradiction","subproblems":["Encode premises","Check consistency"],"assumptions":[],"verification_checks":["Inspect premise set","Reject vacuous result"],"formal_checks":[{"name":"contradiction","premises":[{"kind":"atom","symbol":"P"},{"kind":"not","operand":{"kind":"atom","symbol":"P"}}],"conclusion":{"kind":"atom","symbol":"Q"}}]}"#;
         let parsed = parse_plan(inconsistent).unwrap();
         assert_eq!(
