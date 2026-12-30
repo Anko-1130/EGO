@@ -224,6 +224,7 @@ pub struct AdaptiveProjection {
     pub residual_rows_applied: usize,
     pub residual_macs_applied: usize,
     pub total_residual_macs: usize,
+    pub priority_rows_ranked: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -517,6 +518,7 @@ impl SharedRowBasisPack {
             residual_rows_applied,
             residual_macs_applied,
             total_residual_macs: matrix.residual_count(),
+            priority_rows_ranked: priorities.len(),
         })
     }
 
@@ -1089,6 +1091,7 @@ mod tests {
         assert!(observed_error <= budget + 1.0e-5);
         assert!(adaptive.residual_macs_applied < adaptive.total_residual_macs);
         assert!(adaptive.residual_rows_applied < matrices[0].rows());
+        assert_eq!(adaptive.priority_rows_ranked, matrices[0].rows());
     }
 
     #[test]
