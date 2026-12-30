@@ -790,6 +790,53 @@ mod tests {
         assert_eq!(bounded_text("AOI推論能力", 5), "AOI");
     }
     #[test]
+    fn formal_logic_check_proves_modus_ponens_in_the_planner_path() {
+        let plan = r#"{"summary":"Check implication","subproblems":["Encode premises","Check entailment"],"assumptions":[],"verification_checks":["Inspect counterexamples","Confirm entailment"],"formal_checks":[{"name":"modus ponens","premises":[{"kind":"implies","antecedent":{"kind":"atom","symbol":"P"},"consequent":{"kind":"atom","symbol":"Q"}},{"kind":"atom","symbol":"P"}],"conclusion":{"kind":"atom","symbol":"Q"}}]}"#;
+        let parsed = parse_plan(plan).unwrap();
+        assert_eq!(parsed.formal_results.len(), 1);
+        assert_eq!(parsed.formal_results[0].status, EntailmentStatus::Entailed);
+        assert_eq!(parsed.formal_results[0].assignments_examined, 4);
+        let json = serde_json::to_string(&parsed).unwrap();
+        assert!(json.contains("modus ponens"));
+        assert!(json.contains("entailed"));
+    }
+
+    #[test]
+    fn formal_logic_check_surfaces_counterexamples_and_inconsistent_premises() {
+        let not_entailed = r#"{"summary":"Check implication","subproblems":["Encode premise","Check conclusion"],"assumptions":[],"verification_checks":["Inspect result","Review counterexample"],"formal_checks":[{"name":"missing premise","premises":[{"kind":"implies","antecedent":{"kind":"atom","symbol":"P"},"consequent":{"kind":"atom","symbol":"Q"}}],"conclusion":{"kind":"atom","symbol":"Q"}}]}"#;
+        let parsed = parse_plan(not_entailed).unwrap();
+        assert_eq!(
+            parsed.formal_results[0].status,
+            EntailmentStatus::NotEntailed
+        );
+        assert_eq!(
+            parsed.formal_results[0]
+                .counterexample
+                .as_ref()
+                .and_then(|witness| witness.get("P")),
+            Some(&false)
+        );
+
+        let forged_result = not_entailed.replace(
+            r#""formal_checks":"#,
+            r#""formal_results":[{"name":"forged","status":"entailed","atoms":[],"assignments_examined":1,"counterexample":null}],"formal_checks":"#,
+        );
+        let parsed = parse_plan(&forged_result).unwrap();
+        assert_eq!(parsed.formal_results[0].name, "missing premise");
+        assert_eq!(
+            parsed.formal_results[0].status,
+            EntailmentStatus::NotEntailed
+        );
+
+        let inconsistent = r#"{"summary":"Check contradiction","subproblems":["Encode premises","Check consistency"],"assumptions":[],"verification_checks":["Inspect premise set","Reject vacuous result"],"formal_checks":[{"name":"contradiction","premises":[{"kind":"atom","symbol":"P"},{"kind":"not","operand":{"kind":"atom","symbol":"P"}}],"conclusion":{"kind":"atom","symbol":"Q"}}]}"#;
+        let parsed = parse_plan(inconsistent).unwrap();
+        assert_eq!(
+            parsed.formal_results[0].status,
+            EntailmentStatus::InconsistentPremises
+        );
+    }
+
+    #[test]
     fn structured_parsers_enforce_schema() {
         let plan = r#"{"summary":"Solve task","subproblems":["A","B"],"assumptions":[],"verification_checks":["C","D"]}"#;
         assert!(parse_plan(plan).is_some());
