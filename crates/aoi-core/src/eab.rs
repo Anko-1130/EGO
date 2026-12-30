@@ -321,7 +321,11 @@ impl Eab {
             if !self.concepts.contains_key(&name) {
                 new_concepts += 1;
             }
-            if format!("{CONCEPT_TAG_PREFIX}{name}@{:08x}", item.confidence.to_bits()).len()
+            if format!(
+                "{CONCEPT_TAG_PREFIX}{name}@{:08x}",
+                item.confidence.to_bits()
+            )
+            .len()
                 > 64
             {
                 return Err(EabError::InvalidObservation("concept_journal_tag_too_long"));
@@ -384,9 +388,8 @@ impl Eab {
         observation: &CognitiveObservation,
     ) -> Result<Vec<String>, EabError> {
         self.validate_observation(observation)?;
-        let mut tags = Vec::with_capacity(
-            observation.concepts.len() + observation.relations.len() + 3,
-        );
+        let mut tags =
+            Vec::with_capacity(observation.concepts.len() + observation.relations.len() + 3);
         tags.push(format!("{SOURCE_TAG_PREFIX}{}", observation.source));
         tags.push(format!("{TIME_TAG_PREFIX}{}", observation.occurred_at_ms));
         tags.push(format!(
