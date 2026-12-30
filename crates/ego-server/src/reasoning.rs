@@ -1,9 +1,10 @@
 use aoi_llm::{
-    analysis_prompt as native_analysis_prompt, assess_task,
+    analysis_prompt as native_analysis_prompt, assess_task, check_entailment,
     planning_prompt as native_planning_prompt, synthesis_prompt as native_synthesis_prompt,
-    ReasoningMode as NativeReasoningMode,
+    EntailmentStatus, Proposition, ReasoningMode as NativeReasoningMode, MAX_LOGIC_PREMISES,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use crate::cognition::ReasoningControl;
 use crate::inference::{InferenceError, LocalLanguageModel};
@@ -76,6 +77,23 @@ pub struct ReasoningTelemetry {
     pub review_status: &'static str,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FormalLogicCheck {
+    name: String,
+    premises: Vec<Proposition>,
+    conclusion: Proposition,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct FormalLogicResult {
+    name: String,
+    status: EntailmentStatus,
+    atoms: Vec<String>,
+    assignments_examined: u32,
+    counterexample: Option<BTreeMap<String, bool>>,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct TaskPlan {
@@ -83,6 +101,11 @@ struct TaskPlan {
     subproblems: Vec<String>,
     assumptions: Vec<String>,
     verification_checks: Vec<String>,
+    #[serde(default)]
+    formal_checks: Vec<FormalLogicCheck>,
+    /// Results are recomputed locally; model-supplied values are ignored.
+    #[serde(skip_deserializing, default)]
+    formal_results: Vec<FormalLogicResult>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -540,12 +563,19 @@ pub fn complexity_score(text: &str) -> u8 {
 
 fn parse_plan(raw: &str) -> Option<TaskPlan> {
     let json = extract_json(raw)?;
-    let plan: TaskPlan = serde_json::from_str(json).ok()?;
+    let mut plan: TaskPlan = serde_json::from_str(json).ok()?;
     if plan.summary.trim().is_empty()
         || plan.summary.len() > 500
         || !(2..=7).contains(&plan.subproblems.len())
         || plan.assumptions.len() > 5
         || !(2..=7).contains(&plan.verification_checks.len())
+        || plan.formal_checks.len() > 4
+        || plan.formal_checks.iter().any(|check| {
+            check.name.trim().is_empty()
+                || check.name.len() > 120
+                || check.name.chars().any(char::is_control)
+                || check.premises.len() > MAX_LOGIC_PREMISES
+        })
         || plan
             .subproblems
             .iter()
@@ -554,6 +584,17 @@ fn parse_plan(raw: &str) -> Option<TaskPlan> {
             .any(|s| s.trim().is_empty() || s.len() > 500)
     {
         return None;
+    }
+
+    for check in &plan.formal_checks {
+        let result = check_entailment(&check.premises, &check.conclusion).ok()?;
+        plan.formal_results.push(FormalLogicResult {
+            name: check.name.clone(),
+            status: result.status,
+            atoms: result.atoms,
+            assignments_examined: result.assignments_examined,
+            counterexample: result.counterexample,
+        });
     }
     Some(plan)
 }
@@ -592,6 +633,8 @@ fn fallback_plan() -> TaskPlan {
             "Check factual support and distinguish assumptions from facts.".into(),
             "Check consistency, completeness, and failure cases.".into(),
         ],
+        formal_checks: Vec::new(),
+        formal_results: Vec::new(),
     }
 }
 
@@ -746,6 +789,42 @@ mod tests {
     fn truncation_preserves_utf8() {
         assert_eq!(bounded_text("AOI推論能力", 5), "AOI");
     }
+    #[test]
+    fn formal_logic_check_proves_modus_ponens_in_the_planner_path() {
+        let plan = r#"{"summary":"Check implication","subproblems":["Encode premises","Check entailment"],"assumptions":[],"verification_checks":["Inspect counterexamples","Confirm entailment"],"formal_checks":[{"name":"modus ponens","premises":[{"kind":"implies","antecedent":{"kind":"atom","symbol":"P"},"consequent":{"kind":"atom","symbol":"Q"}},{"kind":"atom","symbol":"P"}],"conclusion":{"kind":"atom","symbol":"Q"}}]}"#;
+        let parsed = parse_plan(plan).unwrap();
+        assert_eq!(parsed.formal_results.len(), 1);
+        assert_eq!(parsed.formal_results[0].status, EntailmentStatus::Entailed);
+        assert_eq!(parsed.formal_results[0].assignments_examined, 4);
+        let json = serde_json::to_string(&parsed).unwrap();
+        assert!(json.contains("modus ponens"));
+        assert!(json.contains("entailed"));
+    }
+
+    #[test]
+    fn formal_logic_check_surfaces_counterexamples_and_inconsistent_premises() {
+        let not_entailed = r#"{"summary":"Check implication","subproblems":["Encode premise","Check conclusion"],"assumptions":[],"verification_checks":["Inspect result","Review counterexample"],"formal_checks":[{"name":"missing premise","premises":[{"kind":"implies","antecedent":{"kind":"atom","symbol":"P"},"consequent":{"kind":"atom","symbol":"Q"}}],"conclusion":{"kind":"atom","symbol":"Q"}}]}"#;
+        let parsed = parse_plan(not_entailed).unwrap();
+        assert_eq!(
+            parsed.formal_results[0].status,
+            EntailmentStatus::NotEntailed
+        );
+        assert_eq!(
+            parsed.formal_results[0]
+                .counterexample
+                .as_ref()
+                .and_then(|witness| witness.get("P")),
+            Some(&false)
+        );
+
+        let inconsistent = r#"{"summary":"Check contradiction","subproblems":["Encode premises","Check consistency"],"assumptions":[],"verification_checks":["Inspect premise set","Reject vacuous result"],"formal_checks":[{"name":"contradiction","premises":[{"kind":"atom","symbol":"P"},{"kind":"not","operand":{"kind":"atom","symbol":"P"}}],"conclusion":{"kind":"atom","symbol":"Q"}}]}"#;
+        let parsed = parse_plan(inconsistent).unwrap();
+        assert_eq!(
+            parsed.formal_results[0].status,
+            EntailmentStatus::InconsistentPremises
+        );
+    }
+
     #[test]
     fn structured_parsers_enforce_schema() {
         let plan = r#"{"summary":"Solve task","subproblems":["A","B"],"assumptions":[],"verification_checks":["C","D"]}"#;
