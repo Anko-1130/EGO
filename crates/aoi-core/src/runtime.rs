@@ -141,7 +141,12 @@ impl AoiRuntime {
         let mut tags = BTreeSet::new();
         for tag in &experience.domain_tags {
             let normalized = tag.trim().to_lowercase();
-            if normalized.starts_with("aoi:c:") || normalized.starts_with("aoi:r:") {
+            if normalized.starts_with("aoi:c:")
+                || normalized.starts_with("aoi:r:")
+                || normalized.starts_with("aoi:s:")
+                || normalized.starts_with("aoi:t:")
+                || normalized.starts_with("aoi:p:")
+            {
                 return Err(AoiRuntimeError::ReservedJournalTag);
             }
             tags.insert(normalized);
@@ -364,6 +369,13 @@ mod tests {
             let runtime = AoiRuntime::open_file(&path, 100).unwrap();
             assert_eq!(runtime.eab().concept_count(), 2);
             assert_eq!(runtime.eab().relation_count(), 1);
+            let restored = runtime.eab().working_memory();
+            assert_eq!(restored.len(), 1);
+            assert_eq!(restored[0].source, "lingua:structured-output");
+            assert_eq!(restored[0].confidence, 0.9);
+            assert_eq!(restored[0].concepts[0].confidence, 0.9);
+            assert_eq!(restored[0].concepts[1].confidence, 0.85);
+            assert_eq!(restored[0].relations[0].confidence, 0.8);
             assert_eq!(runtime.ahc().pathos_snapshot(), runtime.pecp().snapshot());
             assert!(runtime.calibration_report().sample_count > 0);
         }
