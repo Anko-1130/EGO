@@ -13,6 +13,9 @@ use pecp::PecpCore;
 
 const CONCEPT_TAG_PREFIX: &str = "aoi:c:";
 const RELATION_TAG_PREFIX: &str = "aoi:r:";
+const SOURCE_TAG_PREFIX: &str = "aoi:s:";
+const TIME_TAG_PREFIX: &str = "aoi:t:";
+const OBSERVATION_CONFIDENCE_TAG_PREFIX: &str = "aoi:p:";
 const MAX_COGNITIVE_TAGS_PER_EXPERIENCE: usize = 24;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,35 +204,57 @@ impl Eab {
         for record in pecp.memory_records().skip(observation_start) {
             let mut concepts = Vec::new();
             let mut relations = Vec::new();
+            let mut source = None;
+            let mut occurred_at_ms = None;
+            let mut observation_confidence = None;
 
             for tag in record.domain_tags() {
-                if let Some(name) = tag.strip_prefix(CONCEPT_TAG_PREFIX) {
-                    concepts.push(ConceptEvidence {
-                        name: name.to_owned(),
-                        confidence: record.event().reliability,
-                    });
-                } else if let Some(encoded) = tag.strip_prefix(RELATION_TAG_PREFIX) {
-                    let mut parts = encoded.splitn(3, '>');
-                    if let (Some(from), Some(relation), Some(to)) =
-                        (parts.next(), parts.next(), parts.next())
-                    {
-                        relations.push(RelationEvidence {
-                            from: from.to_owned(),
-                            relation: relation.to_owned(),
-                            to: to.to_owned(),
-                            confidence: record.event().reliability,
-                        });
+                if let Some(encoded) = tag.strip_prefix(CONCEPT_TAG_PREFIX) {
+                    if let Some((name, confidence_bits)) = encoded.rsplit_once('@') {
+                        if let Some(confidence) = decode_confidence(confidence_bits) {
+                            concepts.push(ConceptEvidence {
+                                name: name.to_owned(),
+                                confidence,
+                            });
+                        }
                     }
+                } else if let Some(encoded) = tag.strip_prefix(RELATION_TAG_PREFIX) {
+                    if let Some((relation_data, confidence_bits)) = encoded.rsplit_once('@') {
+                        if let Some(confidence) = decode_confidence(confidence_bits) {
+                            let mut parts = relation_data.splitn(3, '>');
+                            if let (Some(from), Some(relation), Some(to)) =
+                                (parts.next(), parts.next(), parts.next())
+                            {
+                                relations.push(RelationEvidence {
+                                    from: from.to_owned(),
+                                    relation: relation.to_owned(),
+                                    to: to.to_owned(),
+                                    confidence,
+                                });
+                            }
+                        }
+                    }
+                } else if let Some(value) = tag.strip_prefix(SOURCE_TAG_PREFIX) {
+                    source = Some(value.to_owned());
+                } else if let Some(value) = tag.strip_prefix(TIME_TAG_PREFIX) {
+                    occurred_at_ms = value.parse::<u64>().ok();
+                } else if let Some(value) = tag.strip_prefix(OBSERVATION_CONFIDENCE_TAG_PREFIX) {
+                    observation_confidence = decode_confidence(value);
                 }
             }
 
-            if !concepts.is_empty() || !relations.is_empty() {
+            if source.is_some()
+                || occurred_at_ms.is_some()
+                || observation_confidence.is_some()
+                || !concepts.is_empty()
+                || !relations.is_empty()
+            {
                 let event = record.event();
                 let observation = CognitiveObservation {
                     id: event.event_id,
-                    source: event.source,
-                    occurred_at_ms: event.occurred_at_ms,
-                    confidence: event.reliability,
+                    source: source.unwrap_or_else(|| event.source.clone()),
+                    occurred_at_ms: occurred_at_ms.unwrap_or(event.occurred_at_ms),
+                    confidence: observation_confidence.unwrap_or(event.reliability),
                     concepts,
                     relations,
                 };
@@ -264,7 +289,7 @@ impl Eab {
             return Err(EabError::InvalidObservation("id"));
         }
         if observation.source.trim().is_empty()
-            || observation.source.len() > 128
+            || observation.source.len() > 58
             || observation.source.chars().any(char::is_control)
         {
             return Err(EabError::InvalidObservation("source"));
@@ -286,7 +311,7 @@ impl Eab {
         let mut local_concepts = HashSet::new();
         let mut new_concepts = 0usize;
         for item in &observation.concepts {
-            let name = normalize_label(&item.name, 56)?;
+            let name = normalize_label(&item.name, 48)?;
             if !item.confidence.is_finite() || !(0.0..=1.0).contains(&item.confidence) {
                 return Err(EabError::InvalidObservation("concept_confidence"));
             }
@@ -296,7 +321,9 @@ impl Eab {
             if !self.concepts.contains_key(&name) {
                 new_concepts += 1;
             }
-            if format!("{CONCEPT_TAG_PREFIX}{name}").len() > 64 {
+            if format!("{CONCEPT_TAG_PREFIX}{name}@{:08x}", item.confidence.to_bits()).len()
+                > 64
+            {
                 return Err(EabError::InvalidObservation("concept_journal_tag_too_long"));
             }
         }
@@ -332,7 +359,13 @@ impl Eab {
             {
                 new_relations += 1;
             }
-            if format!("{RELATION_TAG_PREFIX}{from}>{relation}>{to}").len() > 64 {
+            if format!(
+                "{RELATION_TAG_PREFIX}{from}>{relation}>{to}@{:08x}",
+                item.confidence.to_bits()
+            )
+            .len()
+                > 64
+            {
                 return Err(EabError::InvalidObservation(
                     "relation_journal_tag_too_long",
                 ));
@@ -351,18 +384,30 @@ impl Eab {
         observation: &CognitiveObservation,
     ) -> Result<Vec<String>, EabError> {
         self.validate_observation(observation)?;
-        let mut tags = Vec::with_capacity(observation.concepts.len() + observation.relations.len());
+        let mut tags = Vec::with_capacity(
+            observation.concepts.len() + observation.relations.len() + 3,
+        );
+        tags.push(format!("{SOURCE_TAG_PREFIX}{}", observation.source));
+        tags.push(format!("{TIME_TAG_PREFIX}{}", observation.occurred_at_ms));
+        tags.push(format!(
+            "{OBSERVATION_CONFIDENCE_TAG_PREFIX}{:08x}",
+            observation.confidence.to_bits()
+        ));
         for item in &observation.concepts {
+            let name = normalize_label(&item.name, 48)?;
             tags.push(format!(
-                "{CONCEPT_TAG_PREFIX}{}",
-                normalize_label(&item.name, 56)?
+                "{CONCEPT_TAG_PREFIX}{name}@{:08x}",
+                item.confidence.to_bits()
             ));
         }
         for item in &observation.relations {
             let from = normalize_label(&item.from, 56)?;
             let relation = normalize_label(&item.relation, 24)?;
             let to = normalize_label(&item.to, 56)?;
-            tags.push(format!("{RELATION_TAG_PREFIX}{from}>{relation}>{to}"));
+            tags.push(format!(
+                "{RELATION_TAG_PREFIX}{from}>{relation}>{to}@{:08x}",
+                item.confidence.to_bits()
+            ));
         }
         Ok(tags)
     }
@@ -618,6 +663,15 @@ impl Eab {
     }
 }
 
+fn decode_confidence(encoded: &str) -> Option<f32> {
+    if encoded.len() != 8 {
+        return None;
+    }
+    let bits = u32::from_str_radix(encoded, 16).ok()?;
+    let value = f32::from_bits(bits);
+    (value.is_finite() && (0.0..=1.0).contains(&value)).then_some(value)
+}
+
 fn normalize_label(value: &str, max_bytes: usize) -> Result<String, EabError> {
     let normalized = value.trim().to_lowercase();
     if normalized.is_empty()
@@ -625,6 +679,7 @@ fn normalize_label(value: &str, max_bytes: usize) -> Result<String, EabError> {
         || normalized.chars().any(char::is_control)
         || normalized.contains('>')
         || normalized.contains('|')
+        || normalized.contains('@')
     {
         return Err(EabError::InvalidObservation("concept_or_relation_label"));
     }
@@ -802,6 +857,7 @@ mod tests {
         eab.record_verified_prediction(0.8, 0.6, 1.0);
         let report = eab.calibration_report();
         assert_eq!(report.sample_count, 1);
-        assert_eq!(report.mean_squared_error, Some(0.04_f32));
+        let error = report.mean_squared_error.unwrap();
+        assert!((error - 0.04_f32).abs() < 1e-6);
     }
 }
