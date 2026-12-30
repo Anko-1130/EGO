@@ -7,14 +7,42 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt::{Display, Formatter};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use pecp::{CoreError, ExperienceInput, ExperienceProcessResult, LedgerError, PecpCore};
+use pathos::{AffectEvent, AppraisalContext, DriveKind};
+use pecp::{
+    CoreError, ExecutionExperiencePlan, ExecutionGateway, ExecutionRequest, ExperienceInput,
+    ExperienceProcessResult, Executor, GateError, LedgerError, MonotonicClock, PecpCore,
+    TrustedPermissionAuthority, ExecutedOperation,
+};
 
 use crate::ahc::{AffectiveHeartCore, AffectiveHeartSnapshot, AhcError, CoreValueProfile};
 use crate::eab::{
-    CalibrationReport, CognitiveObservation, Eab, EabConfig, EabError, ObservationSummary,
-    PlanError, PlanTask,
+    CalibrationReport, CognitiveObservation, ConceptEvidence, Eab, EabConfig, EabError,
+    ObservationSummary, PlanError, PlanTask, RelationEvidence,
 };
+use crate::lingua::{self, LinguaAnalysis, PartOfSpeech, SemanticRole};
+
+static UTTERANCE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AoiUtteranceReport {
+    pub analysis: LinguaAnalysis,
+    pub cycle: AoiCycleResult,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MotivatedPlanTask {
+    pub task: PlanTask,
+    pub drive: DriveKind,
+}
+
+pub struct AuthorizedCycleResult<T> {
+    pub execution: ExecutedOperation<T>,
+    /// Execution may have succeeded even if subsequent learning failed.
+    pub learning: Result<AoiCycleResult, AoiRuntimeError>,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AoiCycleReport {
@@ -194,6 +222,237 @@ impl AoiRuntime {
         }
     }
 
+    /// Parse a Japanese/English utterance with LINGUA and feed its structured
+    /// semantic hypotheses into EAB, while the same event updates PATHOS/AHC.
+    /// Parsing confidence is evidence confidence, not a truth assertion.
+    pub fn process_utterance(
+        &mut self,
+        input: &str,
+        history: &[String],
+        recalled_memories: &[String],
+    ) -> Result<AoiUtteranceReport, AoiRuntimeError> {
+        let analysis = lingua::analyze_with_memory(input, history, recalled_memories);
+        let occurred_at_ms = now_ms();
+        let sequence = UTTERANCE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let event_id = format!("lingua/{occurred_at_ms}/{sequence}");
+        let ambiguity_ratio = analysis.ambiguities.len() as f32
+            / analysis.frames.len().max(1) as f32;
+        let confidence = (analysis.confidence * (1.0 - ambiguity_ratio.min(1.0) * 0.35))
+            .clamp(0.0, 1.0);
+
+        let mut concepts = Vec::new();
+        let mut relations = Vec::new();
+        let mut seen_concepts = BTreeSet::new();
+        for morpheme in &analysis.morphemes {
+            if matches!(
+                morpheme.pos,
+                PartOfSpeech::Noun
+                    | PartOfSpeech::ProperNoun
+                    | PartOfSpeech::Verb
+                    | PartOfSpeech::Adjective
+            ) && !morpheme.lemma.trim().is_empty()
+            {
+                let name = morpheme.lemma.trim().to_lowercase();
+                if seen_concepts.insert(name.clone()) && name.len() <= 48 {
+                    concepts.push(ConceptEvidence {
+                        name,
+                        confidence: confidence * 0.8,
+                    });
+                }
+            }
+        }
+        for frame in &analysis.frames {
+            let predicate = frame.predicate.trim().to_lowercase();
+            if predicate.is_empty() || predicate.len() > 48 {
+                continue;
+            }
+            if seen_concepts.insert(predicate.clone()) {
+                concepts.push(ConceptEvidence {
+                    name: predicate.clone(),
+                    confidence,
+                });
+            }
+            for argument in &frame.arguments {
+                let from = argument.text.trim().to_lowercase();
+                if from.is_empty() || from.len() > 48 {
+                    continue;
+                }
+                let role = match argument.role {
+                    SemanticRole::Topic => "topic_of",
+                    SemanticRole::Agent => "agent_of",
+                    SemanticRole::Theme => "theme_of",
+                    SemanticRole::Goal => "goal_of",
+                    SemanticRole::Source => "source_of",
+                    SemanticRole::Location => "location_of",
+                    SemanticRole::Instrument => "instrument_of",
+                    SemanticRole::Attribute => "attribute_of",
+                    SemanticRole::Other => "related_to",
+                };
+                relations.push(RelationEvidence {
+                    from,
+                    relation: role.into(),
+                    to: predicate.clone(),
+                    confidence,
+                });
+            }
+        }
+
+        let observation = CognitiveObservation {
+            id: event_id.clone(),
+            source: match analysis.language {
+                lingua::Language::Japanese => "lingua:japanese".into(),
+                lingua::Language::English => "lingua:english".into(),
+                lingua::Language::Mixed => "lingua:mixed".into(),
+                lingua::Language::Unknown => "lingua:unknown".into(),
+            },
+            occurred_at_ms,
+            confidence,
+            concepts,
+            relations,
+        };
+        let unknown_ratio = if analysis.morphemes.is_empty() {
+            0.0
+        } else {
+            analysis
+                .morphemes
+                .iter()
+                .filter(|item| item.pos == PartOfSpeech::Unknown)
+                .count() as f32
+                / analysis.morphemes.len() as f32
+        };
+        let event = AffectEvent {
+            event_id: event_id.clone(),
+            source: "aoi:lingua-observation".into(),
+            occurred_at_ms,
+            reliability: confidence,
+            novelty: unknown_ratio.clamp(0.0, 1.0),
+            prediction_error: ambiguity_ratio.clamp(0.0, 1.0),
+            goal_relevance: 0.5,
+            information_gain: (analysis.frames.len() as f32 / 4.0).clamp(0.0, 1.0),
+            threat_estimate: 0.0,
+            potential_impact: 0.0,
+            urgency: 0.0,
+            controllability: 0.8,
+            progress: 0.0,
+            obstruction: 0.0,
+            uncertainty: (ambiguity_ratio * 0.7 + unknown_ratio * 0.3).clamp(0.0, 1.0),
+            repetition: 0.0,
+            repeated_failure: 0.0,
+            outcome_confidence: 0.0,
+        };
+        let experience = ExperienceInput {
+            event,
+            context: AppraisalContext {
+                expected_outcome_valence: 0.0,
+                forecast_confidence: 0.0,
+                temporal_proximity: 0.0,
+                learnability: confidence,
+                information_gap: unknown_ratio,
+                learning_progress: 0.0,
+                task_value: 0.5,
+            },
+            domain_tags: vec!["lingua".into()],
+            actual_outcome_valence: 0.0,
+            predicted_risk: 0.0,
+            actual_risk: 0.0,
+            explored: true,
+            verified: false,
+            continued_after_obstruction: false,
+            replanned: false,
+        };
+        let cycle = self.process_experience(observation, experience)?;
+        Ok(AoiUtteranceReport { analysis, cycle })
+    }
+
+    /// AHC motivational priorities directly bias EAB's ready-task ordering.
+    /// Dependencies remain hard constraints and are never overridden.
+    pub fn plan_motivated_tasks(
+        &self,
+        tasks: &[MotivatedPlanTask],
+    ) -> Result<Vec<String>, PlanError> {
+        let mut adjusted = Vec::with_capacity(tasks.len());
+        for item in tasks {
+            let motivation = self
+                .ahc
+                .snapshot()
+                .motivations
+                .iter()
+                .find(|signal| signal.kind == item.drive)
+                .map(|signal| signal.value_weighted_priority)
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0);
+            let factor = 0.5 + 0.5 * motivation;
+            let mut task = item.task.clone();
+            task.priority = ((task.priority as f32 * factor).round() as u16).min(255) as u8;
+            adjusted.push(task);
+        }
+        self.eab.plan_tasks(&adjusted)
+    }
+
+    /// PECP's ExecutionGateway is the only route to an executor. The gateway
+    /// is injected because its authority, clock, and executor are environment-
+    /// specific; after authorization, the result is recorded through this
+    /// integrated EAB/AHC/PECP runtime. A post-execution learning error is
+    /// returned alongside the already-completed execution result.
+    pub fn execute_via_pecp<A, E, C>(
+        &mut self,
+        gateway: &mut ExecutionGateway<A, E, C>,
+        request: ExecutionRequest,
+        plan: ExecutionExperiencePlan,
+    ) -> Result<AuthorizedCycleResult<E::Output>, GateError>
+    where
+        A: TrustedPermissionAuthority,
+        E: Executor,
+        C: MonotonicClock,
+    {
+        plan.validate().map_err(|_| GateError::InvalidRequestEncoding)?;
+        let execution = gateway.execute(request)?;
+        let feedback = &execution.feedback;
+        let mut event = plan.event_template;
+        event.event_id = format!("execution/{}", execution.operation_id);
+        event.source = "pecp:authorized-executor".into();
+        event.occurred_at_ms = execution.completed_at_ms;
+        event.reliability = (event.reliability * feedback.outcome_confidence).clamp(0.0, 1.0);
+        event.novelty = feedback.novelty;
+        event.prediction_error = ((plan.appraisal_context.expected_outcome_valence
+            - feedback.actual_outcome_valence)
+            .abs()
+            * 0.5)
+            .clamp(0.0, 1.0);
+        event.information_gain = feedback.information_gain;
+        event.threat_estimate = plan.predicted_risk;
+        event.progress = feedback.progress;
+        event.obstruction = feedback.obstruction;
+        event.uncertainty = feedback.uncertainty;
+        event.repeated_failure = feedback.repeated_failure;
+        event.outcome_confidence = feedback.outcome_confidence;
+        let experience = ExperienceInput {
+            event: event.clone(),
+            context: plan.appraisal_context,
+            domain_tags: plan.domain_tags,
+            actual_outcome_valence: feedback.actual_outcome_valence,
+            predicted_risk: plan.predicted_risk,
+            actual_risk: feedback.actual_risk,
+            explored: plan.explored,
+            verified: feedback.verified,
+            continued_after_obstruction: feedback.continued_after_obstruction,
+            replanned: feedback.replanned,
+        };
+        let observation = CognitiveObservation {
+            id: event.event_id,
+            source: "pecp:authorized-executor".into(),
+            occurred_at_ms: event.occurred_at_ms,
+            confidence: event.reliability,
+            concepts: vec![ConceptEvidence {
+                name: "authorized_execution".into(),
+                confidence: event.reliability,
+            }],
+            relations: Vec::new(),
+        };
+        let learning = self.process_experience(observation, experience);
+        Ok(AuthorizedCycleResult { execution, learning })
+    }
+
     pub fn plan_tasks(&self, tasks: &[PlanTask]) -> Result<Vec<String>, PlanError> {
         self.eab.plan_tasks(tasks)
     }
@@ -219,6 +478,14 @@ impl AoiRuntime {
     pub fn verify_memory(&self) -> Result<(), LedgerError> {
         self.pecp.verify_memory()
     }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u64::MAX as u128) as u64
 }
 
 #[cfg(test)]
