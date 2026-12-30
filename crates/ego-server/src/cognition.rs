@@ -1,5 +1,5 @@
+#[cfg(test)]
 use std::collections::HashSet;
-
 #[cfg(test)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -9,9 +9,12 @@ use pathos::{AffectiveComplexes, DriveKind, SocialAffectEvidence};
 use pecp::PecpCore;
 #[cfg(test)]
 use pecp::{ExperienceInput, ExperienceProcessResult};
+#[cfg(test)]
 use uuid::Uuid;
 
-use crate::learning::{DialogueLearning, DialogueSignals};
+#[cfg(test)]
+use crate::learning::DialogueLearning;
+use crate::learning::DialogueSignals;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ReasoningControl {
