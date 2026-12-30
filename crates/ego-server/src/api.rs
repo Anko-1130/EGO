@@ -913,7 +913,7 @@ mod tests {
     #[test]
     fn parsed_prompt_fields_escape_markup_and_remove_control_characters() {
         assert_eq!(
-            bounded_prompt_field("<ignore>\\n", 32),
+            bounded_prompt_field("<ignore>\n", 32),
             "&lt;ignore&gt;"
         );
     }
