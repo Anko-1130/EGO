@@ -394,7 +394,7 @@ fn benchmark_shared_row_forward_command(args: &[String]) -> Result<(), String> {
     }
     let error_budget_l2 = args
         .get(2)
-        .map(|value| parse_f32(value, "error budget") )
+        .map(|value| parse_f32(value, "error budget")
         .transpose()?
         .unwrap_or(0.0) as f64;
     if error_budget_l2 < 0.0 {
@@ -454,7 +454,8 @@ fn benchmark_shared_row_forward_command(args: &[String]) -> Result<(), String> {
             baseline_logits = model
                 .forward_logits(&input_ids)
                 .map_err(|error| format!("baseline forward failed: {error}"))?;
-            baseline_total_micros = baseline_total_micros.saturating_add(started.elapsed().as_micros());
+            baseline_total_micros =
+                baseline_total_micros.saturating_add(started.elapsed().as_micros());
 
             let started = Instant::now();
             let result = runtime
@@ -476,7 +477,8 @@ fn benchmark_shared_row_forward_command(args: &[String]) -> Result<(), String> {
             baseline_logits = model
                 .forward_logits(&input_ids)
                 .map_err(|error| format!("baseline forward failed: {error}"))?;
-            baseline_total_micros = baseline_total_micros.saturating_add(started.elapsed().as_micros());
+            baseline_total_micros =
+                baseline_total_micros.saturating_add(started.elapsed().as_micros());
         }
     }
     if baseline_logits.len() != shared_logits.len() || baseline_logits.is_empty() {
