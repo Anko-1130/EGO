@@ -2185,6 +2185,53 @@ mod tests {
     }
 
     #[test]
+    fn shared_row_runtime_executes_the_transformer_with_adaptive_projection_stats() {
+        let model = tiny_model();
+        let input = [1, 2, 3];
+        let baseline = model.forward_logits(&input).unwrap();
+        let runtime = model
+            .shared_row_basis_runtime(RowBasisConfig {
+                codebook_size: 4,
+                iterations: 2,
+                residuals_per_row: 1,
+                seed: 37,
+            })
+            .unwrap();
+
+        let (full_residual_logits, exact_stats) = runtime.forward_logits(&input, 0.0).unwrap();
+        assert_eq!(full_residual_logits.len(), baseline.len());
+        assert!(full_residual_logits.iter().all(|value| value.is_finite()));
+        assert_eq!(exact_stats.projection_calls, input.len() * model.config.num_layers * 7);
+        assert_eq!(exact_stats.sum_of_local_skipped_l2_bounds, 0.0);
+        assert_eq!(exact_stats.residual_macs_applied, exact_stats.total_residual_macs);
+
+        let (adaptive_logits, adaptive_stats) = runtime.forward_logits(&input, 1.0e6).unwrap();
+        assert_eq!(adaptive_logits.len(), baseline.len());
+        assert!(adaptive_logits.iter().all(|value| value.is_finite()));
+        assert_eq!(adaptive_stats.projection_calls, exact_stats.projection_calls);
+        assert_eq!(adaptive_stats.residual_macs_applied, 0);
+        assert!(adaptive_stats.total_residual_macs > 0);
+        assert!(adaptive_stats.priority_rows_scanned > 0);
+        assert!(adaptive_stats.sum_of_local_skipped_l2_bounds.is_finite());
+
+        assert_eq!(model.forward_logits(&input).unwrap(), baseline);
+    }
+
+    #[test]
+    fn shared_row_runtime_rejects_invalid_error_budgets() {
+        let model = tiny_model();
+        let runtime = model
+            .shared_row_basis_runtime(RowBasisConfig {
+                codebook_size: 2,
+                iterations: 1,
+                residuals_per_row: 1,
+                seed: 41,
+            })
+            .unwrap();
+        assert!(runtime.forward_logits(&[1, 2], -1.0).is_err());
+        assert!(runtime.forward_logits(&[1, 2], f64::NAN).is_err());
+    }
+    #[test]
     fn generation_handles_context_window_rollover() {
         let model = tiny_model();
         let generated = model
