@@ -795,6 +795,14 @@ mod tests {
     }
 
     #[test]
+    fn subjective_feedback_is_not_treated_as_verified_prediction_truth() {
+        let mut runtime = AoiRuntime::in_memory(100).unwrap();
+        let result = runtime.record_feedback("conversation-1", "message-1", 1).unwrap();
+        assert!(matches!(result, AoiCycleResult::Applied(_)));
+        assert_eq!(runtime.calibration_report().sample_count, 0);
+    }
+
+    #[test]
     fn motivated_planning_keeps_dependency_constraints() {
         let runtime = AoiRuntime::in_memory(100).unwrap();
         let tasks = vec![
