@@ -442,7 +442,7 @@ impl AoiRuntime {
             predicted_risk: 0.0,
             actual_risk: 0.0,
             explored: false,
-            verified: true,
+            verified: false,
             continued_after_obstruction: false,
             replanned: false,
         };
