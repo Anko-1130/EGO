@@ -206,11 +206,13 @@ impl AoiRuntime {
             }
             ExperienceProcessResult::Applied { .. } => {
                 let Self { eab, ahc, pecp } = self;
-                let observation_summary = eab.observe_validated(observation);
+                ahc.refresh();
+                let attention_priority = ahc.learning_attention_priority();
+                let observation_summary =
+                    eab.observe_validated_with_priority(observation, attention_priority);
                 if let Some((predicted, observed, weight)) = verified_prediction {
                     eab.record_verified_prediction(predicted, observed, weight);
                 }
-                ahc.refresh();
 
                 Ok(AoiCycleResult::Applied(AoiCycleReport {
                     observation: observation_summary,
