@@ -1,0 +1,806 @@
+//! Experimental AOI shared-row compression research kernel.
+//!
+//! This module is deliberately separate from the production inference path.
+//! It learns one INT8 prototype dictionary shared by a family of same-width
+//! matrices, stores per-row gains and sparse INT8 residual corrections, and
+//! evaluates projections by aggregating input activations by prototype ID.
+//! The algebraic aggregation reduces the dense row-by-column work when the
+//! dictionary is small and residual density is low.
+
+const MAX_MATRICES: usize = 4096;
+const MAX_TOTAL_ROWS: usize = 1_000_000;
+const MAX_COLUMNS: usize = u16::MAX as usize;
+const MAX_TOTAL_ELEMENTS: usize = 32 * 1024 * 1024;
+const MAX_CODEBOOK_SIZE: usize = 256;
+const MAX_KMEANS_ITERATIONS: usize = 32;
+const MAX_CLUSTERING_WORK: usize = 1_000_000_000;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DenseMatrix {
+    rows: usize,
+    cols: usize,
+    values: Vec<f32>,
+}
+
+impl DenseMatrix {
+    pub fn new(rows: usize, cols: usize, values: Vec<f32>) -> Result<Self, RowBasisError> {
+        let expected = rows
+            .checked_mul(cols)
+            .ok_or(RowBasisError::DimensionOverflow)?;
+        if rows == 0 || cols == 0 || values.len() != expected {
+            return Err(RowBasisError::InvalidMatrixShape);
+        }
+        if cols > MAX_COLUMNS {
+            return Err(RowBasisError::DimensionLimitExceeded);
+        }
+        if values.iter().any(|value| !value.is_finite()) {
+            return Err(RowBasisError::NonFiniteValue);
+        }
+        Ok(Self { rows, cols, values })
+    }
+
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+
+    pub fn cols(&self) -> usize {
+        self.cols
+    }
+
+    pub fn values(&self) -> &[f32] {
+        &self.values
+    }
+
+    pub fn dense_storage_bytes(&self) -> usize {
+        self.values.len() * std::mem::size_of::<f32>()
+    }
+
+    pub fn project(&self, input: &[f32]) -> Result<Vec<f32>, RowBasisError> {
+        if input.len() != self.rows || input.iter().any(|value| !value.is_finite()) {
+            return Err(RowBasisError::InvalidInput);
+        }
+        let mut output = vec![0.0f32; self.cols];
+        for (row, activation) in input.iter().copied().enumerate() {
+            let offset = row * self.cols;
+            for column in 0..self.cols {
+                output[column] += activation * self.values[offset + column];
+            }
+        }
+        Ok(output)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowBasisConfig {
+    /// Shared prototype count for all matrices in this same-width family.
+    pub codebook_size: usize,
+    /// Deterministic k-means refinement passes.
+    pub iterations: usize,
+    /// Exact locations retained as INT8 residuals for every source row.
+    pub residuals_per_row: usize,
+    /// Reproducible offset for deterministic prototype initialization.
+    pub seed: u64,
+}
+
+impl Default for RowBasisConfig {
+    fn default() -> Self {
+        Self {
+            codebook_size: 32,
+            iterations: 8,
+            residuals_per_row: 4,
+            seed: 0xA01_5A17,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowBasisError {
+    EmptyMatrixFamily,
+    InvalidMatrixShape,
+    DimensionOverflow,
+    DimensionLimitExceeded,
+    TooManyMatrices,
+    TooManyRows,
+    TooManyElements,
+    IncompatibleMatrixWidths,
+    InvalidConfig,
+    ClusteringBudgetExceeded,
+    NonFiniteValue,
+    InvalidInput,
+    InvalidMatrixIndex,
+    InvalidEncodedState,
+}
+
+impl std::fmt::Display for RowBasisError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "AOI shared-row compression error: {self:?}")
+    }
+}
+
+impl std::error::Error for RowBasisError {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct QuantizedPrototype {
+    values: Vec<i8>,
+    scale: f32,
+}
+
+impl QuantizedPrototype {
+    fn from_f32(values: &[f32]) -> Self {
+        let maximum = values.iter().map(|value| value.abs()).fold(0.0f32, f32::max);
+        let scale = if maximum == 0.0 {
+            1.0
+        } else {
+            (maximum / 127.0).max(f32::MIN_POSITIVE)
+        };
+        let quantized = values
+            .iter()
+            .map(|value| (value / scale).round().clamp(-127.0, 127.0) as i8)
+            .collect();
+        Self {
+            values: quantized,
+            scale,
+        }
+    }
+
+    fn value(&self, column: usize) -> f32 {
+        self.values[column] as f32 * self.scale
+    }
+
+    fn storage_bytes(&self) -> usize {
+        self.values.len() + std::mem::size_of::<f32>()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SparseResidual {
+    column: u16,
+    value: i8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EncodedMatrix {
+    rows: usize,
+    cols: usize,
+    row_codes: Vec<u16>,
+    row_gains: Vec<f32>,
+    residual_scales: Vec<f32>,
+    residual_offsets: Vec<usize>,
+    residuals: Vec<SparseResidual>,
+}
+
+impl EncodedMatrix {
+    fn storage_bytes(&self) -> usize {
+        self.row_codes.len() * std::mem::size_of::<u16>()
+            + self.row_gains.len() * std::mem::size_of::<f32>()
+            + self.residual_scales.len() * std::mem::size_of::<f32>()
+            + self.residual_offsets.len() * std::mem::size_of::<u32>()
+            + self.residuals.len()
+                * (std::mem::size_of::<u16>() + std::mem::size_of::<i8>())
+    }
+
+    fn residual_count(&self) -> usize {
+        self.residuals.len()
+    }
+}
+
+/// One dictionary is shared by all matrices passed to the compressor.
+/// The matrices must have the same output width; their row counts may differ.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedRowBasisPack {
+    cols: usize,
+    prototypes: Vec<QuantizedPrototype>,
+    matrices: Vec<EncodedMatrix>,
+    source_rows: usize,
+    source_elements: usize,
+    config: RowBasisConfig,
+}
+
+impl SharedRowBasisPack {
+    pub fn prototype_count(&self) -> usize {
+        self.prototypes.len()
+    }
+
+    pub fn matrix_count(&self) -> usize {
+        self.matrices.len()
+    }
+
+    pub fn source_rows(&self) -> usize {
+        self.source_rows
+    }
+
+    pub fn source_elements(&self) -> usize {
+        self.source_elements
+    }
+
+    pub fn residual_count(&self, matrix_index: usize) -> Result<usize, RowBasisError> {
+        self.matrices
+            .get(matrix_index)
+            .map(EncodedMatrix::residual_count)
+            .ok_or(RowBasisError::InvalidMatrixIndex)
+    }
+
+    /// Logical encoded bytes. Excludes Vec/allocator metadata and temporary
+    /// training buffers; it is a format estimate, not a process RSS reading.
+    pub fn storage_bytes(&self) -> usize {
+        self.prototypes
+            .iter()
+            .map(QuantizedPrototype::storage_bytes)
+            .sum::<usize>()
+            + self
+                .matrices
+                .iter()
+                .map(EncodedMatrix::storage_bytes)
+                .sum::<usize>()
+    }
+
+    pub fn dense_source_bytes(&self) -> usize {
+        self.source_elements * std::mem::size_of::<f32>()
+    }
+
+    pub fn storage_ratio_to_f32(&self) -> f64 {
+        self.storage_bytes() as f64 / self.dense_source_bytes().max(1) as f64
+    }
+
+    /// Estimated scalar multiply-accumulate count for one projection.
+    /// This counts K prototype rows, one gain aggregation per source row,
+    /// and one correction multiply per stored sparse residual. It excludes
+    /// index/branch overhead and should not be mistaken for measured latency.
+    pub fn estimated_macs(&self, matrix_index: usize) -> Result<usize, RowBasisError> {
+        let matrix = self
+            .matrices
+            .get(matrix_index)
+            .ok_or(RowBasisError::InvalidMatrixIndex)?;
+        self.prototypes
+            .len()
+            .checked_mul(matrix.cols)
+            .and_then(|value| value.checked_add(matrix.rows))
+            .and_then(|value| value.checked_add(matrix.residual_count()))
+            .ok_or(RowBasisError::DimensionOverflow)
+    }
+
+    pub fn dense_macs(&self, matrix_index: usize) -> Result<usize, RowBasisError> {
+        let matrix = self
+            .matrices
+            .get(matrix_index)
+            .ok_or(RowBasisError::InvalidMatrixIndex)?;
+        matrix
+            .rows
+            .checked_mul(matrix.cols)
+            .ok_or(RowBasisError::DimensionOverflow)
+    }
+
+    /// Project without materializing the dense matrix.
+    ///
+    /// For each prototype k, the kernel first computes
+    /// sum(input[row] * gain[row]) for rows assigned to k, then multiplies
+    /// the shared prototype once. Sparse residuals correct selected columns.
+    pub fn project(
+        &self,
+        matrix_index: usize,
+        input: &[f32],
+    ) -> Result<Vec<f32>, RowBasisError> {
+        let matrix = self
+            .matrices
+            .get(matrix_index)
+            .ok_or(RowBasisError::InvalidMatrixIndex)?;
+        if input.len() != matrix.rows || input.iter().any(|value| !value.is_finite()) {
+            return Err(RowBasisError::InvalidInput);
+        }
+        if self.prototypes.is_empty()
+            || matrix.row_codes.len() != matrix.rows
+            || matrix.row_gains.len() != matrix.rows
+            || matrix.residual_scales.len() != matrix.rows
+            || matrix.residual_offsets.len() != matrix.rows + 1
+            || matrix.residual_offsets[0] != 0
+            || *matrix.residual_offsets.last().unwrap_or(&usize::MAX) != matrix.residuals.len()
+        {
+            return Err(RowBasisError::InvalidEncodedState);
+        }
+
+        let mut aggregated = vec![0.0f32; self.prototypes.len()];
+        for row in 0..matrix.rows {
+            let code = matrix.row_codes[row] as usize;
+            if code >= self.prototypes.len() {
+                return Err(RowBasisError::InvalidEncodedState);
+            }
+            aggregated[code] += input[row] * matrix.row_gains[row];
+        }
+
+        let mut output = vec![0.0f32; self.cols];
+        for (code, coefficient) in aggregated.iter().copied().enumerate() {
+            if coefficient == 0.0 {
+                continue;
+            }
+            let prototype = &self.prototypes[code];
+            for (column, slot) in output.iter_mut().enumerate() {
+                *slot += coefficient * prototype.value(column);
+            }
+        }
+
+        for row in 0..matrix.rows {
+            let activation = input[row];
+            if activation == 0.0 {
+                continue;
+            }
+            let start = matrix.residual_offsets[row];
+            let end = matrix.residual_offsets[row + 1];
+            for residual in &matrix.residuals[start..end] {
+                let column = residual.column as usize;
+                if column >= self.cols {
+                    return Err(RowBasisError::InvalidEncodedState);
+                }
+                output[column] += activation
+                    * residual.value as f32
+                    * matrix.residual_scales[row];
+            }
+        }
+
+        if output.iter().any(|value| !value.is_finite()) {
+            return Err(RowBasisError::NonFiniteValue);
+        }
+        Ok(output)
+    }
+
+    /// Reconstruct a dense matrix for offline diagnostics only.
+    pub fn reconstruct(&self, matrix_index: usize) -> Result<DenseMatrix, RowBasisError> {
+        let matrix = self
+            .matrices
+            .get(matrix_index)
+            .ok_or(RowBasisError::InvalidMatrixIndex)?;
+        if matrix.residual_offsets.len() != matrix.rows + 1 {
+            return Err(RowBasisError::InvalidEncodedState);
+        }
+        let mut values = vec![0.0f32; matrix.rows * matrix.cols];
+        for row in 0..matrix.rows {
+            let prototype = self
+                .prototypes
+                .get(matrix.row_codes[row] as usize)
+                .ok_or(RowBasisError::InvalidEncodedState)?;
+            for column in 0..matrix.cols {
+                values[row * matrix.cols + column] =
+                    matrix.row_gains[row] * prototype.value(column);
+            }
+            for residual in
+                &matrix.residuals[matrix.residual_offsets[row]..matrix.residual_offsets[row + 1]]
+            {
+                let column = residual.column as usize;
+                if column >= matrix.cols {
+                    return Err(RowBasisError::InvalidEncodedState);
+                }
+                values[row * matrix.cols + column] +=
+                    residual.value as f32 * matrix.residual_scales[row];
+            }
+        }
+        DenseMatrix::new(matrix.rows, matrix.cols, values)
+    }
+
+    pub fn config(&self) -> RowBasisConfig {
+        self.config
+    }
+}
+
+#[derive(Debug, Clone)]
+struct TrainingRow {
+    matrix_index: usize,
+    row_index: usize,
+    normalized: Vec<f32>,
+}
+
+/// Experimental cross-matrix shared-prototype aggregation with sparse residual
+/// correction (SPARC). This is an AOI research candidate, not a novelty claim.
+pub fn compress_shared_rows(
+    matrices: &[DenseMatrix],
+    config: RowBasisConfig,
+) -> Result<SharedRowBasisPack, RowBasisError> {
+    if matrices.is_empty() {
+        return Err(RowBasisError::EmptyMatrixFamily);
+    }
+    if matrices.len() > MAX_MATRICES {
+        return Err(RowBasisError::TooManyMatrices);
+    }
+    if config.codebook_size == 0
+        || config.codebook_size > MAX_CODEBOOK_SIZE
+        || config.iterations == 0
+        || config.iterations > MAX_KMEANS_ITERATIONS
+        || config.residuals_per_row > matrices[0].cols
+    {
+        return Err(RowBasisError::InvalidConfig);
+    }
+
+    let cols = matrices[0].cols;
+    let mut total_rows = 0usize;
+    let mut total_elements = 0usize;
+    for matrix in matrices {
+        if matrix.cols != cols {
+            return Err(RowBasisError::IncompatibleMatrixWidths);
+        }
+        total_rows = total_rows
+            .checked_add(matrix.rows)
+            .ok_or(RowBasisError::DimensionOverflow)?;
+        total_elements = total_elements
+            .checked_add(matrix.values.len())
+            .ok_or(RowBasisError::DimensionOverflow)?;
+    }
+    if total_rows > MAX_TOTAL_ROWS {
+        return Err(RowBasisError::TooManyRows);
+    }
+    if total_elements > MAX_TOTAL_ELEMENTS {
+        return Err(RowBasisError::TooManyElements);
+    }
+
+    let codebook_size = config.codebook_size.min(total_rows);
+    let clustering_work = total_rows
+        .checked_mul(codebook_size)
+        .and_then(|value| value.checked_mul(cols))
+        .and_then(|value| value.checked_mul(config.iterations))
+        .ok_or(RowBasisError::DimensionOverflow)?;
+    if clustering_work > MAX_CLUSTERING_WORK {
+        return Err(RowBasisError::ClusteringBudgetExceeded);
+    }
+
+    let mut rows = Vec::with_capacity(total_rows);
+    for (matrix_index, matrix) in matrices.iter().enumerate() {
+        for row_index in 0..matrix.rows {
+            let source = &matrix.values[row_index * cols..(row_index + 1) * cols];
+            let norm = source
+                .iter()
+                .map(|value| (*value as f64) * (*value as f64))
+                .sum::<f64>()
+                .sqrt() as f32;
+            let normalized = if norm > f32::MIN_POSITIVE {
+                source.iter().map(|value| *value / norm).collect()
+            } else {
+                vec![0.0; cols]
+            };
+            rows.push(TrainingRow {
+                matrix_index,
+                row_index,
+                normalized,
+            });
+        }
+    }
+
+    // Deterministic evenly spaced initialization avoids a non-reproducible
+    // random dependency and provides coverage across the complete matrix family.
+    let mut centroids = Vec::with_capacity(codebook_size);
+    for code in 0..codebook_size {
+        let index = code
+            .checked_mul(total_rows)
+            .ok_or(RowBasisError::DimensionOverflow)?
+            / codebook_size;
+        centroids.push(rows[index].normalized.clone());
+    }
+
+    let mut assignments = vec![0usize; total_rows];
+    for _ in 0..config.iterations {
+        let mut sums = vec![vec![0.0f64; cols]; codebook_size];
+        let mut counts = vec![0usize; codebook_size];
+
+        for (row_index, row) in rows.iter().enumerate() {
+            let mut best_code = 0usize;
+            let mut best_score = f32::NEG_INFINITY;
+            for (code, centroid) in centroids.iter().enumerate() {
+                let score = row
+                    .normalized
+                    .iter()
+                    .zip(centroid.iter())
+                    .map(|(left, right)| left * right)
+                    .sum::<f32>();
+                if score > best_score {
+                    best_score = score;
+                    best_code = code;
+                }
+            }
+            assignments[row_index] = best_code;
+            counts[best_code] += 1;
+            for (sum, value) in sums[best_code].iter_mut().zip(row.normalized.iter()) {
+                *sum += *value as f64;
+            }
+        }
+
+        for code in 0..codebook_size {
+            if counts[code] == 0 {
+                let replacement = code
+                    .checked_mul(total_rows)
+                    .ok_or(RowBasisError::DimensionOverflow)?
+                    / codebook_size;
+                centroids[code].clone_from(&rows[replacement].normalized);
+                continue;
+            }
+            let mean: Vec<f32> = sums[code]
+                .iter()
+                .map(|sum| (*sum / counts[code] as f64) as f32)
+                .collect();
+            let norm = mean
+                .iter()
+                .map(|value| (*value as f64) * (*value as f64))
+                .sum::<f64>()
+                .sqrt() as f32;
+            if norm > f32::MIN_POSITIVE {
+                for (slot, value) in centroids[code].iter_mut().zip(mean.iter()) {
+                    *slot = *value / norm;
+                }
+            } else {
+                centroids[code].fill(0.0);
+            }
+        }
+    }
+
+    // Reassign after the final centroid update.
+    for (row_index, row) in rows.iter().enumerate() {
+        let mut best_code = 0usize;
+        let mut best_score = f32::NEG_INFINITY;
+        for (code, centroid) in centroids.iter().enumerate() {
+            let score = row
+                .normalized
+                .iter()
+                .zip(centroid.iter())
+                .map(|(left, right)| left * right)
+                .sum::<f32>();
+            if score > best_score {
+                best_score = score;
+                best_code = code;
+            }
+        }
+        assignments[row_index] = best_code;
+    }
+
+    let prototypes: Vec<QuantizedPrototype> = centroids
+        .iter()
+        .map(|centroid| QuantizedPrototype::from_f32(centroid))
+        .collect();
+
+    let mut encoded: Vec<EncodedMatrix> = matrices
+        .iter()
+        .map(|matrix| EncodedMatrix {
+            rows: matrix.rows,
+            cols,
+            row_codes: vec![0; matrix.rows],
+            row_gains: vec![0.0; matrix.rows],
+            residual_scales: vec![1.0; matrix.rows],
+            residual_offsets: vec![0; matrix.rows + 1],
+            residuals: Vec::new(),
+        })
+        .collect();
+
+    let mut assignments_by_matrix = vec![vec![0usize; matrix.rows]; matrices.len()];
+    for row in &rows {
+        assignments_by_matrix[row.matrix_index][row.row_index] =
+            assignments[rows
+                .iter()
+                .position(|candidate| {
+                    candidate.matrix_index == row.matrix_index
+                        && candidate.row_index == row.row_index
+                })
+                .ok_or(RowBasisError::InvalidEncodedState)?];
+    }
+
+    for (matrix_index, matrix) in matrices.iter().enumerate() {
+        let target = &mut encoded[matrix_index];
+        let mut residual_entries = Vec::new();
+        for row_index in 0..matrix.rows {
+            let code = assignments_by_matrix[matrix_index][row_index];
+            let prototype = &prototypes[code];
+            let source = &matrix.values[row_index * cols..(row_index + 1) * cols];
+            let base: Vec<f32> = (0..cols)
+                .map(|column| prototype.value(column))
+                .collect();
+            let denominator = base.iter().map(|value| value * value).sum::<f32>();
+            let gain = if denominator > f32::MIN_POSITIVE {
+                source
+                    .iter()
+                    .zip(base.iter())
+                    .map(|(weight, approximation)| weight * approximation)
+                    .sum::<f32>()
+                    / denominator
+            } else {
+                0.0
+            };
+            target.row_codes[row_index] = code as u16;
+            target.row_gains[row_index] = gain;
+
+            if config.residuals_per_row > 0 {
+                let mut candidates: Vec<(usize, f32)> = source
+                    .iter()
+                    .zip(base.iter())
+                    .enumerate()
+                    .map(|(column, (weight, approximation))| {
+                        (column, *weight - gain * approximation)
+                    })
+                    .collect();
+                candidates.sort_by(|left, right| {
+                    right
+                        .1
+                        .abs()
+                        .total_cmp(&left.1.abs())
+                        .then_with(|| left.0.cmp(&right.0))
+                });
+                candidates.truncate(config.residuals_per_row);
+                let maximum = candidates
+                    .iter()
+                    .map(|(_, value)| value.abs())
+                    .fold(0.0f32, f32::max);
+                let scale = if maximum == 0.0 {
+                    1.0
+                } else {
+                    (maximum / 127.0).max(f32::MIN_POSITIVE)
+                };
+                target.residual_scales[row_index] = scale;
+                candidates.sort_by_key(|(column, _)| *column);
+                for (column, value) in candidates {
+                    if value == 0.0 {
+                        continue;
+                    }
+                    residual_entries.push(SparseResidual {
+                        column: column as u16,
+                        value: (value / scale).round().clamp(-127.0, 127.0) as i8,
+                    });
+                }
+            }
+            target.residual_offsets[row_index + 1] = residual_entries.len();
+        }
+        target.residuals = residual_entries;
+    }
+
+    Ok(SharedRowBasisPack {
+        cols,
+        prototypes,
+        matrices: encoded,
+        source_rows: total_rows,
+        source_elements: total_elements,
+        config,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_family() -> Vec<DenseMatrix> {
+        let prototypes = [
+            vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            vec![0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            vec![0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+        ];
+        (0..4)
+            .map(|matrix_index| {
+                let mut values = Vec::new();
+                for row in 0..32 {
+                    let base = &prototypes[(row + matrix_index) % prototypes.len()];
+                    let gain = 0.5 + ((row * 3 + matrix_index) % 7) as f32 * 0.1;
+                    for column in 0..8 {
+                        let correction = if column == (row + matrix_index) % 8 {
+                            0.0005 * (matrix_index + 1) as f32
+                        } else {
+                            0.0
+                        };
+                        values.push(gain * base[column] + correction);
+                    }
+                }
+                DenseMatrix::new(32, 8, values).unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn shared_dictionary_compresses_repeated_cross_matrix_rows() {
+        let matrices = make_family();
+        let config = RowBasisConfig {
+            codebook_size: 4,
+            iterations: 8,
+            residuals_per_row: 1,
+            seed: 7,
+        };
+        let packed = compress_shared_rows(&matrices, config).unwrap();
+        assert_eq!(packed.matrix_count(), 4);
+        assert_eq!(packed.prototype_count(), 4);
+        assert!(packed.storage_bytes() < packed.dense_source_bytes());
+        assert!(packed.storage_ratio_to_f32() < 0.5);
+        for matrix_index in 0..matrices.len() {
+            let reconstructed = packed.reconstruct(matrix_index).unwrap();
+            let source = &matrices[matrix_index];
+            let maximum_error = reconstructed
+                .values()
+                .iter()
+                .zip(source.values().iter())
+                .map(|(left, right)| (left - right).abs())
+                .fold(0.0f32, f32::max);
+            assert!(maximum_error < 0.01, "matrix {matrix_index}: {maximum_error}");
+        }
+    }
+
+    #[test]
+    fn aggregated_projection_matches_dense_projection_when_residuals_cover_error() {
+        let matrices = make_family();
+        let packed = compress_shared_rows(
+            &matrices,
+            RowBasisConfig {
+                codebook_size: 4,
+                iterations: 8,
+                residuals_per_row: 1,
+                seed: 9,
+            },
+        )
+        .unwrap();
+        let input: Vec<f32> = (0..32).map(|index| (index as f32 - 13.0) / 17.0).collect();
+        for (index, matrix) in matrices.iter().enumerate() {
+            let expected = matrix.project(&input).unwrap();
+            let actual = packed.project(index, &input).unwrap();
+            let maximum_error = expected
+                .iter()
+                .zip(actual.iter())
+                .map(|(left, right)| (left - right).abs())
+                .fold(0.0f32, f32::max);
+            assert!(maximum_error < 0.01, "matrix {index}: {maximum_error}");
+            assert!(packed.estimated_macs(index).unwrap() < packed.dense_macs(index).unwrap());
+        }
+    }
+
+    #[test]
+    fn compressed_pack_is_deterministic_for_a_fixed_seed_and_config() {
+        let matrices = make_family();
+        let config = RowBasisConfig {
+            codebook_size: 4,
+            iterations: 8,
+            residuals_per_row: 1,
+            seed: 11,
+        };
+        let left = compress_shared_rows(&matrices, config).unwrap();
+        let right = compress_shared_rows(&matrices, config).unwrap();
+        assert_eq!(left, right);
+    }
+
+    #[test]
+    fn invalid_family_shapes_and_non_finite_values_fail_closed() {
+        let first = DenseMatrix::new(2, 2, vec![1.0, 0.0, 0.0, 1.0]).unwrap();
+        let second = DenseMatrix::new(2, 3, vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0]).unwrap();
+        assert_eq!(
+            compress_shared_rows(&[first.clone(), second], RowBasisConfig::default()),
+            Err(RowBasisError::IncompatibleMatrixWidths)
+        );
+        assert_eq!(
+            DenseMatrix::new(1, 2, vec![1.0, f32::NAN]),
+            Err(RowBasisError::NonFiniteValue)
+        );
+        assert_eq!(
+            compress_shared_rows(&[first], RowBasisConfig { codebook_size: 0, ..RowBasisConfig::default() }),
+            Err(RowBasisError::InvalidConfig)
+        );
+    }
+
+    #[test]
+    fn zero_rows_and_zero_residual_budgets_are_supported() {
+        let zero = DenseMatrix::new(2, 4, vec![0.0; 8]).unwrap();
+        let identity = DenseMatrix::new(2, 4, vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]).unwrap();
+        let packed = compress_shared_rows(
+            &[zero, identity],
+            RowBasisConfig {
+                codebook_size: 2,
+                iterations: 2,
+                residuals_per_row: 0,
+                seed: 1,
+            },
+        )
+        .unwrap();
+        let output = packed.project(0, &[2.0, -3.0]).unwrap();
+        assert_eq!(output, vec![0.0; 4]);
+        assert_eq!(packed.residual_count(0).unwrap(), 0);
+    }
+
+    #[test]
+    fn resource_limits_reject_excessive_clustering_work() {
+        let matrix = DenseMatrix::new(1024, 1024, vec![0.0; 1024 * 1024]).unwrap();
+        let result = compress_shared_rows(
+            &[matrix],
+            RowBasisConfig {
+                codebook_size: 256,
+                iterations: 32,
+                residuals_per_row: 0,
+                seed: 1,
+            },
+        );
+        assert_eq!(result, Err(RowBasisError::ClusteringBudgetExceeded));
+    }
+}
