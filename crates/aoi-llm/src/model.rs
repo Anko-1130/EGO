@@ -143,11 +143,20 @@ pub struct NativeTransformer {
     final_norm: Tensor,
 }
 
-/// Persistent inference-only model with symmetric per-channel INT8 weights.
-/// Training remains FP32; convert once at runtime load and reuse for all requests.
+/// Runtime cache precision is selected independently from on-disk weight precision.
+/// Legacy Q8 snapshots retain INT8 K/V; compact snapshots use packed INT4 K/V.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KvCachePrecision {
+    Int8,
+    Int4,
+}
+
+/// Persistent inference-only model. Training remains FP32; inference stores
+/// quantized weights and a versioned per-token K/V cache representation.
 pub struct QuantizedNativeTransformer {
     pub(crate) config: ModelConfig,
     pub(crate) weights: InferenceWeights,
+    pub(crate) kv_cache_precision: KvCachePrecision,
 }
 impl NativeTransformer {
     pub fn new(config: ModelConfig, seed: u64) -> Result<Self, ModelError> {
@@ -327,6 +336,7 @@ impl NativeTransformer {
         Ok(QuantizedNativeTransformer {
             config: self.config.clone(),
             weights: InferenceWeights::from_model_q8(self)?,
+            kv_cache_precision: KvCachePrecision::Int8,
         })
     }
 
@@ -336,6 +346,7 @@ impl NativeTransformer {
         Ok(QuantizedNativeTransformer {
             config: self.config.clone(),
             weights: InferenceWeights::from_model_compact(self)?,
+            kv_cache_precision: KvCachePrecision::Int4,
         })
     }
 
@@ -443,27 +454,85 @@ impl NativeTransformer {
     }
 }
 
-/// Symmetric INT8 vector used by the incremental attention cache.
-struct QuantizedVector {
-    values: Vec<i8>,
-    scale: f32,
+/// Per-token K/V vector. INT4 uses symmetric signed nibbles with one FP32
+/// scale per vector; two values share one byte. The final high nibble is zero
+/// for odd hidden dimensions.
+enum QuantizedVector {
+    Int8 { values: Vec<i8>, scale: f32 },
+    Int4 { packed: Vec<u8>, len: usize, scale: f32 },
 }
 
 impl QuantizedVector {
-    fn from_slice(input: &[f32]) -> Result<Self, ModelError> {
-        let (values, scale) = quantize_activation(input)?;
-        Ok(Self { values, scale })
+    fn from_slice(input: &[f32], precision: KvCachePrecision) -> Result<Self, ModelError> {
+        if input.is_empty() || input.iter().any(|value| !value.is_finite()) {
+            return Err(ModelError::InvalidInput(
+                "K/V cache vector is empty or contains non-finite values".into(),
+            ));
+        }
+        match precision {
+            KvCachePrecision::Int8 => {
+                let (values, scale) = quantize_activation(input)?;
+                Ok(Self::Int8 { values, scale })
+            }
+            KvCachePrecision::Int4 => {
+                let maximum = input.iter().map(|value| value.abs()).fold(0.0f32, f32::max);
+                let scale = if maximum == 0.0 {
+                    1.0
+                } else {
+                    (maximum / 7.0).max(f32::MIN_POSITIVE)
+                };
+                let quantized: Vec<i8> = input
+                    .iter()
+                    .map(|value| (value / scale).round().clamp(-7.0, 7.0) as i8)
+                    .collect();
+                let mut packed = vec![0u8; quantized.len().div_ceil(2)];
+                for (index, value) in quantized.iter().copied().enumerate() {
+                    let nibble = (value as u8) & 0x0f;
+                    if index % 2 == 0 {
+                        packed[index / 2] = nibble;
+                    } else {
+                        packed[index / 2] |= nibble << 4;
+                    }
+                }
+                Ok(Self::Int4 {
+                    packed,
+                    len: input.len(),
+                    scale,
+                })
+            }
+        }
     }
 
     fn dequantized_value(&self, index: usize) -> f32 {
-        self.values[index] as f32 * self.scale
+        match self {
+            Self::Int8 { values, scale } => values[index] as f32 * scale,
+            Self::Int4 { packed, len, scale } => {
+                debug_assert!(index < *len);
+                let byte = packed[index / 2];
+                let nibble = if index % 2 == 0 { byte & 0x0f } else { byte >> 4 };
+                let value = if nibble & 0x08 != 0 {
+                    (nibble as i8) - 16
+                } else {
+                    nibble as i8
+                };
+                value as f32 * scale
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn logical_storage_bytes(&self) -> usize {
+        match self {
+            Self::Int8 { values, .. } => values.len() + std::mem::size_of::<f32>(),
+            Self::Int4 { packed, .. } => packed.len() + std::mem::size_of::<f32>(),
+        }
     }
 }
 
-#[derive(Default)]
 struct LayerKvCache {
     keys: VecDeque<QuantizedVector>,
     values: VecDeque<QuantizedVector>,
+    precision: KvCachePrecision,
 }
 
 /// Symmetric per-output-channel INT8 weights. Each output column has its
@@ -823,8 +892,14 @@ impl InferenceWeights {
     }
 }
 
-fn empty_kv_caches(layer_count: usize) -> Vec<LayerKvCache> {
-    (0..layer_count).map(|_| LayerKvCache::default()).collect()
+fn empty_kv_caches(layer_count: usize, precision: KvCachePrecision) -> Vec<LayerKvCache> {
+    (0..layer_count)
+        .map(|_| LayerKvCache {
+            keys: VecDeque::new(),
+            values: VecDeque::new(),
+            precision,
+        })
+        .collect()
 }
 
 fn quantize_activation(input: &[f32]) -> Result<(Vec<i8>, f32), ModelError> {
@@ -1104,8 +1179,12 @@ fn incremental_forward(
         apply_rope(&mut query, position, config.num_heads);
         apply_rope(&mut key, position, config.num_heads);
 
-        cache.keys.push_back(QuantizedVector::from_slice(&key)?);
-        cache.values.push_back(QuantizedVector::from_slice(&value)?);
+        cache
+            .keys
+            .push_back(QuantizedVector::from_slice(&key, cache.precision)?);
+        cache
+            .values
+            .push_back(QuantizedVector::from_slice(&value, cache.precision)?);
         if cache.keys.len() > max_context {
             cache.keys.pop_front();
             cache.values.pop_front();
@@ -1191,29 +1270,37 @@ impl QuantizedNativeTransformer {
         self.weights.storage_bytes()
     }
 
-    /// Active weight precision profile. Existing AOIQ8V01 checkpoints report
-    /// INT8 FFN; compact checkpoints report group-wise INT4 FFN.
+    /// Active weight and cache precision profile. AOIQ8V01 remains INT8 K/V;
+    /// AOIMX001 uses packed INT4 K/V vectors.
     pub fn quantization_profile(&self) -> &'static str {
-        if self
+        let compact_ffn = self
             .weights
             .layers
             .iter()
-            .all(|layer| layer.gate.is_int4() && layer.up.is_int4() && layer.down.is_int4())
-        {
-            "INT8 attention/embedding + group-wise INT4 FFN + INT8 KV"
-        } else {
-            "INT8 attention/embedding/FFN + INT8 KV"
+            .all(|layer| layer.gate.is_int4() && layer.up.is_int4() && layer.down.is_int4());
+        match (compact_ffn, self.kv_cache_precision) {
+            (true, KvCachePrecision::Int4) => {
+                "INT8 attention/embedding + group-wise INT4 FFN + INT4 KV"
+            }
+            (true, KvCachePrecision::Int8) => {
+                "INT8 attention/embedding + group-wise INT4 FFN + INT8 KV"
+            }
+            (false, KvCachePrecision::Int4) => "INT8 attention/embedding/FFN + INT4 KV",
+            (false, KvCachePrecision::Int8) => "INT8 attention/embedding/FFN + INT8 KV",
         }
     }
 
-    /// Logical K/V cache bytes per token across every layer, using two INT8
-    /// vectors and one FP32 scale per vector. Allocator overhead is excluded.
+    /// Logical K/V cache bytes per token across every layer, including one
+    /// FP32 scale per key and value vector. Allocator/VecDeque overhead is excluded.
     pub fn kv_cache_bytes_per_token(&self) -> usize {
-        self.config.num_layers.saturating_mul(2).saturating_mul(
-            self.config
-                .hidden_size
-                .saturating_add(std::mem::size_of::<f32>()),
-        )
+        let payload = match self.kv_cache_precision {
+            KvCachePrecision::Int8 => self.config.hidden_size,
+            KvCachePrecision::Int4 => self.config.hidden_size.div_ceil(2),
+        };
+        self.config
+            .num_layers
+            .saturating_mul(2)
+            .saturating_mul(payload.saturating_add(std::mem::size_of::<f32>()))
     }
 
     pub fn forward_logits(&self, input_ids: &[u32]) -> Result<Vec<f32>, ModelError> {
@@ -1232,7 +1319,7 @@ impl QuantizedNativeTransformer {
             .checked_mul(self.config.vocab_size)
             .ok_or_else(|| ModelError::InvalidInput("logit output size overflow".into()))?;
         let mut logits = Vec::with_capacity(output_size);
-        let mut caches = empty_kv_caches(self.weights.layers.len());
+        let mut caches = empty_kv_caches(self.weights.layers.len(), self.kv_cache_precision);
         for (position, token_id) in input_ids.iter().copied().enumerate() {
             let row = incremental_forward(
                 &self.config,
@@ -1320,7 +1407,7 @@ impl QuantizedNativeTransformer {
         let max_context = self.config.max_seq_len;
         let start = output.len().saturating_sub(max_context);
         let mut context = output[start..].to_vec();
-        let mut caches = empty_kv_caches(self.weights.layers.len());
+        let mut caches = empty_kv_caches(self.weights.layers.len(), self.kv_cache_precision);
         let mut next_logits = Vec::new();
 
         // Prefill the cache one token at a time. The final row predicts token 1.
@@ -1362,7 +1449,7 @@ impl QuantizedNativeTransformer {
                 // window rather than keeping hidden states that saw evicted tokens.
                 context.push(next);
                 context.remove(0);
-                caches = empty_kv_caches(self.weights.layers.len());
+                caches = empty_kv_caches(self.weights.layers.len(), self.kv_cache_precision);
                 for (new_position, token_id) in context.iter().copied().enumerate() {
                     next_logits = incremental_forward(
                         &self.config,
@@ -1574,7 +1661,7 @@ mod tests {
     fn quantized_incremental_kv_cache_stays_close_to_fp32_logits() {
         let model = tiny_model();
         let weights = InferenceWeights::from_model_q8(&model).unwrap();
-        let mut caches = empty_kv_caches(model.layers.len());
+        let mut caches = empty_kv_caches(model.layers.len(), KvCachePrecision::Int8);
         let tokens = [1u32, 7, 23, 42, 99];
         for (position, token) in tokens.iter().copied().enumerate() {
             let cached_logits = incremental_forward(
@@ -1695,7 +1782,7 @@ mod tests {
     fn compact_incremental_inference_stays_numerically_bounded() {
         let model = tiny_model();
         let compact = model.compact_inference().unwrap();
-        let mut caches = empty_kv_caches(model.layers.len());
+        let mut caches = empty_kv_caches(model.layers.len(), compact.kv_cache_precision);
         let tokens = [1u32, 7, 23, 42, 99];
         for (position, token) in tokens.iter().copied().enumerate() {
             let compact_logits = incremental_forward(
@@ -1724,14 +1811,46 @@ mod tests {
     }
 
     #[test]
-    fn int8_kv_cache_uses_about_a_quarter_of_fp32_payload() {
+    fn compact_int4_kv_cache_uses_about_half_the_int8_payload() {
         let model = tiny_model();
-        let inference = model.compact_inference().unwrap();
-        let expected =
-            model.config.num_layers * 2 * (model.config.hidden_size + std::mem::size_of::<f32>());
-        let fp32 = model.config.num_layers * 2 * model.config.hidden_size * 4;
-        assert_eq!(inference.kv_cache_bytes_per_token(), expected);
-        assert!(expected < fp32 / 3);
+        let compact = model.compact_inference().unwrap();
+        let int4_expected = model.config.num_layers
+            * 2
+            * (model.config.hidden_size.div_ceil(2) + std::mem::size_of::<f32>());
+        let int8_expected = model.config.num_layers
+            * 2
+            * (model.config.hidden_size + std::mem::size_of::<f32>());
+        assert_eq!(compact.kv_cache_bytes_per_token(), int4_expected);
+        assert!(int4_expected < int8_expected);
+        assert!(compact.quantization_profile().contains("INT4 KV"));
+    }
+
+    #[test]
+    fn legacy_q8_keeps_int8_kv_cache_for_runtime_compatibility() {
+        let model = tiny_model();
+        let legacy = model.quantized_inference().unwrap();
+        let expected = model.config.num_layers
+            * 2
+            * (model.config.hidden_size + std::mem::size_of::<f32>());
+        assert_eq!(legacy.kv_cache_bytes_per_token(), expected);
+        assert!(legacy.quantization_profile().contains("INT8 KV"));
+    }
+
+    #[test]
+    fn packed_int4_kv_vectors_handle_zero_odd_lengths_and_signed_values() {
+        let source = [-2.0f32, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0];
+        let vector = QuantizedVector::from_slice(&source, KvCachePrecision::Int4).unwrap();
+        assert_eq!(vector.logical_storage_bytes(), source.len().div_ceil(2) + 4);
+        for (index, expected) in source.iter().enumerate() {
+            assert!((vector.dequantized_value(index) - expected).abs() <= 0.17);
+        }
+        let zeros = QuantizedVector::from_slice(&[0.0; 5], KvCachePrecision::Int4).unwrap();
+        assert_eq!(
+            (0..5).map(|index| zeros.dequantized_value(index)).collect::<Vec<_>>(),
+            vec![0.0; 5]
+        );
+        assert_eq!(zeros.logical_storage_bytes(), 7);
+        assert!(QuantizedVector::from_slice(&[f32::NAN], KvCachePrecision::Int4).is_err());
     }
 
     #[test]
