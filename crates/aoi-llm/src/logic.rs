@@ -329,7 +329,10 @@ mod tests {
         let too_many_atoms: Vec<_> = (0..=MAX_LOGIC_ATOMS)
             .map(|index| atom(&format!("P{index}")))
             .collect();
-        let expression = Proposition::and(too_many_atoms);
+        let expression = Proposition::and(vec![
+            Proposition::and(too_many_atoms[..8].to_vec()),
+            Proposition::and(too_many_atoms[8..].to_vec()),
+        ]);
         assert_eq!(
             check_entailment(&[], &expression),
             Err(LogicError::TooManyAtoms)
