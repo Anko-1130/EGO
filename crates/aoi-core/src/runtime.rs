@@ -745,4 +745,159 @@ mod tests {
         }
         let _ = std::fs::remove_file(&path);
     }
+    #[test]
+    fn lingua_utterance_updates_eab_and_pathos_through_one_pecp_commit() {
+        let mut runtime = AoiRuntime::in_memory(100).unwrap();
+        let before = runtime.ahc().pathos_snapshot();
+        let report = runtime
+            .process_utterance("AOIは外部APIを使わない。", &[], &[])
+            .unwrap();
+
+        assert!(!report.analysis.morphemes.is_empty());
+        assert!(!report.analysis.frames.is_empty());
+        assert!(matches!(report.cycle, AoiCycleResult::Applied(_)));
+        assert!(runtime.eab().concept_count() > 0);
+        assert_eq!(runtime.pecp().record_count(), 1);
+        assert_ne!(runtime.ahc().pathos_snapshot(), before);
+        assert!(runtime.verify_memory().is_ok());
+    }
+
+    #[test]
+    fn motivated_planning_keeps_dependency_constraints() {
+        let runtime = AoiRuntime::in_memory(100).unwrap();
+        let tasks = vec![
+            MotivatedPlanTask {
+                task: PlanTask {
+                    id: "verify".into(),
+                    title: "Verify result".into(),
+                    priority: 100,
+                    depends_on: vec!["parse".into()],
+                },
+                drive: DriveKind::Verify,
+            },
+            MotivatedPlanTask {
+                task: PlanTask {
+                    id: "parse".into(),
+                    title: "Parse input".into(),
+                    priority: 10,
+                    depends_on: vec![],
+                },
+                drive: DriveKind::Explore,
+            },
+        ];
+        let plan = runtime.plan_motivated_tasks(&tasks).unwrap();
+        assert_eq!(plan, vec!["parse", "verify"]);
+    }
+
+    struct TestClock(u64);
+
+    impl MonotonicClock for TestClock {
+        fn now_ms(&self) -> u64 {
+            self.0
+        }
+    }
+
+    struct PublicReadAuthority;
+
+    impl TrustedPermissionAuthority for PublicReadAuthority {
+        fn classify(
+            &mut self,
+            _resource_id: &str,
+        ) -> Result<pecp::ResourceClassification, pecp::AuthorityError> {
+            Ok(pecp::ResourceClassification {
+                scope: pecp::ResourceScope::Public,
+                owner_id: None,
+            })
+        }
+
+        fn request_consent(
+            &mut self,
+            _challenge: &pecp::ConsentChallenge,
+        ) -> Result<Option<pecp::ConsentReceipt>, pecp::AuthorityError> {
+            Ok(None)
+        }
+
+        fn verify_receipt(
+            &self,
+            _challenge: &pecp::ConsentChallenge,
+            _receipt: &pecp::ConsentReceipt,
+        ) -> bool {
+            false
+        }
+    }
+
+    struct ReadExecutor;
+
+    impl Executor for ReadExecutor {
+        type Output = &'static str;
+
+        fn execute(
+            &mut self,
+            _operation: pecp::AuthorizedOperation,
+        ) -> Result<pecp::ExecutionReport<Self::Output>, pecp::ExecutorError> {
+            Ok(pecp::ExecutionReport {
+                output: "read-result",
+                feedback: pecp::ExecutionFeedback {
+                    actual_outcome_valence: 0.7,
+                    actual_risk: 0.0,
+                    novelty: 0.3,
+                    information_gain: 0.7,
+                    progress: 0.8,
+                    obstruction: 0.0,
+                    uncertainty: 0.1,
+                    repeated_failure: 0.0,
+                    outcome_confidence: 0.9,
+                    verified: true,
+                    continued_after_obstruction: false,
+                    replanned: false,
+                },
+            })
+        }
+    }
+
+    #[test]
+    fn authorized_execution_is_committed_back_into_eab_and_ahc() {
+        let mut runtime = AoiRuntime::in_memory(100).unwrap();
+        let mut gateway = ExecutionGateway::new(
+            PublicReadAuthority,
+            ReadExecutor,
+            TestClock(100),
+            32,
+        )
+        .unwrap();
+        let request = ExecutionRequest {
+            operation_id: "runtime-exec-1".into(),
+            resource_id: "public-resource".into(),
+            action: pecp::OperationAction::Read,
+            reversible: true,
+            initiator: pecp::ExecutionInitiator::AutonomousDrive(DriveKind::Explore),
+        };
+        let plan = ExecutionExperiencePlan {
+            event_template: experience("execution-template", 99).event,
+            appraisal_context: AppraisalContext {
+                expected_outcome_valence: 0.4,
+                forecast_confidence: 0.8,
+                temporal_proximity: 0.1,
+                learnability: 0.8,
+                information_gap: 0.5,
+                learning_progress: 0.1,
+                task_value: 0.8,
+            },
+            domain_tags: vec!["execution-test".into()],
+            predicted_risk: 0.1,
+            explored: true,
+        };
+        let result = runtime
+            .execute_via_pecp(&mut gateway, request, plan)
+            .unwrap();
+        assert_eq!(result.execution.output, "read-result");
+        assert!(matches!(
+            result.learning,
+            Ok(AoiCycleResult::Applied(_))
+        ));
+        assert_eq!(runtime.pecp().record_count(), 1);
+        assert_eq!(runtime.eab().concept_count(), 1);
+        assert!(runtime.verify_memory().is_ok());
+    }
+
 }
