@@ -7,6 +7,8 @@
 //! The algebraic aggregation reduces the dense row-by-column work when the
 //! dictionary is small and residual density is low.
 
+use serde::Serialize;
+
 const MAX_MATRICES: usize = 4096;
 const MAX_TOTAL_ROWS: usize = 1_000_000;
 const MAX_COLUMNS: usize = u16::MAX as usize;
@@ -68,6 +70,30 @@ impl DenseMatrix {
         }
         Ok(output)
     }
+}
+
+/// Offline comparison for one same-shape matrix family. Byte counts are
+/// logical format estimates; MAC counts are algorithmic estimates, not timing.
+#[derive(Debug, Clone, Serialize)]
+pub struct SharedRowBasisEvaluation {
+    pub family: String,
+    pub matrix_count: usize,
+    pub total_rows: usize,
+    pub columns: usize,
+    pub prototype_count: usize,
+    pub residual_count: usize,
+    pub residual_density: f64,
+    pub fp32_source_bytes: usize,
+    pub groupwise_int4_bytes: usize,
+    pub shared_basis_bytes: usize,
+    pub shared_basis_ratio_to_fp32: f64,
+    pub shared_basis_ratio_to_groupwise_int4: f64,
+    pub dense_macs: usize,
+    pub estimated_shared_basis_macs: usize,
+    pub estimated_macs_ratio_to_dense: f64,
+    pub maximum_absolute_reconstruction_error: f64,
+    pub rms_reconstruction_error: f64,
+    pub relative_frobenius_error: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -669,6 +695,102 @@ pub fn compress_shared_rows(
         source_rows: total_rows,
         source_elements: total_elements,
         config,
+    })
+}
+
+/// Compare a candidate pack with its exact source matrices and the current
+/// groupwise INT4 storage baseline. This report does not measure model quality
+/// or energy consumption.
+pub fn evaluate_shared_row_pack(
+    family: &str,
+    source_matrices: &[DenseMatrix],
+    pack: &SharedRowBasisPack,
+    int4_group_size: usize,
+) -> Result<SharedRowBasisEvaluation, RowBasisError> {
+    if family.trim().is_empty()
+        || family.len() > 96
+        || family.chars().any(char::is_control)
+        || int4_group_size == 0
+        || source_matrices.len() != pack.matrices.len()
+        || source_matrices.is_empty()
+    {
+        return Err(RowBasisError::InvalidConfig);
+    }
+
+    let mut squared_error_sum = 0.0f64;
+    let mut squared_source_sum = 0.0f64;
+    let mut maximum_absolute_error = 0.0f64;
+    let mut value_count = 0usize;
+    let mut dense_macs = 0usize;
+    let mut estimated_macs = 0usize;
+    let mut residual_count = 0usize;
+
+    for (matrix_index, source) in source_matrices.iter().enumerate() {
+        let encoded = pack
+            .matrices
+            .get(matrix_index)
+            .ok_or(RowBasisError::InvalidEncodedState)?;
+        if source.rows != encoded.rows || source.cols != encoded.cols {
+            return Err(RowBasisError::InvalidMatrixShape);
+        }
+        let reconstructed = pack.reconstruct(matrix_index)?;
+        for (original, approximation) in source.values.iter().zip(reconstructed.values.iter()) {
+            let difference = (*original as f64) - (*approximation as f64);
+            let absolute = difference.abs();
+            maximum_absolute_error = maximum_absolute_error.max(absolute);
+            squared_error_sum += difference * difference;
+            squared_source_sum += (*original as f64) * (*original as f64);
+            value_count = value_count
+                .checked_add(1)
+                .ok_or(RowBasisError::DimensionOverflow)?;
+        }
+        dense_macs = dense_macs
+            .checked_add(pack.dense_macs(matrix_index)?)
+            .ok_or(RowBasisError::DimensionOverflow)?;
+        estimated_macs = estimated_macs
+            .checked_add(pack.estimated_macs(matrix_index)?)
+            .ok_or(RowBasisError::DimensionOverflow)?;
+        residual_count = residual_count
+            .checked_add(encoded.residual_count())
+            .ok_or(RowBasisError::DimensionOverflow)?;
+    }
+
+    let groupwise_int4_bytes = pack.groupwise_int4_storage_bytes(int4_group_size)?;
+    let fp32_source_bytes = pack.dense_source_bytes();
+    let shared_basis_bytes = pack.storage_bytes();
+    let rms_reconstruction_error = if value_count == 0 {
+        0.0
+    } else {
+        (squared_error_sum / value_count as f64).sqrt()
+    };
+    let relative_frobenius_error = if squared_source_sum > f64::MIN_POSITIVE {
+        (squared_error_sum / squared_source_sum).sqrt()
+    } else if squared_error_sum == 0.0 {
+        0.0
+    } else {
+        return Err(RowBasisError::NonFiniteValue);
+    };
+
+    Ok(SharedRowBasisEvaluation {
+        family: family.to_owned(),
+        matrix_count: source_matrices.len(),
+        total_rows: pack.source_rows,
+        columns: pack.cols,
+        prototype_count: pack.prototype_count(),
+        residual_count,
+        residual_density: residual_count as f64 / pack.source_elements.max(1) as f64,
+        fp32_source_bytes,
+        groupwise_int4_bytes,
+        shared_basis_bytes,
+        shared_basis_ratio_to_fp32: shared_basis_bytes as f64 / fp32_source_bytes.max(1) as f64,
+        shared_basis_ratio_to_groupwise_int4: shared_basis_bytes as f64
+            / groupwise_int4_bytes.max(1) as f64,
+        dense_macs,
+        estimated_shared_basis_macs: estimated_macs,
+        estimated_macs_ratio_to_dense: estimated_macs as f64 / dense_macs.max(1) as f64,
+        maximum_absolute_reconstruction_error: maximum_absolute_error,
+        rms_reconstruction_error,
+        relative_frobenius_error,
     })
 }
 
