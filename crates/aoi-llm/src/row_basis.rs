@@ -127,7 +127,10 @@ struct QuantizedPrototype {
 
 impl QuantizedPrototype {
     fn from_f32(values: &[f32]) -> Self {
-        let maximum = values.iter().map(|value| value.abs()).fold(0.0f32, f32::max);
+        let maximum = values
+            .iter()
+            .map(|value| value.abs())
+            .fold(0.0f32, f32::max);
         let scale = if maximum == 0.0 {
             1.0
         } else {
@@ -175,8 +178,7 @@ impl EncodedMatrix {
             + self.row_gains.len() * std::mem::size_of::<f32>()
             + self.residual_scales.len() * std::mem::size_of::<f32>()
             + self.residual_offsets.len() * std::mem::size_of::<u32>()
-            + self.residuals.len()
-                * (std::mem::size_of::<u16>() + std::mem::size_of::<i8>())
+            + self.residuals.len() * (std::mem::size_of::<u16>() + std::mem::size_of::<i8>())
     }
 
     fn residual_count(&self) -> usize {
@@ -266,10 +268,7 @@ impl SharedRowBasisPack {
         })
     }
 
-    pub fn storage_ratio_to_groupwise_int4(
-        &self,
-        group_size: usize,
-    ) -> Result<f64, RowBasisError> {
+    pub fn storage_ratio_to_groupwise_int4(&self, group_size: usize) -> Result<f64, RowBasisError> {
         let baseline = self.groupwise_int4_storage_bytes(group_size)?;
         Ok(self.storage_bytes() as f64 / baseline.max(1) as f64)
     }
@@ -307,11 +306,7 @@ impl SharedRowBasisPack {
     /// For each prototype k, the kernel first computes
     /// sum(input[row] * gain[row]) for rows assigned to k, then multiplies
     /// the shared prototype once. Sparse residuals correct selected columns.
-    pub fn project(
-        &self,
-        matrix_index: usize,
-        input: &[f32],
-    ) -> Result<Vec<f32>, RowBasisError> {
+    pub fn project(&self, matrix_index: usize, input: &[f32]) -> Result<Vec<f32>, RowBasisError> {
         let matrix = self
             .matrices
             .get(matrix_index)
@@ -362,9 +357,7 @@ impl SharedRowBasisPack {
                 if column >= self.cols {
                     return Err(RowBasisError::InvalidEncodedState);
                 }
-                output[column] += activation
-                    * residual.value as f32
-                    * matrix.residual_scales[row];
+                output[column] += activation * residual.value as f32 * matrix.residual_scales[row];
             }
         }
 
@@ -608,9 +601,7 @@ pub fn compress_shared_rows(
             let code = assignments_by_matrix[matrix_index][row_index];
             let prototype = &prototypes[code];
             let source = &matrix.values[row_index * cols..(row_index + 1) * cols];
-            let base: Vec<f32> = (0..cols)
-                .map(|column| prototype.value(column))
-                .collect();
+            let base: Vec<f32> = (0..cols).map(|column| prototype.value(column)).collect();
             let denominator = base.iter().map(|value| value * value).sum::<f32>();
             let gain = if denominator > f32::MIN_POSITIVE {
                 source
@@ -734,7 +725,10 @@ mod tests {
                 .zip(source.values().iter())
                 .map(|(left, right)| (left - right).abs())
                 .fold(0.0f32, f32::max);
-            assert!(maximum_error < 0.01, "matrix {matrix_index}: {maximum_error}");
+            assert!(
+                maximum_error < 0.01,
+                "matrix {matrix_index}: {maximum_error}"
+            );
         }
     }
 
@@ -792,7 +786,13 @@ mod tests {
             Err(RowBasisError::NonFiniteValue)
         );
         assert_eq!(
-            compress_shared_rows(&[first], RowBasisConfig { codebook_size: 0, ..RowBasisConfig::default() }),
+            compress_shared_rows(
+                &[first],
+                RowBasisConfig {
+                    codebook_size: 0,
+                    ..RowBasisConfig::default()
+                }
+            ),
             Err(RowBasisError::InvalidConfig)
         );
     }
@@ -800,7 +800,8 @@ mod tests {
     #[test]
     fn zero_rows_and_zero_residual_budgets_are_supported() {
         let zero = DenseMatrix::new(2, 4, vec![0.0; 8]).unwrap();
-        let identity = DenseMatrix::new(2, 4, vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]).unwrap();
+        let identity =
+            DenseMatrix::new(2, 4, vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]).unwrap();
         let packed = compress_shared_rows(
             &[zero, identity],
             RowBasisConfig {
