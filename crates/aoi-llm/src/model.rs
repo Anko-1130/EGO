@@ -157,6 +157,8 @@ pub struct SharedRowBasisProjectionStats {
     pub residual_macs_applied: usize,
     pub total_residual_macs: usize,
     pub priority_rows_scanned: usize,
+    pub estimated_dense_projection_macs: usize,
+    pub estimated_shared_projection_macs: usize,
     pub sum_of_local_skipped_l2_bounds: f64,
 }
 
@@ -607,11 +609,26 @@ impl SharedRowBasisRuntime<'_> {
                 .project_with_residual_budget(layer_index, &source[start..end], error_budget_l2)
                 .map_err(|error| ModelError::InvalidInput(error.to_string()))?;
             output.extend(projection.output);
+            let dense_macs = input_width
+                .checked_mul(output_width)
+                .ok_or_else(|| ModelError::InvalidInput("projection MAC count overflow".into()))?;
+            let shared_macs = pack
+                .prototype_count()
+                .checked_mul(output_width)
+                .and_then(|value| value.checked_add(input_width))
+                .and_then(|value| value.checked_add(projection.residual_macs_applied))
+                .ok_or_else(|| ModelError::InvalidInput("shared projection MAC count overflow".into()))?;
             stats.projection_calls += 1;
             stats.residual_rows_applied += projection.residual_rows_applied;
             stats.residual_macs_applied += projection.residual_macs_applied;
             stats.total_residual_macs += projection.total_residual_macs;
             stats.priority_rows_scanned += projection.priority_rows_ranked;
+            stats.estimated_dense_projection_macs = stats
+                .estimated_dense_projection_macs
+                .saturating_add(dense_macs);
+            stats.estimated_shared_projection_macs = stats
+                .estimated_shared_projection_macs
+                .saturating_add(shared_macs);
             stats.sum_of_local_skipped_l2_bounds += projection.skipped_residual_l2_upper_bound;
         }
         Tensor::leaf(output, input.rows(), output_width).map_err(ModelError::Tensor)
