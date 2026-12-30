@@ -194,6 +194,7 @@ struct EncodedMatrix {
     row_codes: Vec<u16>,
     row_gains: Vec<f32>,
     residual_scales: Vec<f32>,
+    residual_l2_norms: Vec<f32>,
     residual_offsets: Vec<u32>,
     residuals: Vec<SparseResidual>,
 }
@@ -203,6 +204,7 @@ impl EncodedMatrix {
         self.row_codes.len() * std::mem::size_of::<u16>()
             + self.row_gains.len() * std::mem::size_of::<f32>()
             + self.residual_scales.len() * std::mem::size_of::<f32>()
+            + self.residual_l2_norms.len() * std::mem::size_of::<f32>()
             + self.residual_offsets.len() * std::mem::size_of::<u32>()
             + self.residuals.len() * (std::mem::size_of::<u16>() + std::mem::size_of::<i8>())
     }
@@ -214,6 +216,16 @@ impl EncodedMatrix {
 
 /// One dictionary is shared by all matrices passed to the compressor.
 /// The matrices must have the same output width; their row counts may differ.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdaptiveProjection {
+    pub output: Vec<f32>,
+    pub requested_error_budget_l2: f64,
+    pub skipped_residual_l2_upper_bound: f64,
+    pub residual_rows_applied: usize,
+    pub residual_macs_applied: usize,
+    pub total_residual_macs: usize,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SharedRowBasisPack {
     cols: usize,
@@ -327,12 +339,11 @@ impl SharedRowBasisPack {
             .ok_or(RowBasisError::DimensionOverflow)
     }
 
-    /// Project without materializing the dense matrix.
-    ///
-    /// For each prototype k, the kernel first computes
-    /// sum(input[row] * gain[row]) for rows assigned to k, then multiplies
-    /// the shared prototype once. Sparse residuals correct selected columns.
-    pub fn project(&self, matrix_index: usize, input: &[f32]) -> Result<Vec<f32>, RowBasisError> {
+    fn validate_projection<'a>(
+        &'a self,
+        matrix_index: usize,
+        input: &[f32],
+    ) -> Result<&'a EncodedMatrix, RowBasisError> {
         let matrix = self
             .matrices
             .get(matrix_index)
@@ -344,14 +355,30 @@ impl SharedRowBasisPack {
             || matrix.row_codes.len() != matrix.rows
             || matrix.row_gains.len() != matrix.rows
             || matrix.residual_scales.len() != matrix.rows
+            || matrix.residual_l2_norms.len() != matrix.rows
             || matrix.residual_offsets.len() != matrix.rows + 1
             || matrix.residual_offsets[0] != 0
             || *matrix.residual_offsets.last().unwrap_or(&u32::MAX) as usize
                 != matrix.residuals.len()
+            || matrix
+                .residual_offsets
+                .windows(2)
+                .any(|pair| pair[0] > pair[1])
+            || matrix
+                .residual_l2_norms
+                .iter()
+                .any(|value| !value.is_finite() || *value < 0.0)
         {
             return Err(RowBasisError::InvalidEncodedState);
         }
+        Ok(matrix)
+    }
 
+    fn project_shared_basis(
+        &self,
+        matrix: &EncodedMatrix,
+        input: &[f32],
+    ) -> Result<Vec<f32>, RowBasisError> {
         let mut aggregated = vec![0.0f32; self.prototypes.len()];
         for row in 0..matrix.rows {
             let code = matrix.row_codes[row] as usize;
@@ -371,27 +398,126 @@ impl SharedRowBasisPack {
                 *slot += coefficient * prototype.value(column);
             }
         }
+        Ok(output)
+    }
 
-        for row in 0..matrix.rows {
-            let activation = input[row];
-            if activation == 0.0 {
-                continue;
+    fn apply_residual_row(
+        &self,
+        matrix: &EncodedMatrix,
+        row: usize,
+        activation: f32,
+        output: &mut [f32],
+    ) -> Result<usize, RowBasisError> {
+        let start = matrix.residual_offsets[row] as usize;
+        let end = matrix.residual_offsets[row + 1] as usize;
+        if end > matrix.residuals.len() || start > end {
+            return Err(RowBasisError::InvalidEncodedState);
+        }
+        for residual in &matrix.residuals[start..end] {
+            let column = residual.column as usize;
+            if column >= self.cols {
+                return Err(RowBasisError::InvalidEncodedState);
             }
-            let start = matrix.residual_offsets[row] as usize;
-            let end = matrix.residual_offsets[row + 1] as usize;
-            for residual in &matrix.residuals[start..end] {
-                let column = residual.column as usize;
-                if column >= self.cols {
-                    return Err(RowBasisError::InvalidEncodedState);
-                }
-                output[column] += activation * residual.value as f32 * matrix.residual_scales[row];
+            output[column] += activation * residual.value as f32 * matrix.residual_scales[row];
+        }
+        Ok(end - start)
+    }
+
+    /// Project without materializing the dense matrix. Every stored residual
+    /// correction is applied; this is the full-accuracy reference for the
+    /// adaptive residual-budget path.
+    pub fn project(&self, matrix_index: usize, input: &[f32]) -> Result<Vec<f32>, RowBasisError> {
+        let matrix = self.validate_projection(matrix_index, input)?;
+        let mut output = self.project_shared_basis(matrix, input)?;
+        for (row, activation) in input.iter().copied().enumerate() {
+            if activation != 0.0 {
+                self.apply_residual_row(matrix, row, activation, &mut output)?;
             }
         }
-
         if output.iter().any(|value| !value.is_finite()) {
             return Err(RowBasisError::NonFiniteValue);
         }
         Ok(output)
+    }
+
+    /// Apply only the residual rows needed to keep the omitted residual
+    /// contribution below an absolute output-L2 error budget.
+    ///
+    /// The upper bound is sum_i |input_i| * ||residual_i||_2 over skipped rows,
+    /// which follows from the triangle inequality. Row residual norms are
+    /// stored rounded upward during offline compression. The result is
+    /// bounded relative to the complete compressed representation, up to
+    /// ordinary floating-point accumulation error.
+    pub fn project_with_residual_budget(
+        &self,
+        matrix_index: usize,
+        input: &[f32],
+        max_error_budget_l2: f64,
+    ) -> Result<AdaptiveProjection, RowBasisError> {
+        if !max_error_budget_l2.is_finite() || max_error_budget_l2 < 0.0 {
+            return Err(RowBasisError::InvalidInput);
+        }
+        let matrix = self.validate_projection(matrix_index, input)?;
+        let mut output = self.project_shared_basis(matrix, input)?;
+
+        let mut priorities = Vec::with_capacity(matrix.rows);
+        for (row, activation) in input.iter().copied().enumerate() {
+            let bound = activation.abs() as f64 * matrix.residual_l2_norms[row] as f64;
+            if !bound.is_finite() {
+                return Err(RowBasisError::NonFiniteValue);
+            }
+            if bound > 0.0 {
+                priorities.push((bound, row));
+            }
+        }
+        priorities.sort_by(|left, right| {
+            right
+                .0
+                .total_cmp(&left.0)
+                .then_with(|| left.1.cmp(&right.1))
+        });
+
+        // Suffix sums find the smallest high-impact prefix that leaves the
+        // omitted residual contribution within the requested error budget.
+        let mut suffix_bounds = vec![0.0f64; priorities.len() + 1];
+        for index in (0..priorities.len()).rev() {
+            suffix_bounds[index] = suffix_bounds[index + 1] + priorities[index].0;
+        }
+        let mut rows_to_apply = 0usize;
+        while rows_to_apply < priorities.len()
+            && suffix_bounds[rows_to_apply] > max_error_budget_l2
+        {
+            rows_to_apply += 1;
+        }
+
+        let mut selected_rows = vec![false; matrix.rows];
+        for (_, row) in priorities.iter().take(rows_to_apply) {
+            selected_rows[*row] = true;
+        }
+        let mut residual_rows_applied = 0usize;
+        let mut residual_macs_applied = 0usize;
+        // Apply in source-row order so a zero-budget result follows the same
+        // floating-point accumulation order as the full reference projection.
+        for (row, activation) in input.iter().copied().enumerate() {
+            if selected_rows[row] && activation != 0.0 {
+                residual_macs_applied = residual_macs_applied
+                    .checked_add(self.apply_residual_row(matrix, row, activation, &mut output)?)
+                    .ok_or(RowBasisError::DimensionOverflow)?;
+                residual_rows_applied += 1;
+            }
+        }
+        if output.iter().any(|value| !value.is_finite()) {
+            return Err(RowBasisError::NonFiniteValue);
+        }
+
+        Ok(AdaptiveProjection {
+            output,
+            requested_error_budget_l2: max_error_budget_l2,
+            skipped_residual_l2_upper_bound: suffix_bounds[rows_to_apply],
+            residual_rows_applied,
+            residual_macs_applied,
+            total_residual_macs: matrix.residual_count(),
+        })
     }
 
     /// Reconstruct a dense matrix for offline diagnostics only.
@@ -607,6 +733,7 @@ pub fn compress_shared_rows(
             row_codes: vec![0; matrix.rows],
             row_gains: vec![0.0; matrix.rows],
             residual_scales: vec![1.0; matrix.rows],
+            residual_l2_norms: vec![0.0; matrix.rows],
             residual_offsets: vec![0; matrix.rows + 1],
             residuals: Vec::new(),
         })
@@ -628,6 +755,7 @@ pub fn compress_shared_rows(
         let target = &mut encoded[matrix_index];
         let mut residual_entries = Vec::new();
         for row_index in 0..matrix.rows {
+            let residual_start = residual_entries.len();
             let code = assignments_by_matrix[matrix_index][row_index];
             let prototype = &prototypes[code];
             let source = &matrix.values[row_index * cols..(row_index + 1) * cols];
@@ -684,6 +812,23 @@ pub fn compress_shared_rows(
                     });
                 }
             }
+            let residual_squared_norm = residual_entries[residual_start..]
+                .iter()
+                .map(|residual| {
+                    let value = residual.value as f64 * target.residual_scales[row_index] as f64;
+                    value * value
+                })
+                .sum::<f64>();
+            let exact_residual_norm = residual_squared_norm.sqrt();
+            let rounded_norm = exact_residual_norm as f32;
+            if !exact_residual_norm.is_finite() || !rounded_norm.is_finite() {
+                return Err(RowBasisError::NonFiniteValue);
+            }
+            target.residual_l2_norms[row_index] = if rounded_norm as f64 < exact_residual_norm {
+                f32::from_bits(rounded_norm.to_bits() + 1)
+            } else {
+                rounded_norm
+            };
             target.residual_offsets[row_index + 1] = u32::try_from(residual_entries.len())
                 .map_err(|_| RowBasisError::DimensionOverflow)?;
         }
