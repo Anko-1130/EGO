@@ -415,8 +415,7 @@ impl SharedRowBasisPack {
             }
             let start = matrix.residual_offsets[row] as usize;
             let end = matrix.residual_offsets[row + 1] as usize;
-            for residual in &matrix.residuals[start..end]
-            {
+            for residual in &matrix.residuals[start..end] {
                 let column = residual.column as usize;
                 if column >= matrix.cols {
                     return Err(RowBasisError::InvalidEncodedState);
