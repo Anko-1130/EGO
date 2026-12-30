@@ -1636,5 +1636,4 @@ mod tests {
             .collect::<String>();
         assert!(reconstructed.contains("未知語彙"));
     }
-
 }
