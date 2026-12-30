@@ -242,6 +242,38 @@ impl SharedRowBasisPack {
         self.storage_bytes() as f64 / self.dense_source_bytes().max(1) as f64
     }
 
+    /// Estimated logical bytes for the current per-matrix groupwise INT4
+    /// baseline, including one FP32 scale per 32-row/output-column group.
+    pub fn groupwise_int4_storage_bytes(&self, group_size: usize) -> Result<usize, RowBasisError> {
+        if group_size == 0 {
+            return Err(RowBasisError::InvalidConfig);
+        }
+        self.matrices.iter().try_fold(0usize, |total, matrix| {
+            let groups = matrix.rows.div_ceil(group_size);
+            let payload = matrix
+                .rows
+                .checked_mul(matrix.cols)
+                .ok_or(RowBasisError::DimensionOverflow)?
+                .div_ceil(2);
+            let scales = groups
+                .checked_mul(matrix.cols)
+                .and_then(|count| count.checked_mul(std::mem::size_of::<f32>()))
+                .ok_or(RowBasisError::DimensionOverflow)?;
+            total
+                .checked_add(payload)
+                .and_then(|value| value.checked_add(scales))
+                .ok_or(RowBasisError::DimensionOverflow)
+        })
+    }
+
+    pub fn storage_ratio_to_groupwise_int4(
+        &self,
+        group_size: usize,
+    ) -> Result<f64, RowBasisError> {
+        let baseline = self.groupwise_int4_storage_bytes(group_size)?;
+        Ok(self.storage_bytes() as f64 / baseline.max(1) as f64)
+    }
+
     /// Estimated scalar multiply-accumulate count for one projection.
     /// This counts K prototype rows, one gain aggregation per source row,
     /// and one correction multiply per stored sparse residual. It excludes
@@ -382,8 +414,6 @@ impl SharedRowBasisPack {
 
 #[derive(Debug, Clone)]
 struct TrainingRow {
-    matrix_index: usize,
-    row_index: usize,
     normalized: Vec<f32>,
 }
 
@@ -453,11 +483,7 @@ pub fn compress_shared_rows(
             } else {
                 vec![0.0; cols]
             };
-            rows.push(TrainingRow {
-                matrix_index,
-                row_index,
-                normalized,
-            });
+            rows.push(TrainingRow { normalized });
         }
     }
 
@@ -465,10 +491,12 @@ pub fn compress_shared_rows(
     // random dependency and provides coverage across the complete matrix family.
     let mut centroids = Vec::with_capacity(codebook_size);
     for code in 0..codebook_size {
-        let index = code
+        let evenly_spaced = code
             .checked_mul(total_rows)
             .ok_or(RowBasisError::DimensionOverflow)?
             / codebook_size;
+        let seed_offset = (config.seed % total_rows as u64) as usize;
+        let index = (evenly_spaced + seed_offset) % total_rows;
         centroids.push(rows[index].normalized.clone());
     }
 
@@ -565,15 +593,12 @@ pub fn compress_shared_rows(
         .collect();
 
     let mut assignments_by_matrix = vec![vec![0usize; matrix.rows]; matrices.len()];
-    for row in &rows {
-        assignments_by_matrix[row.matrix_index][row.row_index] =
-            assignments[rows
-                .iter()
-                .position(|candidate| {
-                    candidate.matrix_index == row.matrix_index
-                        && candidate.row_index == row.row_index
-                })
-                .ok_or(RowBasisError::InvalidEncodedState)?];
+    let mut global_row_index = 0usize;
+    for (matrix_index, matrix) in matrices.iter().enumerate() {
+        for row_index in 0..matrix.rows {
+            assignments_by_matrix[matrix_index][row_index] = assignments[global_row_index];
+            global_row_index += 1;
+        }
     }
 
     for (matrix_index, matrix) in matrices.iter().enumerate() {
