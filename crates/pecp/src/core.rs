@@ -120,6 +120,31 @@ impl PecpCore {
         &mut self,
         input: ExperienceInput,
     ) -> Result<ExperienceProcessResult, CoreError> {
+        let staged_affect = self.affect.clone();
+        self.process_experience_staged(staged_affect, input)
+    }
+
+    /// Process an experience using the PATHOS engine owned by an integrated
+    /// subsystem such as AOI's AHC. PECP stages that engine, commits the
+    /// immutable experience record, then synchronizes its compatibility copy.
+    /// A failed validation or journal append leaves the caller's engine intact.
+    pub fn process_experience_with_affect(
+        &mut self,
+        affect: &mut AffectEngine,
+        input: ExperienceInput,
+    ) -> Result<ExperienceProcessResult, CoreError> {
+        let result = self.process_experience_staged(affect.clone(), input)?;
+        if let ExperienceProcessResult::Applied { .. } = &result {
+            *affect = self.affect.clone();
+        }
+        Ok(result)
+    }
+
+    fn process_experience_staged(
+        &mut self,
+        mut staged_affect: AffectEngine,
+        input: ExperienceInput,
+    ) -> Result<ExperienceProcessResult, CoreError> {
         input.validate()?;
 
         if self.ledger.contains_event_id(&input.event.event_id) {
@@ -130,7 +155,6 @@ impl PecpCore {
 
         // Work against a cloned PATHOS state. The live state is replaced only
         // after the journal append has been flushed successfully.
-        let mut staged_affect = self.affect.clone();
         let prior_snapshot = staged_affect.snapshot();
         let recall = self.memory.recall(
             &self.ledger,
@@ -255,6 +279,12 @@ impl PecpCore {
 
     pub fn snapshot(&self) -> AffectSnapshot {
         self.affect.snapshot()
+    }
+
+    /// Clone the current PATHOS engine state for AOI's AHC bootstrap.
+    /// Mutating the returned engine cannot mutate PECP's internal state.
+    pub fn clone_affect_engine(&self) -> AffectEngine {
+        self.affect.clone()
     }
 
     /// Derive higher-order affect signals from the current PATHOS state.
