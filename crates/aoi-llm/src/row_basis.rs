@@ -485,10 +485,7 @@ impl SharedRowBasisPack {
             suffix_bounds[index] = suffix_bounds[index + 1] + priorities[index].0;
         }
         let mut rows_to_apply = 0usize;
-        loop {
-            let Some(skipped_bound) = suffix_bounds.get(rows_to_apply) else {
-                break;
-            };
+        while let Some(skipped_bound) = suffix_bounds.get(rows_to_apply) {
             if *skipped_bound <= max_error_budget_l2 {
                 break;
             }
