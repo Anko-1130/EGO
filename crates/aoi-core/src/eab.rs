@@ -640,6 +640,10 @@ impl Eab {
         self.relations.len()
     }
 
+    pub(crate) fn contains_concept(&self, name: &str) -> bool {
+        self.concepts.contains_key(&name.trim().to_lowercase())
+    }
+
     pub fn plan_tasks(&self, tasks: &[PlanTask]) -> Result<Vec<String>, PlanError> {
         if tasks.len() > 256 {
             return Err(PlanError::TooManyTasks);
