@@ -131,6 +131,11 @@ impl AoiRuntime {
         if observation.id != experience.event.event_id {
             return Err(AoiRuntimeError::ObservationEventMismatch);
         }
+        if self.pecp.contains_event_id(&experience.event.event_id) {
+            return Ok(AoiCycleResult::Duplicate {
+                event_id: experience.event.event_id,
+            });
+        }
 
         let cognitive_tags = self.eab.journal_tags(&observation)?;
         let mut tags = BTreeSet::new();
@@ -208,5 +213,145 @@ impl AoiRuntime {
 
     pub fn verify_memory(&self) -> Result<(), CoreError> {
         self.pecp.verify_memory()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::eab::{ConceptEvidence, RelationEvidence};
+    use pathos::{AffectEvent, AppraisalContext};
+
+    fn experience(id: &str, at: u64) -> ExperienceInput {
+        ExperienceInput {
+            event: AffectEvent {
+                event_id: id.into(),
+                source: "aoi-runtime-test".into(),
+                occurred_at_ms: at,
+                reliability: 0.95,
+                novelty: 0.9,
+                prediction_error: 0.2,
+                goal_relevance: 0.9,
+                information_gain: 0.8,
+                threat_estimate: 0.05,
+                potential_impact: 0.1,
+                urgency: 0.05,
+                controllability: 0.8,
+                progress: 0.5,
+                obstruction: 0.0,
+                uncertainty: 0.25,
+                repetition: 0.0,
+                repeated_failure: 0.0,
+                outcome_confidence: 0.9,
+            },
+            context: AppraisalContext {
+                expected_outcome_valence: 0.3,
+                forecast_confidence: 0.8,
+                temporal_proximity: 0.1,
+                learnability: 0.8,
+                information_gap: 0.7,
+                learning_progress: 0.4,
+                task_value: 0.9,
+            },
+            domain_tags: vec!["reasoning".into()],
+            actual_outcome_valence: 0.6,
+            predicted_risk: 0.1,
+            actual_risk: 0.05,
+            explored: true,
+            verified: true,
+            continued_after_obstruction: false,
+            replanned: false,
+        }
+    }
+
+    fn observation(id: &str, at: u64) -> CognitiveObservation {
+        CognitiveObservation {
+            id: id.into(),
+            source: "lingua:structured-output".into(),
+            occurred_at_ms: at,
+            confidence: 0.9,
+            concepts: vec![
+                ConceptEvidence { name: "reasoning".into(), confidence: 0.9 },
+                ConceptEvidence { name: "memory".into(), confidence: 0.85 },
+            ],
+            relations: vec![RelationEvidence {
+                from: "memory".into(),
+                relation: "supports".into(),
+                to: "reasoning".into(),
+                confidence: 0.8,
+            }],
+        }
+    }
+
+    #[test]
+    fn integrated_cycle_commits_pepc_before_eab_and_ahc_state() {
+        let mut runtime = AoiRuntime::in_memory(100).unwrap();
+        let result = runtime
+            .process_experience(observation("cycle-1", 1_000), experience("cycle-1", 1_000))
+            .unwrap();
+
+        let AoiCycleResult::Applied(report) = result else {
+            panic!("first observation should be applied");
+        };
+        assert_eq!(report.experience_count, 1);
+        assert_eq!(report.observation.concepts_added_or_updated, 2);
+        assert_eq!(runtime.eab().concept_count(), 2);
+        assert_eq!(runtime.eab().relation_count(), 1);
+        assert_eq!(runtime.ahc().pathos_snapshot(), runtime.pecp().snapshot());
+        assert!(runtime.verify_memory().is_ok());
+    }
+
+    #[test]
+    fn duplicate_experience_is_idempotent_across_all_three_layers() {
+        let mut runtime = AoiRuntime::in_memory(100).unwrap();
+        runtime
+            .process_experience(observation("cycle-duplicate", 1_000), experience("cycle-duplicate", 1_000))
+            .unwrap();
+        let before = (
+            runtime.eab().concept_count(),
+            runtime.eab().relation_count(),
+            runtime.pecp().record_count(),
+            runtime.ahc().pathos_snapshot(),
+        );
+
+        let result = runtime
+            .process_experience(observation("cycle-duplicate", 1_000), experience("cycle-duplicate", 1_000))
+            .unwrap();
+        assert!(matches!(result, AoiCycleResult::Duplicate { .. }));
+        assert_eq!(
+            before,
+            (
+                runtime.eab().concept_count(),
+                runtime.eab().relation_count(),
+                runtime.pecp().record_count(),
+                runtime.ahc().pathos_snapshot(),
+            )
+        );
+    }
+
+    #[test]
+    fn cognitive_metadata_rehydrates_from_the_pecp_journal() {
+        let path = std::env::temp_dir().join(format!(
+            "aoi-eab-ahc-rehydrate-{}-{}.jsonl",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        {
+            let mut runtime = AoiRuntime::open_file(&path, 100).unwrap();
+            runtime
+                .process_experience(observation("persisted-cycle", 1_000), experience("persisted-cycle", 1_000))
+                .unwrap();
+        }
+        {
+            let runtime = AoiRuntime::open_file(&path, 100).unwrap();
+            assert_eq!(runtime.eab().concept_count(), 2);
+            assert_eq!(runtime.eab().relation_count(), 1);
+            assert_eq!(runtime.ahc().pathos_snapshot(), runtime.pecp().snapshot());
+            assert!(runtime.calibration_report().sample_count > 0);
+        }
+        let _ = std::fs::remove_file(&path);
     }
 }
