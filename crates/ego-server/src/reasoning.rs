@@ -721,6 +721,52 @@ mod tests {
     }
 
     #[test]
+    fn calibration_drift_escalates_reasoning_and_review_budget() {
+        let calibration = ReasoningControl {
+            calibration_brier_score: 0.72,
+            expected_calibration_error: 0.68,
+            ..ReasoningControl::default()
+        };
+        assert!(drive_requests_deliberation(calibration));
+        assert_eq!(selected_review_budget(calibration), MAX_REVIEW_ROUNDS);
+    }
+
+    #[test]
+    fn grounded_fear_anger_and_repair_pressure_trigger_deliberation() {
+        for control in [
+            ReasoningControl {
+                fear: 0.8,
+                ..ReasoningControl::default()
+            },
+            ReasoningControl {
+                anger: 0.8,
+                ..ReasoningControl::default()
+            },
+            ReasoningControl {
+                repair: 0.8,
+                ..ReasoningControl::default()
+            },
+        ] {
+            let control = bounded_control(control);
+            assert!(drive_requests_deliberation(control));
+            assert_eq!(selected_review_budget(control), MAX_REVIEW_ROUNDS);
+        }
+    }
+
+    #[test]
+    fn care_trust_love_and_attachment_do_not_grant_reasoning_authority() {
+        let control = bounded_control(ReasoningControl {
+            care: 1.0,
+            trust: 1.0,
+            love: 1.0,
+            attachment: 1.0,
+            ..ReasoningControl::default()
+        });
+        assert!(!drive_requests_deliberation(control));
+        assert_eq!(selected_review_budget(control), 1);
+    }
+
+    #[test]
     fn pathos_control_values_are_bounded_before_routing() {
         let control = bounded_control(ReasoningControl {
             exploration: f32::NAN,
