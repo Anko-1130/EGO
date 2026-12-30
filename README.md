@@ -234,40 +234,27 @@ node --check web/app.js
 
 ## 統合認知アーキテクチャ：EAB / AHC / PECP
 
-EAB（拡張型人工脳）とAHC（人工心臓中核）を、PECP（永久創発統制プロトコル）の経験・記憶・検証・実行統制基盤へ接続する統合クレート `aoi-core` を追加しました。
+EAB（拡張型人工脳）とAHC（人工心臓中核）を、PECP（永久創発統制プロトコル）の経験・記憶・検証・実行統制基盤へ接続しました。
 
-- **EAB:** 構造化された概念・関係の候補グラフ、出所付き経験、作業記憶、依存関係を考慮した計画、検証済み結果による予測校正。
-- **AHC:** PATHOSのライブ情動エンジンを所有し、情動・内発的Driveを価値重み付きの認知優先度へ変換。
-- **PECP:** 追記型経験台帳への永続化をコミット境界とし、同意・権限・ExecutionGatewayを含む統制を担う。
+- **EAB:** LINGUAの日英解析から意味フレーム・照応候補・曖昧性・概念／関係候補を取り込み、出所付き経験・作業記憶・依存関係付き計画・予測校正へ接続。
+- **AHC:** PATHOSのライブ情動エンジンを所有し、Driveを価値重み付き優先度へ変換。`plan_motivated_tasks`でEABのタスク順序に反映。
+- **PECP:** 経験台帳への永続化をコミット境界とし、同意・権限・ExecutionGatewayによる実行統制を担う。`execute_via_pecp`は認可済み実行結果を同じ認知ループへ戻します。
 
-EABとAHCは操作権限を持ちません。経験の確定保存はPECPの台帳コミット後に反映されます。詳細は [COGNITIVE_ARCHITECTURE.md](docs/COGNITIVE_ARCHITECTURE.md) を参照してください。
-
-この `aoi-core` 経路は既存のRust内部クレートのみを使用し、外部LLM・推論API・ネットワーク推論に依存しません。既存 `aoi-server` のプロバイダー接続経路は別のレガシー実装として残っており、この追加だけでリポジトリ全体の外部推論依存が解消されたわけではありません。
+EABとAHCは実行権限を持ちません。外部LLM・外部推論API・クラウド推論・APIキー依存はなく、サーバーは`AOI_MODEL_PATH`で指定したAOI独自ローカルチェックポイントのみを使用します。詳細は [COGNITIVE_ARCHITECTURE.md](docs/COGNITIVE_ARCHITECTURE.md) を参照してください。
 
 ## Web対話インターフェース
 
 web/ に黒基調・白アクセントのレスポンシブ対話UIを追加しました。PCは左側の会話履歴＋中央チャット、モバイルはスライド式履歴ドロワーへ切り替わります。ブラウザー内の会話履歴、会話検索、Enter送信、クイックプロンプト、PATHOS高次情動メトリクス表示に対応します。
 
-AOI対話ランタイムを追加し、Rust HTTPサーバー・OpenAI Chat Completions互換推論アダプター・永続会話ストア・PATHOS/PECP統合を接続しました。チャットは同一サーバーから配信され、推論プロバイダー未設定時は応答を捏造せず、明示的な未設定状態を返します。
+AOI対話ランタイムは、Rust HTTPサーバー・AOI独自ローカルTransformer・永続会話ストア・LINGUA・EAB/AHC/PATHOS/PECPを接続します。外部LLM・外部推論API・APIキー・リモート推論フォールバックはありません。
 
 ### AOI対話ランタイムの起動
 
-Rust stableで次を実行します。
+Rust stableで、ローカルに用意したAOI独自チェックポイントを指定します。
 
 ```bash
-export AOI_API_KEY="your-provider-api-key"
-export AOI_MODEL="your-chat-completions-model"
-# 互換APIを使う場合のみ変更。既定値は https://api.openai.com/v1
-export AOI_BASE_URL="https://api.openai.com/v1"
+export AOI_MODEL_PATH="./models/aoi-checkpoint.aoi"
 export AOI_REASONING_MODE="auto" # auto / deep / direct
-# 任意: 役割別モデル
-export AOI_ANALYST_MODEL="analysis-model-id"
-export AOI_CRITIC_MODEL="critic-model-id"
-export AOI_REVIEW_MODEL="review-model-id"
-# optional: route semantic extraction and long-term memory through a smaller model
-export AOI_LEARNING_MODEL="small-learning-model-id"
-# 任意: 意味抽出・長期記憶専用の低コストモデル
-export AOI_LEARNING_MODEL="small-learning-model-id"
 cargo run -p aoi-server
 ```
 
@@ -294,7 +281,7 @@ AOIの推論経路を、複雑度に応じて切り替える構成へ拡張し�
 - **auto（既定）**：日本語・英語の複雑度指標、コード記法、質問数、文章量から多段階推論の要否を決定
 - **deep**：全ての依頼でタスク計画・並列分析・統合・反証監査を実行
 
-複雑な依頼では、タスク仕様化の後に主分析・独立チャレンジ・創造的探索の3系統を並列実行し、統合段階で解決策を組み立てます。その後、反証監査と最大2回の修正・再監査を行います。AOI_ANALYST_MODEL、AOI_CRITIC_MODEL、AOI_REVIEW_MODELで役割ごとのモデルを分離できます。意味抽出には任意のAOI_LEARNING_MODELを指定でき、未指定時はAOI_MODELを共有します。UIには意味抽出を含む実際のAPI呼び出し数、並列分析系統数、監査・修正回数を表示します。
+複雑な依頼では、タスク仕様化の後に主分析・独立チャレンジ・創造的探索の3系統を並列実行し、統合段階で解決策を組み立てます。その後、反証監査と最大2回の修正・再監査を行います。役割ごとの分析・反証・探索・統合は同一のAOIローカル重みを異なる内部プロンプトで使用します。外部モデルや役割別APIエンドポイントはありません。UIには意味抽出を含む実際のAPI呼び出し数、並列分析系統数、監査・修正回数を表示します。
 
 起動時の設定例：
 
@@ -303,7 +290,7 @@ export AOI_REASONING_MODE="auto" # auto / deep / direct
 export AOI_REVIEW_MODEL="review-model-id" # optional
 ```
 
-多段階推論は複雑な依頼で推論の抜け・矛盾・要件漏れを見つけやすくする構成です。ただし、同じモデルによる自己レビューは独立検証ではありません。別レビュー用モデルを指定しても、外部情報のファクトチェックやコード実行を代替するものではありません。複雑な依頼では監査結果に応じて6〜10回程度のプロバイダー呼び出し（意味抽出1回を含む）が発生します。3系統の分析は並列実行するため、呼び出し数と逐次レイテンシは一致しませんが、トークン費用は増加します。
+多段階推論は複雑な依頼で推論の抜け・矛盾・要件漏れを見つけやすくする構成です。ただし、同じモデルによる自己レビューは独立検証ではありません。別レビュー用モデルを指定しても、外部情報のファクトチェックやコード実行を代替するものではありません。複雑な依頼では監査結果に応じて6〜10回程度のAOIローカル推論パス（意味抽出1回を含む）が発生します。3系統の分析は並列実行するため、呼び出し数と逐次レイテンシは一致しませんが、トークン費用は増加します。
 
 ユーザー発話の観測記録では、正解・不正解や満足度を推定しません。回答評価も事実の正確性の証明ではなく、ユーザーが示した有用性フィードバックとして扱います。Web UIの評価操作は `POST /api/v1/feedback` に対応しています。
 
@@ -326,7 +313,7 @@ export AOI_REVIEW_MODEL="review-model-id" # optional
 │   │       ├── api.rs
 │   │       ├── cognition.rs
 │   │       ├── learning.rs
-│   │       ├── provider.rs
+│   │       ├── inference.rs
 │   │       ├── reasoning.rs
 │   │       ├── sessions.rs
 │   │       └── main.rs
