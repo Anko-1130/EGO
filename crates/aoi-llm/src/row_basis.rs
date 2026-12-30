@@ -246,6 +246,17 @@ impl SharedRowBasisPack {
         self.matrices.len()
     }
 
+    pub fn input_width(&self, matrix_index: usize) -> Result<usize, RowBasisError> {
+        self.matrices
+            .get(matrix_index)
+            .map(|matrix| matrix.rows)
+            .ok_or(RowBasisError::InvalidMatrixIndex)
+    }
+
+    pub fn output_width(&self) -> usize {
+        self.cols
+    }
+
     pub fn source_rows(&self) -> usize {
         self.source_rows
     }
