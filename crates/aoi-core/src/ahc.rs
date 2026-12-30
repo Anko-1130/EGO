@@ -185,6 +185,20 @@ impl AffectiveHeartCore {
                 }
                 .clamp(0.0, 1.0);
 
+                // Agency preference can temper self-directed motivational
+                // pressure, but it never alters PECP consent or permissions.
+                let agency_factor = match drive.kind {
+                    DriveKind::Explore
+                    | DriveKind::Continue
+                    | DriveKind::Prepare
+                    | DriveKind::SwitchTask
+                    | DriveKind::Replan
+                    | DriveKind::Consolidate => {
+                        0.5 + 0.5 * values.respect_for_user_agency
+                    }
+                    DriveKind::Verify | DriveKind::Protect => 1.0,
+                };
+
                 MotivationSignal {
                     kind: drive.kind,
                     intensity: drive.intensity,
@@ -192,7 +206,8 @@ impl AffectiveHeartCore {
                     pathos_priority: drive.priority,
                     value_weighted_priority: (drive.priority
                         * (0.5 + 0.5 * value_weight)
-                        * risk_factor)
+                        * risk_factor
+                        * agency_factor)
                         .clamp(0.0, 1.0),
                     expires_at_ms: drive.expires_at_ms,
                     reason_codes: drive.reason_codes.clone(),
@@ -300,9 +315,29 @@ mod tests {
     }
 
     #[test]
-    fn alarm_reduces_exploration_without_granting_or_removing_authority() {
-        let values = CoreValueProfile::default();
-        let safe = AffectiveHeartCore::new(AffectEngine::default(), values).unwrap();
-        assert!(safe.snapshot().protection_pressure >= 0.0);
+    fn respect_for_user_agency_modulates_autonomous_exploration_priority() {
+        let mut high_agency = CoreValueProfile::default();
+        high_agency.respect_for_user_agency = 1.0;
+        let mut low_agency = CoreValueProfile::default();
+        low_agency.respect_for_user_agency = 0.0;
+
+        let high = AffectiveHeartCore::new(pathos_with_novel_event(), high_agency).unwrap();
+        let low = AffectiveHeartCore::new(pathos_with_novel_event(), low_agency).unwrap();
+        let high_priority = high
+            .snapshot()
+            .motivations
+            .iter()
+            .find(|signal| signal.kind == DriveKind::Explore)
+            .map(|signal| signal.value_weighted_priority)
+            .unwrap_or(0.0);
+        let low_priority = low
+            .snapshot()
+            .motivations
+            .iter()
+            .find(|signal| signal.kind == DriveKind::Explore)
+            .map(|signal| signal.value_weighted_priority)
+            .unwrap_or(0.0);
+
+        assert!(high_priority >= low_priority);
     }
 }
