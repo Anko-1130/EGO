@@ -3,8 +3,8 @@ use std::collections::VecDeque;
 use std::fmt;
 
 use crate::row_basis::{
-    compress_shared_rows, evaluate_shared_row_pack, DenseMatrix, RowBasisConfig, RowBasisError,
-    SharedRowBasisEvaluation,
+    compress_shared_rows, evaluate_shared_row_pack, AdaptiveProjection, DenseMatrix,
+    RowBasisConfig, RowBasisError, SharedRowBasisEvaluation, SharedRowBasisPack,
 };
 use crate::tensor::Tensor;
 use crate::tokenizer::{BOS_ID, EOS_ID};
@@ -149,6 +149,30 @@ pub struct NativeTransformer {
     layers: Vec<TransformerLayer>,
     final_norm: Tensor,
 }
+/// Counters for an experimental shared-row Transformer forward pass.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SharedRowBasisProjectionStats {
+    pub projection_calls: usize,
+    pub residual_rows_applied: usize,
+    pub residual_macs_applied: usize,
+    pub total_residual_macs: usize,
+    pub priority_rows_scanned: usize,
+    pub sum_of_local_skipped_l2_bounds: f64,
+}
+
+/// Experimental inference view tied to its source FP32 transformer.
+/// Build once and reuse. Do not train/update the source model while this
+/// view is in use. This is not the production quantized server runtime.
+pub struct SharedRowBasisRuntime<'a> {
+    model: &'a NativeTransformer,
+    query: SharedRowBasisPack,
+    key: SharedRowBasisPack,
+    value: SharedRowBasisPack,
+    attention_output: SharedRowBasisPack,
+    gate: SharedRowBasisPack,
+    up: SharedRowBasisPack,
+    down: SharedRowBasisPack,
+}
 
 /// Runtime cache precision is selected independently from on-disk weight precision.
 /// Legacy Q8 snapshots retain INT8 K/V; compact snapshots use packed INT4 K/V.
@@ -243,6 +267,60 @@ impl NativeTransformer {
         Ok(evaluations)
     }
 
+    /// Build reusable cross-layer shared-row packs for experimental inference.
+    /// Compression time and memory are offline preprocessing costs and must be
+    /// benchmarked separately from token generation.
+    pub fn shared_row_basis_runtime(
+        &self,
+        config: RowBasisConfig,
+    ) -> Result<SharedRowBasisRuntime<'_>, ModelError> {
+        let families: [LayerMatrixFamily; 7] = [
+            ("attention.query", |layer| &layer.query),
+            ("attention.key", |layer| &layer.key),
+            ("attention.value", |layer| &layer.value),
+            ("attention.output", |layer| &layer.attention_output),
+            ("ffn.gate", |layer| &layer.gate),
+            ("ffn.up", |layer| &layer.up),
+            ("ffn.down", |layer| &layer.down),
+        ];
+        let mut packs = Vec::with_capacity(families.len());
+        for (_family_name, select) in families {
+            let matrices = self
+                .layers
+                .iter()
+                .map(|layer| {
+                    let tensor = select(layer);
+                    DenseMatrix::new(tensor.rows(), tensor.cols(), tensor.data())
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| ModelError::InvalidConfig(error.to_string()))?;
+            let first_matrix = matrices.first().ok_or_else(|| {
+                ModelError::InvalidConfig("cannot compress an empty Transformer layer family".into())
+            })?;
+            let family_config = RowBasisConfig {
+                residuals_per_row: config.residuals_per_row.min(first_matrix.cols()),
+                ..config
+            };
+            packs.push(
+                compress_shared_rows(&matrices, family_config)
+                    .map_err(|error| ModelError::InvalidConfig(error.to_string()))?,
+            );
+        }
+        let [query, key, value, attention_output, gate, up, down]: [SharedRowBasisPack; 7] =
+            packs.try_into().map_err(|_| {
+                ModelError::InvalidConfig("shared-row projection family count is incomplete".into())
+            })?;
+        Ok(SharedRowBasisRuntime {
+            model: self,
+            query,
+            key,
+            value,
+            attention_output,
+            gate,
+            up,
+            down,
+        })
+    }
     pub fn forward_logits(&self, input_ids: &[u32]) -> Result<Vec<f32>, ModelError> {
         let logits = self.forward(input_ids)?;
         Ok(logits.data())
@@ -499,6 +577,118 @@ impl NativeTransformer {
     }
 }
 
+impl SharedRowBasisRuntime<'_> {
+    fn project_tensor(
+        &self,
+        input: &Tensor,
+        pack: &SharedRowBasisPack,
+        layer_index: usize,
+        error_budget_l2: f64,
+        stats: &mut SharedRowBasisProjectionStats,
+    ) -> Result<Tensor, ModelError> {
+        let input_width = input.cols();
+        let encoded_width = pack
+            .input_width(layer_index)
+            .map_err(|error| ModelError::InvalidConfig(error.to_string()))?;
+        if input_width != encoded_width {
+            return Err(ModelError::InvalidInput(
+                "shared-row projection input width does not match encoded matrix".into(),
+            ));
+        }
+        let output_width = pack.output_width();
+        let source = input.data();
+        let mut output = Vec::with_capacity(input.rows().saturating_mul(output_width));
+        for row in 0..input.rows() {
+            let start = row * input_width;
+            let end = start + input_width;
+            let projection: AdaptiveProjection = pack
+                .project_with_residual_budget(
+                    layer_index,
+                    &source[start..end],
+                    error_budget_l2,
+                )
+                .map_err(|error| ModelError::InvalidInput(error.to_string()))?;
+            output.extend(projection.output);
+            stats.projection_calls += 1;
+            stats.residual_rows_applied += projection.residual_rows_applied;
+            stats.residual_macs_applied += projection.residual_macs_applied;
+            stats.total_residual_macs += projection.total_residual_macs;
+            stats.priority_rows_scanned += projection.priority_rows_ranked;
+            stats.sum_of_local_skipped_l2_bounds += projection.skipped_residual_l2_upper_bound;
+        }
+        Tensor::leaf(output, input.rows(), output_width).map_err(ModelError::Tensor)
+    }
+
+    /// Run an experimental forward pass using shared-row projections.
+    /// The absolute L2 residual budget is applied independently to each token
+    /// and projection matrix. Summed local bounds do not bound final-logit error
+    /// because later attention and nonlinear layers can amplify perturbations.
+    pub fn forward_logits(
+        &self,
+        input_ids: &[u32],
+        error_budget_l2: f64,
+    ) -> Result<(Vec<f32>, SharedRowBasisProjectionStats), ModelError> {
+        if !error_budget_l2.is_finite() || error_budget_l2 < 0.0 {
+            return Err(ModelError::InvalidInput(
+                "shared-row residual budget must be finite and non-negative".into(),
+            ));
+        }
+        let config = &self.model.config;
+        if input_ids.is_empty()
+            || input_ids.len() > config.max_seq_len
+            || input_ids
+                .iter()
+                .any(|id| *id as usize >= config.vocab_size)
+        {
+            return Err(ModelError::InvalidInput(
+                "input token sequence is empty, too long or outside vocabulary".into(),
+            ));
+        }
+        let ids: Vec<usize> = input_ids.iter().map(|id| *id as usize).collect();
+        let head_dim = config.hidden_size / config.num_heads;
+        let mut hidden = Tensor::embedding(&ids, &self.model.token_embedding)?;
+        let mut stats = SharedRowBasisProjectionStats::default();
+
+        for (layer_index, layer) in self.model.layers.iter().enumerate() {
+            let normalized = hidden.rms_norm(&layer.attention_norm, config.rms_norm_epsilon)?;
+            let query = self.project_tensor(&normalized, &self.query, layer_index, error_budget_l2, &mut stats)?;
+            let key = self.project_tensor(&normalized, &self.key, layer_index, error_budget_l2, &mut stats)?;
+            let value = self.project_tensor(&normalized, &self.value, layer_index, error_budget_l2, &mut stats)?;
+            let mut attended: Option<Tensor> = None;
+            for head in 0..config.num_heads {
+                let start = head * head_dim;
+                let end = start + head_dim;
+                let q = query.slice_cols(start, end)?.rope(0)?;
+                let k = key.slice_cols(start, end)?.rope(0)?;
+                let v = value.slice_cols(start, end)?;
+                let scores = q
+                    .matmul(&k.transpose()?)?
+                    .scale(1.0 / (head_dim as f32).sqrt())?;
+                let probabilities = scores.causal_softmax()?;
+                let head_output = probabilities.matmul(&v)?;
+                attended = Some(match attended {
+                    Some(previous) => Tensor::concat_cols(&previous, &head_output)?,
+                    None => head_output,
+                });
+            }
+            let attended = attended.ok_or_else(|| {
+                ModelError::InvalidConfig("model has no attention heads".into())
+            })?;
+            let attention_output = self.project_tensor(&attended, &self.attention_output, layer_index, error_budget_l2, &mut stats)?;
+            hidden = hidden.add(&attention_output)?;
+
+            let normalized = hidden.rms_norm(&layer.mlp_norm, config.rms_norm_epsilon)?;
+            let gate = self.project_tensor(&normalized, &self.gate, layer_index, error_budget_l2, &mut stats)?;
+            let up = self.project_tensor(&normalized, &self.up, layer_index, error_budget_l2, &mut stats)?;
+            let feed_forward_input = gate.silu()?.mul(&up)?;
+            let feed_forward = self.project_tensor(&feed_forward_input, &self.down, layer_index, error_budget_l2, &mut stats)?;
+            hidden = hidden.add(&feed_forward)?;
+        }
+        let normalized = hidden.rms_norm(&self.model.final_norm, config.rms_norm_epsilon)?;
+        let logits = normalized.matmul(&self.model.token_embedding.transpose()?)?;
+        Ok((logits.data(), stats))
+    }
+}
 /// Per-token K/V vector. INT4 uses symmetric signed nibbles with one FP32
 /// scale per vector; two values share one byte. The final high nibble is zero
 /// for odd hidden dimensions.
