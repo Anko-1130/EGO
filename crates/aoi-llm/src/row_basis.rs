@@ -590,9 +590,9 @@ pub fn compress_shared_rows(
         .map(|matrix| vec![0usize; matrix.rows])
         .collect();
     let mut global_row_index = 0usize;
-    for (matrix_index, matrix) in matrices.iter().enumerate() {
-        for row_index in 0..matrix.rows {
-            assignments_by_matrix[matrix_index][row_index] = assignments[global_row_index];
+    for matrix_assignments in &mut assignments_by_matrix {
+        for assignment in matrix_assignments {
+            *assignment = assignments[global_row_index];
             global_row_index += 1;
         }
     }
