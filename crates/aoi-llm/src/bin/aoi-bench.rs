@@ -83,7 +83,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("checkpoint_bytes={checkpoint_bytes}");
     println!("quantized_weight_bytes={}", model.weight_storage_bytes());
     println!("checkpoint_load_ms={checkpoint_load_ms:.3}");
-    println!("inference_weights=INT8");
+    println!("inference_weights={}", model.quantization_profile());
+    println!(
+        "kv_cache_bytes_per_token={}",
+        model.kv_cache_bytes_per_token()
+    );
     println!("prompt_tokens={}", prompt_ids.len());
     println!("iterations={iterations}");
     println!("generated_tokens={generated_tokens}");
