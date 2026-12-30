@@ -31,13 +31,13 @@ fn retain_relations_with_available_concepts(
     relations: &mut Vec<RelationEvidence>,
     is_existing_concept: impl Fn(&str) -> bool,
 ) {
-    let local_concepts: BTreeSet<&str> =
-        concepts.iter().map(|concept| concept.name.as_str()).collect();
+    let local_concepts: BTreeSet<&str> = concepts
+        .iter()
+        .map(|concept| concept.name.as_str())
+        .collect();
     relations.retain(|relation| {
-        (local_concepts.contains(relation.from.as_str())
-            || is_existing_concept(&relation.from))
-            && (local_concepts.contains(relation.to.as_str())
-                || is_existing_concept(&relation.to))
+        (local_concepts.contains(relation.from.as_str()) || is_existing_concept(&relation.from))
+            && (local_concepts.contains(relation.to.as_str()) || is_existing_concept(&relation.to))
     });
 }
 
