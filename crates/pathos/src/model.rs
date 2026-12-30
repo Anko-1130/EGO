@@ -189,6 +189,10 @@ pub enum ReasonCode {
     PositiveExpectation,
     NegativeExpectation,
     VerificationPressure,
+    FearSignal,
+    MoralRepair,
+    InjusticeSignal,
+    CareSignal,
 }
 
 /// Explainable interactions among simultaneously active affect channels.
@@ -207,6 +211,8 @@ pub struct AffectState {
     /// Brain-inspired regulatory and gain-control state used by appraisal and drives.
     pub neuro: crate::NeuroState,
     pub dimensions: AffectDimensions,
+    /// Evidence-grounded human affect and long-term relational state.
+    pub human_affect: crate::human_affect::HumanAffectState,
     /// Fast event response. Decays quickly when no new evidence arrives.
     pub phasic: EmotionChannels,
     /// Sustained response to ongoing situations. Relaxes towards mood baseline.
@@ -224,6 +230,7 @@ impl Default for AffectState {
         Self {
             neuro: crate::NeuroState::default(),
             dimensions: AffectDimensions::resting(),
+            human_affect: crate::human_affect::HumanAffectState::default(),
             phasic: EmotionChannels::ZERO,
             episode: EmotionChannels::ZERO,
             mood_baseline: EmotionChannels::ZERO,

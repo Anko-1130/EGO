@@ -97,9 +97,9 @@ impl DriveArbitrator {
     }
 
     pub fn arbitrate(&mut self, drives: &[Drive], now_ms: u64) -> ArbitrationResult {
-        let mut scores: Vec<DriveScore> = Vec::with_capacity(8);
+        let mut scores: Vec<DriveScore> = Vec::with_capacity(10);
 
-        // DriveKind is a closed eight-value enum. Keep only the strongest
+        // DriveKind is a closed ten-value enum. Keep only the strongest
         // unexpired instance of each kind, even if a caller supplies duplicates.
         for drive in drives {
             if drive.expires_at_ms <= now_ms {
@@ -294,6 +294,8 @@ fn is_action_drive(kind: DriveKind) -> bool {
             | DriveKind::SwitchTask
             | DriveKind::Replan
             | DriveKind::Consolidate
+            | DriveKind::Repair
+            | DriveKind::Care
     )
 }
 
@@ -307,6 +309,8 @@ fn tie_rank(kind: DriveKind) -> u8 {
         DriveKind::Continue => 5,
         DriveKind::SwitchTask => 6,
         DriveKind::Consolidate => 7,
+        DriveKind::Repair => 8,
+        DriveKind::Care => 9,
     }
 }
 
@@ -539,5 +543,51 @@ mod tests {
 
         assert_eq!(result.primary, None);
         assert!(result.switched);
+    }
+
+    #[test]
+    fn repair_and_care_are_ordinary_planning_intents_not_safety_guards() {
+        let mut arbitrator = DriveArbitrator::default();
+        let result = arbitrator.arbitrate(
+            &[
+                drive(DriveKind::Repair, 0.9, 0.738, 10_000),
+                drive(DriveKind::Care, 0.8, 0.40, 10_000),
+            ],
+            100,
+        );
+
+        assert_eq!(result.primary, Some(DriveKind::Repair));
+        assert!(result
+            .selected
+            .iter()
+            .all(|item| item.role == ArbitrationRole::Primary));
+        assert!(!result
+            .selected
+            .iter()
+            .any(|item| matches!(item.kind, DriveKind::Protect | DriveKind::Verify)));
+    }
+
+    #[test]
+    fn repair_and_care_participate_in_deterministic_hysteresis() {
+        let mut arbitrator = DriveArbitrator::default();
+        arbitrator.arbitrate(&[drive(DriveKind::Repair, 0.8, 0.60, 10_000)], 100);
+        let held = arbitrator.arbitrate(
+            &[
+                drive(DriveKind::Repair, 0.8, 0.60, 10_000),
+                drive(DriveKind::Care, 0.7, 0.52, 10_000),
+            ],
+            200,
+        );
+        assert_eq!(held.primary, Some(DriveKind::Repair));
+
+        let switched = arbitrator.arbitrate(
+            &[
+                drive(DriveKind::Repair, 0.5, 0.30, 10_000),
+                drive(DriveKind::Care, 0.95, 0.90, 10_000),
+            ],
+            300,
+        );
+        assert_eq!(switched.primary, Some(DriveKind::Care));
+        assert!(switched.switched);
     }
 }

@@ -1,4 +1,4 @@
-use pathos::{AffectEvent, AppraisalContext};
+use pathos::{AffectEvent, AppraisalContext, HumanAffectEvidence};
 
 use crate::core::{CoreError, ExperienceProcessResult, PecpCore};
 use crate::executor::{
@@ -131,6 +131,18 @@ where
         input: ExperienceInput,
     ) -> Result<ExperienceProcessResult, CoreError> {
         self.cognitive.process_experience(input)
+    }
+
+    /// Submit explicitly assessed moral and relational context to PECP.
+    /// The evidence is journaled and will be replayed with the experience;
+    /// it does not grant permission to execute any operation.
+    pub fn process_experience_with_human_evidence(
+        &mut self,
+        input: ExperienceInput,
+        evidence: HumanAffectEvidence,
+    ) -> Result<ExperienceProcessResult, CoreError> {
+        self.cognitive
+            .process_experience_with_human_evidence(input, evidence)
     }
 
     /// One route from intent to real execution and then to memory/self-evaluation.

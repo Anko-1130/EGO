@@ -153,14 +153,15 @@ impl MemoryAccessController {
         if pending.owner_id != owner_id {
             return Err(MemoryAccessError::OwnerMismatch);
         }
-        if now_ms > pending.expires_by_ms {
-            self.pending_challenge = None;
-            return Err(MemoryAccessError::ChallengeExpired);
-        }
+        // Consume only after the challenge ID and owner binding are verified.
+        // An expired matching challenge is still consumed, preserving one-time use.
         let challenge = self
             .pending_challenge
             .take()
             .ok_or(MemoryAccessError::ChallengeMissing)?;
+        if now_ms > challenge.expires_by_ms {
+            return Err(MemoryAccessError::ChallengeExpired);
+        }
         let expires_by_ms = now_ms.saturating_add(lifetime_ms);
         self.active_grant = Some(ActiveGrant {
             grant_id: challenge.challenge_id,

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::inference::{InferenceError, LocalLanguageModel};
+use pathos::{HumanAffectEvidence, MoralAffectEvidence, RelationalAffectEvidence};
 use pecp::{MemoryAccessAction, MemoryAccessPermit};
 
 pub(crate) const MEMORY_OWNER_ID: &str = "aoi-local-owner";
@@ -42,6 +43,33 @@ const EXTRACTION_PROMPT: &str = r#"あなたはAOIの継続学習アダプター
     "social_evidence_confidence": 0.0,
     "interaction_relevance": 0.0
   },
+  "human_affect": {
+    "moral": {
+      "self_responsibility": 0.0,
+      "external_agent_attribution": 0.0,
+      "norm_violation_confidence": 0.0,
+      "injustice_confidence": 0.0,
+      "impact_severity": 0.0,
+      "repairability": 0.0,
+      "evidence_confidence": 0.0,
+      "evidence_quote": ""
+    },
+    "relational": {
+      "reliability": 0.0,
+      "behavioral_consistency": 0.0,
+      "transparency": 0.0,
+      "boundary_respect": 0.0,
+      "evidence_confidence": 0.0,
+      "welfare_salience": 0.0,
+      "care_commitment": 0.0,
+      "autonomy_respect": 0.0,
+      "shared_history_depth": 0.0,
+      "longitudinal_consistency": 0.0,
+      "mutuality_confidence": 0.0,
+      "relationship_continuity": 0.0,
+      "evidence_quote": ""
+    }
+  },
   "memories": [
     {
       "key": "安定した小文字の識別キー",
@@ -60,6 +88,12 @@ const EXTRACTION_PROMPT: &str = r#"あなたはAOIの継続学習アダプター
 - domain_tagsは発話の実際の主題を表す。曖昧な場合は空配列にする。
 - signalsは発話の文脈を表す0〜1の推定値。実際に観測されていない成功・失敗・結果・真偽・危険性は捏造しない。ユーザーの質問を失敗や不満と決めつけない。明確な進捗・障害・緊急性が読み取れない場合は低い値にする。
 - 社会情緒の5項目は、発話に明確な根拠がある場合だけ評価する。observed_distressは本人または明示的に言及された相手の苦痛表現、vulnerabilityは文面に明示された脆弱な状況、consequence_severityは実際に述べられた影響の重大さ、social_evidence_confidenceはその表現を正しく読み取れた確かさ、interaction_relevanceは現在の返答に関係する度合いを表す。短い発話、ぶっきらぼうな文体、単なる否定、技術的な障害だけから苦痛・脆弱性を推測しない。根拠がなければ必ずすべて0にする。これらは相手の内面を断定する値ではなく、返答の配慮度を調整する弱い手掛かりである。
+- human_affectは、PATHOSの5つの情動信号へ渡す明示的証拠だけを抽出する。根拠がなければmoralとrelationalは必ずnullにする。値だけから感情・責任・相手の内面を推定しない。
+- moralは、AOI自身の明確な責任根拠(self_responsibility)と、外部主体に明確に帰属する不公正(external_agent_attribution / injustice_confidence)を分離する。norm_violation_confidence、impact_severity、repairability、evidence_confidenceも0〜1で出す。利用者の非難や断定だけを客観的な責任確定として扱わず、疑い・未検証なら値を下げる。moral.evidence_quoteは最新発話から完全一致する連続引用でなければならない。
+- relationalは、観察された行動の信頼性(reliability)、独立した行動の一貫性(behavioral_consistency)、透明性(transparency)、境界線の尊重(boundary_respect)、相手の福利の重要性(welfare_salience)、継続的なケア志向(care_commitment)、自律性の尊重(autonomy_respect)、共有履歴(shared_history_depth)、長期的な一貫性(longitudinal_consistency)、相互性(mutuality_confidence)、関係継続性(relationship_continuity)、根拠の確かさ(evidence_confidence)を分けて評価する。
+- praise、礼儀、感謝の一言、単発の親切、長い会話だけからtrust・love・attachmentを生成しない。trustには行動実績、loveには福利を尊重する継続的なケア根拠、attachmentには複数時点の履歴と継続性の明示的根拠が必要。愛着は信頼や愛情と同一視しない。
+- relational.evidence_quoteも最新発話からの完全一致引用を必須とする。shared_history_depth、longitudinal_consistency、mutuality_confidence、relationship_continuityは複数回・長期の関係が文面に明確に示されない限り必ず0にする。
+- すべてのhuman_affect数値は有限な0〜1。値が少しでも曖昧なら該当項目を0にする。引用が取れない場合や根拠が足りない場合はオブジェクト全体をnullにする。
 - memoriesには、今後の会話で再利用価値のある安定した好み、長期目標、継続中プロジェクトの仕様・決定、ユーザーが教えた知識・定義、明示的な訂正だけを最大8件抽出する。
 - 一度聞いただけで保持する価値がある情報は、明示されていれば原子的に記憶する。単なる質問、雑談、推測、AI自身が作った説明、仮説、未確定の提案は記憶しない。
 - explicitly_statedは、内容が最新のユーザー発話に明確に書かれている場合だけtrueにする。evidence_quoteには根拠となる短い連続引用を元発話から完全一致で転記する。引用が取れない場合は記憶候補を出さない。
@@ -203,12 +237,172 @@ impl DialogueSignals {
     }
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DialogueMoralEvidence {
+    #[serde(default)]
+    pub self_responsibility: f32,
+    #[serde(default)]
+    pub external_agent_attribution: f32,
+    #[serde(default)]
+    pub norm_violation_confidence: f32,
+    #[serde(default)]
+    pub injustice_confidence: f32,
+    #[serde(default)]
+    pub impact_severity: f32,
+    #[serde(default)]
+    pub repairability: f32,
+    #[serde(default)]
+    pub evidence_confidence: f32,
+    #[serde(default)]
+    pub evidence_quote: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DialogueRelationalEvidence {
+    #[serde(default)]
+    pub reliability: f32,
+    #[serde(default)]
+    pub behavioral_consistency: f32,
+    #[serde(default)]
+    pub transparency: f32,
+    #[serde(default)]
+    pub boundary_respect: f32,
+    #[serde(default)]
+    pub evidence_confidence: f32,
+    #[serde(default)]
+    pub welfare_salience: f32,
+    #[serde(default)]
+    pub care_commitment: f32,
+    #[serde(default)]
+    pub autonomy_respect: f32,
+    #[serde(default)]
+    pub shared_history_depth: f32,
+    #[serde(default)]
+    pub longitudinal_consistency: f32,
+    #[serde(default)]
+    pub mutuality_confidence: f32,
+    #[serde(default)]
+    pub relationship_continuity: f32,
+    #[serde(default)]
+    pub evidence_quote: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DialogueHumanAffectEvidence {
+    #[serde(default)]
+    pub moral: Option<DialogueMoralEvidence>,
+    #[serde(default)]
+    pub relational: Option<DialogueRelationalEvidence>,
+}
+
+impl DialogueHumanAffectEvidence {
+    /// Convert only evidence that is bounded and directly anchored in the
+    /// latest user message. Invalid or unsupported extraction is neutral.
+    pub fn validated_for_message(&self, source_message: &str) -> HumanAffectEvidence {
+        let quote_is_anchored = |quote: &str| {
+            let quote = quote.trim();
+            !quote.is_empty()
+                && quote.len() <= 240
+                && !quote.chars().any(char::is_control)
+                && source_message.contains(quote)
+        };
+        let values_are_bounded = |values: &[f32]| {
+            values
+                .iter()
+                .all(|value| value.is_finite() && (0.0..=1.0).contains(value))
+        };
+
+        let moral = self.moral.as_ref().and_then(|item| {
+            let values = [
+                item.self_responsibility,
+                item.external_agent_attribution,
+                item.norm_violation_confidence,
+                item.injustice_confidence,
+                item.impact_severity,
+                item.repairability,
+                item.evidence_confidence,
+            ];
+            (quote_is_anchored(&item.evidence_quote)
+                && values_are_bounded(&values)
+                && item.evidence_confidence >= 0.75
+                && (item.self_responsibility * item.norm_violation_confidence >= 0.25
+                    || item.external_agent_attribution * item.injustice_confidence >= 0.25))
+                .then_some(MoralAffectEvidence {
+                    self_responsibility: item.self_responsibility,
+                    external_agent_attribution: item.external_agent_attribution,
+                    norm_violation_confidence: item.norm_violation_confidence,
+                    injustice_confidence: item.injustice_confidence,
+                    impact_severity: item.impact_severity,
+                    repairability: item.repairability,
+                    evidence_confidence: item.evidence_confidence,
+                })
+        });
+
+        let relational = self.relational.as_ref().and_then(|item| {
+            let values = [
+                item.reliability,
+                item.behavioral_consistency,
+                item.transparency,
+                item.boundary_respect,
+                item.evidence_confidence,
+                item.welfare_salience,
+                item.care_commitment,
+                item.autonomy_respect,
+                item.shared_history_depth,
+                item.longitudinal_consistency,
+                item.mutuality_confidence,
+                item.relationship_continuity,
+            ];
+            let trust_basis = item.reliability
+                * item.behavioral_consistency
+                * item.transparency
+                * item.boundary_respect;
+            let care_basis = item.welfare_salience * item.care_commitment * item.autonomy_respect;
+            let attachment_basis = item.shared_history_depth
+                * item.longitudinal_consistency
+                * item.mutuality_confidence
+                * item.relationship_continuity
+                * item.boundary_respect;
+            (quote_is_anchored(&item.evidence_quote)
+                && values_are_bounded(&values)
+                && item.evidence_confidence >= 0.75
+                && (trust_basis >= 0.20 || care_basis >= 0.20 || attachment_basis >= 0.20))
+                .then_some(RelationalAffectEvidence {
+                    reliability: item.reliability,
+                    behavioral_consistency: item.behavioral_consistency,
+                    transparency: item.transparency,
+                    boundary_respect: item.boundary_respect,
+                    evidence_confidence: item.evidence_confidence,
+                    welfare_salience: item.welfare_salience,
+                    care_commitment: item.care_commitment,
+                    autonomy_respect: item.autonomy_respect,
+                    shared_history_depth: item.shared_history_depth,
+                    longitudinal_consistency: item.longitudinal_consistency,
+                    mutuality_confidence: item.mutuality_confidence,
+                    relationship_continuity: item.relationship_continuity,
+                })
+        });
+
+        let evidence = HumanAffectEvidence { moral, relational };
+        if evidence.validate().is_ok() {
+            evidence
+        } else {
+            HumanAffectEvidence::default()
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DialogueLearning {
     #[serde(default)]
     pub domain_tags: Vec<String>,
     pub signals: DialogueSignals,
+    #[serde(default)]
+    pub human_affect: DialogueHumanAffectEvidence,
     #[serde(default)]
     pub memories: Vec<MemoryCandidate>,
 }
@@ -218,6 +412,7 @@ impl DialogueLearning {
         Self {
             domain_tags: vec!["dialogue".into()],
             signals: DialogueSignals::default(),
+            human_affect: DialogueHumanAffectEvidence::default(),
             memories: Vec::new(),
         }
     }
@@ -229,6 +424,10 @@ impl DialogueLearning {
             self.domain_tags.push("dialogue".into());
         }
         self.memories.truncate(MAX_CANDIDATES_PER_TURN);
+    }
+
+    pub fn human_affect_evidence(&self, source_message: &str) -> HumanAffectEvidence {
+        self.human_affect.validated_for_message(source_message)
     }
 }
 
@@ -953,5 +1152,132 @@ mod tests {
         );
         assert_eq!(store.len(), 0);
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn legacy_dialogue_learning_without_human_affect_deserializes_neutrally() {
+        let value = serde_json::json!({
+            "signals": {
+                "novelty": 0.1,
+                "goal_relevance": 0.5,
+                "information_gain": 0.2,
+                "uncertainty": 0.4,
+                "urgency": 0.0,
+                "progress": 0.0,
+                "obstruction": 0.0,
+                "controllability": 0.8,
+                "learnability": 0.7,
+                "information_gap": 0.3,
+                "learning_progress": 0.1,
+                "task_value": 0.6
+            }
+        });
+        let restored: DialogueLearning = serde_json::from_value(value).unwrap();
+        assert!(restored.human_affect.moral.is_none());
+        assert!(restored.human_affect.relational.is_none());
+        assert_eq!(
+            restored.human_affect_evidence("ordinary dialogue"),
+            HumanAffectEvidence::default()
+        );
+    }
+
+    #[test]
+    fn human_affect_requires_an_exact_source_quote_and_high_confidence() {
+        let source = "AOIが誤った計算を提示し、修正が必要になった。";
+        let evidence = DialogueHumanAffectEvidence {
+            moral: Some(DialogueMoralEvidence {
+                self_responsibility: 0.9,
+                external_agent_attribution: 0.0,
+                norm_violation_confidence: 0.9,
+                injustice_confidence: 0.0,
+                impact_severity: 0.8,
+                repairability: 0.9,
+                evidence_confidence: 0.95,
+                evidence_quote: "AOIが誤った計算を提示".into(),
+            }),
+            relational: None,
+        };
+        let accepted = evidence.validated_for_message(source);
+        assert!(accepted.moral.is_some());
+        assert!(accepted.relational.is_none());
+
+        let mut unanchored = evidence.clone();
+        unanchored.moral.as_mut().unwrap().evidence_quote = "根拠のない引用".into();
+        assert_eq!(
+            unanchored.validated_for_message(source),
+            HumanAffectEvidence::default()
+        );
+
+        let mut low_confidence = evidence;
+        low_confidence.moral.as_mut().unwrap().evidence_confidence = 0.4;
+        assert_eq!(
+            low_confidence.validated_for_message(source),
+            HumanAffectEvidence::default()
+        );
+    }
+
+    #[test]
+    fn relational_evidence_keeps_trust_love_and_attachment_separate() {
+        let source = "AOIはこれまで複数回、根拠を確認してから回答し、誤りの訂正も継続してきた。";
+        let evidence = DialogueHumanAffectEvidence {
+            moral: None,
+            relational: Some(DialogueRelationalEvidence {
+                reliability: 0.9,
+                behavioral_consistency: 0.9,
+                transparency: 0.9,
+                boundary_respect: 1.0,
+                evidence_confidence: 0.9,
+                welfare_salience: 0.8,
+                care_commitment: 0.9,
+                autonomy_respect: 1.0,
+                shared_history_depth: 0.8,
+                longitudinal_consistency: 0.8,
+                mutuality_confidence: 0.8,
+                relationship_continuity: 0.8,
+                evidence_quote: source.into(),
+            }),
+        };
+        let accepted = evidence.validated_for_message(source);
+        let relational = accepted.relational.unwrap();
+        assert!(relational.reliability > 0.8);
+        assert!(relational.care_commitment > 0.8);
+        assert!(relational.shared_history_depth > 0.7);
+
+        let one_off_source = "AOIの回答は参考になった。";
+        let mut one_off = evidence;
+        one_off.relational.as_mut().unwrap().evidence_quote = one_off_source.into();
+        one_off.relational.as_mut().unwrap().shared_history_depth = 0.0;
+        one_off
+            .relational
+            .as_mut()
+            .unwrap()
+            .longitudinal_consistency = 0.0;
+        one_off.relational.as_mut().unwrap().mutuality_confidence = 0.0;
+        one_off.relational.as_mut().unwrap().relationship_continuity = 0.0;
+        let single = one_off
+            .validated_for_message(one_off_source)
+            .relational
+            .unwrap();
+        assert!(single.reliability > 0.8);
+        assert_eq!(single.shared_history_depth, 0.0);
+        assert_eq!(single.longitudinal_consistency, 0.0);
+    }
+
+    #[test]
+    fn out_of_range_or_non_finite_human_affect_is_discarded() {
+        let source = "AOIは複数回、根拠を確認して回答した。";
+        let evidence = DialogueHumanAffectEvidence {
+            moral: None,
+            relational: Some(DialogueRelationalEvidence {
+                reliability: f32::NAN,
+                evidence_confidence: 0.95,
+                evidence_quote: source.into(),
+                ..DialogueRelationalEvidence::default()
+            }),
+        };
+        assert_eq!(
+            evidence.validated_for_message(source),
+            HumanAffectEvidence::default()
+        );
     }
 }

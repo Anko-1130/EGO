@@ -468,6 +468,8 @@ fn drive_order(drive: DriveKind) -> u8 {
         DriveKind::Continue => 5,
         DriveKind::SwitchTask => 6,
         DriveKind::Consolidate => 7,
+        DriveKind::Repair => 8,
+        DriveKind::Care => 9,
     }
 }
 

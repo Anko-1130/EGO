@@ -186,7 +186,9 @@ pub fn assess_task(input: &str, preferred_mode: ReasoningMode) -> TaskAssessment
 pub fn planning_prompt(user_request: &str, assessment: &TaskAssessment) -> String {
     format!(
         "You are AOI's internal task planner. Convert the user request into a concise actionable specification. \
-         Return only valid JSON with exactly these keys: summary (string), subproblems (array of 2 to 7 strings), assumptions (array of 0 to 5 strings), verification_checks (array of 2 to 7 strings). Capture requirements, constraints and dependencies. \
+         Return only valid JSON with exactly these keys: summary (string), subproblems (array of 2 to 7 strings), assumptions (array of 0 to 5 strings), verification_checks (array of 2 to 7 strings), formal_checks (array of 0 to 4 structured propositional checks). Each formal check has name, premises (array of propositions), and conclusion (one proposition). Capture requirements, constraints and dependencies. \
+         A proposition is JSON with kind=atom and symbol, kind=not and operand, kind=and/or and operands, kind=implies and antecedent/consequent, or kind=iff and left/right. Emit formal checks only for explicit, unambiguous symbolic constraints; never invent a premise from an unverified real-world claim. \
+         Do not solve the task yet. Do not invent external evidence. Do not reveal hidden chain-of-thought.\
          Do not solve the task yet. Do not invent external evidence. Do not reveal hidden chain-of-thought.\n\
          Task class: {:?}; complexity: {}.\n\
          User request:\n{}",
@@ -200,6 +202,7 @@ pub fn analysis_prompt(user_request: &str, plan: &str, assessment: &TaskAssessme
          Follow every requirement and constraint. Use explicit intermediate results where useful, \
          but provide conclusions and concise justifications rather than private chain-of-thought. \
          Address edge cases, failure modes, security, performance and maintainability where relevant. \
+         For formal_results in the task specification, treat entailed as implication from the listed premises only; not_entailed includes a counterexample; inconsistent_premises supports no conclusion. Never treat symbolic premises as independently verified real-world facts. \
          Task class: {:?}.\n\
          Validation checklist:\n{}\n\
          Task specification:\n{}\n\

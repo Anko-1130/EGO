@@ -39,6 +39,16 @@ pub struct ReasoningControl {
     pub attention_precision: f32,
     /// Error in PATHOS's forecast of its own predictive accuracy.
     pub self_model_error: f32,
+    pub calibration_brier_score: f32,
+    pub expected_calibration_error: f32,
+    pub fear: f32,
+    pub guilt: f32,
+    pub anger: f32,
+    pub love: f32,
+    pub trust: f32,
+    pub attachment: f32,
+    pub repair: f32,
+    pub care: f32,
 }
 
 fn drive_strength(drives: &[pathos::Drive], kind: DriveKind) -> f32 {
@@ -231,6 +241,7 @@ pub fn build_system_prompt(
         * memory_coverage
         * (1.0 - hippocampus.reconsolidation_error * 0.5))
         .clamp(0.0, 1.0);
+    let human_channels = snapshot.state.human_affect.effective_channels();
     let reasoning_control = ReasoningControl {
         exploration: drive_strength(&snapshot.drives, DriveKind::Explore),
         verification: drive_strength(&snapshot.drives, DriveKind::Verify),
@@ -246,6 +257,16 @@ pub fn build_system_prompt(
         cognitive_load: neuro.homeostasis.cognitive_load,
         attention_precision: neuro.modulators.attention_precision,
         self_model_error: neuro.predictive.self_model.absolute_error,
+        calibration_brier_score: assessment.brier_score,
+        expected_calibration_error: assessment.expected_calibration_error,
+        fear: human_channels.fear,
+        guilt: human_channels.guilt,
+        anger: human_channels.anger,
+        love: human_channels.love,
+        trust: human_channels.trust,
+        attachment: snapshot.state.human_affect.attachment.strength,
+        repair: drive_strength(&snapshot.drives, DriveKind::Repair),
+        care: drive_strength(&snapshot.drives, DriveKind::Care),
     };
 
     let drives = snapshot

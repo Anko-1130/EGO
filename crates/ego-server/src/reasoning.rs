@@ -1,9 +1,10 @@
 use aoi_llm::{
-    analysis_prompt as native_analysis_prompt, assess_task,
+    analysis_prompt as native_analysis_prompt, assess_task, check_entailment,
     planning_prompt as native_planning_prompt, synthesis_prompt as native_synthesis_prompt,
-    ReasoningMode as NativeReasoningMode,
+    EntailmentStatus, Proposition, ReasoningMode as NativeReasoningMode, MAX_LOGIC_PREMISES,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use crate::cognition::ReasoningControl;
 use crate::inference::{InferenceError, LocalLanguageModel};
@@ -63,6 +64,8 @@ pub struct ReasoningTelemetry {
     pub prediction_error_pressure: f32,
     pub memory_confidence: f32,
     pub self_model_error: f32,
+    pub calibration_brier_score: f32,
+    pub expected_calibration_error: f32,
     pub plan_valid: bool,
     pub parallel_analysis: bool,
     pub analysis_tracks: u8,
@@ -74,6 +77,23 @@ pub struct ReasoningTelemetry {
     pub review_status: &'static str,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FormalLogicCheck {
+    name: String,
+    premises: Vec<Proposition>,
+    conclusion: Proposition,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct FormalLogicResult {
+    name: String,
+    status: EntailmentStatus,
+    atoms: Vec<String>,
+    assignments_examined: u32,
+    counterexample: Option<BTreeMap<String, bool>>,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct TaskPlan {
@@ -81,6 +101,11 @@ struct TaskPlan {
     subproblems: Vec<String>,
     assumptions: Vec<String>,
     verification_checks: Vec<String>,
+    #[serde(default)]
+    formal_checks: Vec<FormalLogicCheck>,
+    /// Results are recomputed locally; any model-supplied values are overwritten.
+    #[serde(default)]
+    formal_results: Vec<FormalLogicResult>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -135,8 +160,9 @@ pub async fn generate(
     }
 
     let plan_prompt = format!(
-        "{system_prompt}\n\n{}",
-        native_planning_prompt(user_message, &assessment)
+        "{system_prompt}\n\n{}\n\n{}",
+        native_planning_prompt(user_message, &assessment),
+        "FORMAL LOGIC CHECKS: When the request contains a small, explicit set of propositional premises and a conclusion, you may emit up to four formal_checks. Each check must include a short name, premises, and conclusion using only the supported proposition AST (atom, not, and, or, implies, iff). Do not invent premises or convert uncertain natural-language claims into established facts. Leave formal_checks empty when the request is not explicitly formalizable. Never emit a verdict as fact; local code recomputes all results."
     );
     let raw_plan = model
         .complete_with_options(&plan_prompt, history, user_message, PLAN_TOKENS, 0.1)
@@ -332,6 +358,8 @@ pub async fn generate(
             prediction_error_pressure: control.prediction_error,
             memory_confidence: control.memory_confidence,
             self_model_error: control.self_model_error,
+            calibration_brier_score: control.calibration_brier_score,
+            expected_calibration_error: control.expected_calibration_error,
             plan_valid,
             parallel_analysis: true,
             analysis_tracks: tracks,
@@ -364,6 +392,8 @@ fn direct_telemetry(score: u8, control: ReasoningControl) -> ReasoningTelemetry 
         prediction_error_pressure: control.prediction_error,
         memory_confidence: control.memory_confidence,
         self_model_error: control.self_model_error,
+        calibration_brier_score: control.calibration_brier_score,
+        expected_calibration_error: control.expected_calibration_error,
         plan_valid: false,
         parallel_analysis: false,
         analysis_tracks: 0,
@@ -399,6 +429,16 @@ fn bounded_control(control: ReasoningControl) -> ReasoningControl {
         cognitive_load: bounded(control.cognitive_load),
         attention_precision: bounded(control.attention_precision),
         self_model_error: bounded(control.self_model_error),
+        calibration_brier_score: bounded(control.calibration_brier_score),
+        expected_calibration_error: bounded(control.expected_calibration_error),
+        fear: bounded(control.fear),
+        guilt: bounded(control.guilt),
+        anger: bounded(control.anger),
+        love: bounded(control.love),
+        trust: bounded(control.trust),
+        attachment: bounded(control.attachment),
+        repair: bounded(control.repair),
+        care: bounded(control.care),
     }
 }
 
@@ -412,6 +452,11 @@ fn drive_requests_deliberation(control: ReasoningControl) -> bool {
         || control.self_monitoring_need >= 0.62
         || control.prediction_error >= 0.48
         || control.self_model_error >= 0.48
+        || control.calibration_brier_score >= 0.45
+        || control.expected_calibration_error >= 0.45
+        || control.fear >= 0.55
+        || control.anger >= 0.55
+        || control.repair >= 0.50
         || (control.memory_confidence < 0.20 && control.cognitive_load >= 0.35)
 }
 
@@ -423,6 +468,11 @@ fn selected_review_budget(control: ReasoningControl) -> u8 {
         || control.self_monitoring_need >= 0.78
         || control.prediction_error >= 0.72
         || control.self_model_error >= 0.70
+        || control.calibration_brier_score >= 0.65
+        || control.expected_calibration_error >= 0.65
+        || control.fear >= 0.72
+        || control.anger >= 0.72
+        || control.repair >= 0.70
     {
         MAX_REVIEW_ROUNDS
     } else {
@@ -514,12 +564,19 @@ pub fn complexity_score(text: &str) -> u8 {
 
 fn parse_plan(raw: &str) -> Option<TaskPlan> {
     let json = extract_json(raw)?;
-    let plan: TaskPlan = serde_json::from_str(json).ok()?;
+    let mut plan: TaskPlan = serde_json::from_str(json).ok()?;
     if plan.summary.trim().is_empty()
         || plan.summary.len() > 500
         || !(2..=7).contains(&plan.subproblems.len())
         || plan.assumptions.len() > 5
         || !(2..=7).contains(&plan.verification_checks.len())
+        || plan.formal_checks.len() > 4
+        || plan.formal_checks.iter().any(|check| {
+            check.name.trim().is_empty()
+                || check.name.len() > 120
+                || check.name.chars().any(char::is_control)
+                || check.premises.len() > MAX_LOGIC_PREMISES
+        })
         || plan
             .subproblems
             .iter()
@@ -528,6 +585,19 @@ fn parse_plan(raw: &str) -> Option<TaskPlan> {
             .any(|s| s.trim().is_empty() || s.len() > 500)
     {
         return None;
+    }
+
+    // Never trust the model's verdict, even if it emits this field itself.
+    plan.formal_results.clear();
+    for check in &plan.formal_checks {
+        let result = check_entailment(&check.premises, &check.conclusion).ok()?;
+        plan.formal_results.push(FormalLogicResult {
+            name: check.name.clone(),
+            status: result.status,
+            atoms: result.atoms,
+            assignments_examined: result.assignments_examined,
+            counterexample: result.counterexample,
+        });
     }
     Some(plan)
 }
@@ -566,6 +636,8 @@ fn fallback_plan() -> TaskPlan {
             "Check factual support and distinguish assumptions from facts.".into(),
             "Check consistency, completeness, and failure cases.".into(),
         ],
+        formal_checks: Vec::new(),
+        formal_results: Vec::new(),
     }
 }
 
@@ -649,6 +721,52 @@ mod tests {
     }
 
     #[test]
+    fn calibration_drift_escalates_reasoning_and_review_budget() {
+        let calibration = ReasoningControl {
+            calibration_brier_score: 0.72,
+            expected_calibration_error: 0.68,
+            ..ReasoningControl::default()
+        };
+        assert!(drive_requests_deliberation(calibration));
+        assert_eq!(selected_review_budget(calibration), MAX_REVIEW_ROUNDS);
+    }
+
+    #[test]
+    fn grounded_fear_anger_and_repair_pressure_trigger_deliberation() {
+        for control in [
+            ReasoningControl {
+                fear: 0.8,
+                ..ReasoningControl::default()
+            },
+            ReasoningControl {
+                anger: 0.8,
+                ..ReasoningControl::default()
+            },
+            ReasoningControl {
+                repair: 0.8,
+                ..ReasoningControl::default()
+            },
+        ] {
+            let control = bounded_control(control);
+            assert!(drive_requests_deliberation(control));
+            assert_eq!(selected_review_budget(control), MAX_REVIEW_ROUNDS);
+        }
+    }
+
+    #[test]
+    fn care_trust_love_and_attachment_do_not_grant_reasoning_authority() {
+        let control = bounded_control(ReasoningControl {
+            care: 1.0,
+            trust: 1.0,
+            love: 1.0,
+            attachment: 1.0,
+            ..ReasoningControl::default()
+        });
+        assert!(!drive_requests_deliberation(control));
+        assert_eq!(selected_review_budget(control), 1);
+    }
+
+    #[test]
     fn pathos_control_values_are_bounded_before_routing() {
         let control = bounded_control(ReasoningControl {
             exploration: f32::NAN,
@@ -671,6 +789,53 @@ mod tests {
     fn truncation_preserves_utf8() {
         assert_eq!(bounded_text("AOI推論能力", 5), "AOI");
     }
+    #[test]
+    fn formal_logic_check_proves_modus_ponens_in_the_planner_path() {
+        let plan = r#"{"summary":"Check implication","subproblems":["Encode premises","Check entailment"],"assumptions":[],"verification_checks":["Inspect counterexamples","Confirm entailment"],"formal_checks":[{"name":"modus ponens","premises":[{"kind":"implies","antecedent":{"kind":"atom","symbol":"P"},"consequent":{"kind":"atom","symbol":"Q"}},{"kind":"atom","symbol":"P"}],"conclusion":{"kind":"atom","symbol":"Q"}}]}"#;
+        let parsed = parse_plan(plan).unwrap();
+        assert_eq!(parsed.formal_results.len(), 1);
+        assert_eq!(parsed.formal_results[0].status, EntailmentStatus::Entailed);
+        assert_eq!(parsed.formal_results[0].assignments_examined, 4);
+        let json = serde_json::to_string(&parsed).unwrap();
+        assert!(json.contains("modus ponens"));
+        assert!(json.contains("entailed"));
+    }
+
+    #[test]
+    fn formal_logic_check_surfaces_counterexamples_and_inconsistent_premises() {
+        let not_entailed = r#"{"summary":"Check implication","subproblems":["Encode premise","Check conclusion"],"assumptions":[],"verification_checks":["Inspect result","Review counterexample"],"formal_checks":[{"name":"missing premise","premises":[{"kind":"implies","antecedent":{"kind":"atom","symbol":"P"},"consequent":{"kind":"atom","symbol":"Q"}}],"conclusion":{"kind":"atom","symbol":"Q"}}]}"#;
+        let parsed = parse_plan(not_entailed).unwrap();
+        assert_eq!(
+            parsed.formal_results[0].status,
+            EntailmentStatus::NotEntailed
+        );
+        assert_eq!(
+            parsed.formal_results[0]
+                .counterexample
+                .as_ref()
+                .and_then(|witness| witness.get("P")),
+            Some(&false)
+        );
+
+        let forged_result = not_entailed.replace(
+            r#""formal_checks":"#,
+            r#""formal_results":[{"name":"forged","status":"entailed","atoms":[],"assignments_examined":1,"counterexample":null}],"formal_checks":"#,
+        );
+        let parsed = parse_plan(&forged_result).unwrap();
+        assert_eq!(parsed.formal_results[0].name, "missing premise");
+        assert_eq!(
+            parsed.formal_results[0].status,
+            EntailmentStatus::NotEntailed
+        );
+
+        let inconsistent = r#"{"summary":"Check contradiction","subproblems":["Encode premises","Check consistency"],"assumptions":[],"verification_checks":["Inspect premise set","Reject vacuous result"],"formal_checks":[{"name":"contradiction","premises":[{"kind":"atom","symbol":"P"},{"kind":"not","operand":{"kind":"atom","symbol":"P"}}],"conclusion":{"kind":"atom","symbol":"Q"}}]}"#;
+        let parsed = parse_plan(inconsistent).unwrap();
+        assert_eq!(
+            parsed.formal_results[0].status,
+            EntailmentStatus::InconsistentPremises
+        );
+    }
+
     #[test]
     fn structured_parsers_enforce_schema() {
         let plan = r#"{"summary":"Solve task","subproblems":["A","B"],"assumptions":[],"verification_checks":["C","D"]}"#;

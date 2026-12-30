@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::path::Path;
 
 use pathos::{
-    AffectEngine, AffectSnapshot, EmotionChannels, EngineError, IngestResult,
+    AffectEngine, AffectSnapshot, EmotionChannels, EngineError, HumanAffectEvidence, IngestResult,
     MetaCognitiveFeedback, OutcomeFeedback, SocialAffectEvidence,
 };
 
@@ -74,7 +74,11 @@ impl PecpCore {
             )?;
             let event = record.event();
             let effective_context = record.effective_context();
-            match affect.ingest_with_context(event.clone(), effective_context)? {
+            match affect.ingest_with_human_evidence(
+                event.clone(),
+                effective_context,
+                record.human_affect_evidence(),
+            )? {
                 IngestResult::Applied(_) => {}
                 IngestResult::Duplicate { event_id } => {
                     return Err(CoreError::ReplayDuplicate(event_id));
@@ -121,7 +125,7 @@ impl PecpCore {
         input: ExperienceInput,
     ) -> Result<ExperienceProcessResult, CoreError> {
         let staged_affect = self.affect.clone();
-        self.process_experience_staged(staged_affect, input)
+        self.process_experience_staged(staged_affect, input, HumanAffectEvidence::default())
     }
 
     /// Process an experience using the PATHOS engine owned by an integrated
@@ -133,7 +137,33 @@ impl PecpCore {
         affect: &mut AffectEngine,
         input: ExperienceInput,
     ) -> Result<ExperienceProcessResult, CoreError> {
-        let result = self.process_experience_staged(affect.clone(), input)?;
+        self.process_experience_with_affect_and_human_evidence(
+            affect,
+            input,
+            HumanAffectEvidence::default(),
+        )
+    }
+
+    /// Process explicit, evidence-backed human affect through the same staged
+    /// PECP transaction and immutable journal used for all other experiences.
+    pub fn process_experience_with_human_evidence(
+        &mut self,
+        input: ExperienceInput,
+        human_evidence: HumanAffectEvidence,
+    ) -> Result<ExperienceProcessResult, CoreError> {
+        let staged_affect = self.affect.clone();
+        self.process_experience_staged(staged_affect, input, human_evidence)
+    }
+
+    /// Same as `process_experience_with_affect`, with explicit moral/relational
+    /// evidence persisted for deterministic replay after restart.
+    pub fn process_experience_with_affect_and_human_evidence(
+        &mut self,
+        affect: &mut AffectEngine,
+        input: ExperienceInput,
+        human_evidence: HumanAffectEvidence,
+    ) -> Result<ExperienceProcessResult, CoreError> {
+        let result = self.process_experience_staged(affect.clone(), input, human_evidence)?;
         if let ExperienceProcessResult::Applied { .. } = &result {
             *affect = self.affect.clone();
         }
@@ -144,8 +174,10 @@ impl PecpCore {
         &mut self,
         mut staged_affect: AffectEngine,
         input: ExperienceInput,
+        human_evidence: HumanAffectEvidence,
     ) -> Result<ExperienceProcessResult, CoreError> {
         input.validate()?;
+        human_evidence.validate().map_err(EngineError::from)?;
 
         if self.ledger.contains_event_id(&input.event.event_id) {
             return Ok(ExperienceProcessResult::Duplicate {
@@ -199,7 +231,11 @@ impl PecpCore {
             recall.influence_context(hippocampal_recall.influence_context(input.context));
         staged_affect.prime_from_memory(memory_affect, memory_confidence)?;
 
-        match staged_affect.ingest_with_context(input.event.clone(), effective_context)? {
+        match staged_affect.ingest_with_human_evidence(
+            input.event.clone(),
+            effective_context,
+            human_evidence,
+        )? {
             IngestResult::Applied(_) => {}
             IngestResult::Duplicate { event_id } => {
                 return Ok(ExperienceProcessResult::Duplicate { event_id });
@@ -222,8 +258,9 @@ impl PecpCore {
         let affect =
             AffectVector::from_channels(staged_affect.snapshot().state.effective_channels());
         let memory_affect = AffectVector::from_channels(memory_affect);
-        let record = ExperienceRecord::from_input(
+        let record = ExperienceRecord::from_input_with_human_evidence(
             &input,
+            human_evidence,
             effective_context,
             affect,
             memory_affect,
@@ -686,5 +723,77 @@ mod tests {
         assert_eq!(pecp.snapshot(), before);
         assert_eq!(pecp.knowledge_snapshot(), knowledge_before);
         assert_eq!(pecp.record_count(), 0);
+    }
+
+    #[test]
+    fn human_affect_evidence_is_journaled_and_replayed_after_restart() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "ego-pecp-human-affect-{}-{unique}.jsonl",
+            std::process::id()
+        ));
+        let evidence = HumanAffectEvidence {
+            moral: Some(pathos::MoralAffectEvidence {
+                self_responsibility: 0.8,
+                external_agent_attribution: 0.6,
+                norm_violation_confidence: 0.9,
+                injustice_confidence: 0.8,
+                impact_severity: 0.9,
+                repairability: 0.7,
+                evidence_confidence: 0.95,
+            }),
+            relational: Some(pathos::RelationalAffectEvidence {
+                reliability: 0.9,
+                behavioral_consistency: 0.9,
+                transparency: 0.95,
+                boundary_respect: 1.0,
+                evidence_confidence: 0.95,
+                welfare_salience: 0.9,
+                care_commitment: 0.9,
+                autonomy_respect: 1.0,
+                shared_history_depth: 0.9,
+                longitudinal_consistency: 0.9,
+                mutuality_confidence: 0.9,
+                relationship_continuity: 0.95,
+            }),
+        };
+        let original_human_state = {
+            let mut pecp = PecpCore::open_file(&path, 100).unwrap();
+            let mut input = experience("human-affect-persisted", 1_000);
+            input.event.threat_estimate = 0.9;
+            input.event.potential_impact = 0.9;
+            input.event.urgency = 0.8;
+            input.event.controllability = 0.1;
+            pecp.process_experience_with_human_evidence(input, evidence)
+                .unwrap();
+            assert_eq!(
+                pecp.memory_records()
+                    .next()
+                    .unwrap()
+                    .human_affect_evidence(),
+                evidence
+            );
+            assert!(pecp.verify_memory().is_ok());
+            pecp.snapshot().state.human_affect
+        };
+        {
+            let restored = PecpCore::open_file(&path, 100).unwrap();
+            assert_eq!(restored.snapshot().state.human_affect, original_human_state);
+            assert!(restored.snapshot().state.human_affect.attachment.strength > 0.0);
+            assert!(
+                restored
+                    .snapshot()
+                    .state
+                    .human_affect
+                    .effective_channels()
+                    .trust
+                    > 0.0
+            );
+            assert!(restored.verify_memory().is_ok());
+        }
+        let _ = std::fs::remove_file(path);
     }
 }

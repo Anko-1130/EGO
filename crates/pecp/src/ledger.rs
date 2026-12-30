@@ -3,11 +3,14 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use pathos::{AffectEvent, AppraisalContext, EmotionChannels};
+use pathos::{
+    AffectEvent, AppraisalContext, EmotionChannels, HumanAffectEvidence, MoralAffectEvidence,
+    RelationalAffectEvidence,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-const SCHEMA_VERSION: u16 = 1;
+const SCHEMA_VERSION: u16 = 2;
 const MAX_LEDGER_BYTES: u64 = 64 * 1024 * 1024;
 const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
@@ -250,6 +253,133 @@ impl From<StoredContext> for AppraisalContext {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct StoredMoralAffectEvidence {
+    self_responsibility: f32,
+    external_agent_attribution: f32,
+    norm_violation_confidence: f32,
+    injustice_confidence: f32,
+    impact_severity: f32,
+    repairability: f32,
+    evidence_confidence: f32,
+}
+
+impl From<MoralAffectEvidence> for StoredMoralAffectEvidence {
+    fn from(value: MoralAffectEvidence) -> Self {
+        Self {
+            self_responsibility: value.self_responsibility,
+            external_agent_attribution: value.external_agent_attribution,
+            norm_violation_confidence: value.norm_violation_confidence,
+            injustice_confidence: value.injustice_confidence,
+            impact_severity: value.impact_severity,
+            repairability: value.repairability,
+            evidence_confidence: value.evidence_confidence,
+        }
+    }
+}
+
+impl From<StoredMoralAffectEvidence> for MoralAffectEvidence {
+    fn from(value: StoredMoralAffectEvidence) -> Self {
+        Self {
+            self_responsibility: value.self_responsibility,
+            external_agent_attribution: value.external_agent_attribution,
+            norm_violation_confidence: value.norm_violation_confidence,
+            injustice_confidence: value.injustice_confidence,
+            impact_severity: value.impact_severity,
+            repairability: value.repairability,
+            evidence_confidence: value.evidence_confidence,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct StoredRelationalAffectEvidence {
+    reliability: f32,
+    behavioral_consistency: f32,
+    transparency: f32,
+    boundary_respect: f32,
+    evidence_confidence: f32,
+    welfare_salience: f32,
+    care_commitment: f32,
+    autonomy_respect: f32,
+    shared_history_depth: f32,
+    longitudinal_consistency: f32,
+    mutuality_confidence: f32,
+    relationship_continuity: f32,
+}
+
+impl From<RelationalAffectEvidence> for StoredRelationalAffectEvidence {
+    fn from(value: RelationalAffectEvidence) -> Self {
+        Self {
+            reliability: value.reliability,
+            behavioral_consistency: value.behavioral_consistency,
+            transparency: value.transparency,
+            boundary_respect: value.boundary_respect,
+            evidence_confidence: value.evidence_confidence,
+            welfare_salience: value.welfare_salience,
+            care_commitment: value.care_commitment,
+            autonomy_respect: value.autonomy_respect,
+            shared_history_depth: value.shared_history_depth,
+            longitudinal_consistency: value.longitudinal_consistency,
+            mutuality_confidence: value.mutuality_confidence,
+            relationship_continuity: value.relationship_continuity,
+        }
+    }
+}
+
+impl From<StoredRelationalAffectEvidence> for RelationalAffectEvidence {
+    fn from(value: StoredRelationalAffectEvidence) -> Self {
+        Self {
+            reliability: value.reliability,
+            behavioral_consistency: value.behavioral_consistency,
+            transparency: value.transparency,
+            boundary_respect: value.boundary_respect,
+            evidence_confidence: value.evidence_confidence,
+            welfare_salience: value.welfare_salience,
+            care_commitment: value.care_commitment,
+            autonomy_respect: value.autonomy_respect,
+            shared_history_depth: value.shared_history_depth,
+            longitudinal_consistency: value.longitudinal_consistency,
+            mutuality_confidence: value.mutuality_confidence,
+            relationship_continuity: value.relationship_continuity,
+        }
+    }
+}
+
+/// Versioned, journal-safe moral and relational evidence used to deterministically
+/// reconstruct the PATHOS human-affect state after restart.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+struct StoredHumanAffectEvidence {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    moral: Option<StoredMoralAffectEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relational: Option<StoredRelationalAffectEvidence>,
+}
+
+impl StoredHumanAffectEvidence {
+    fn is_default(&self) -> bool {
+        self.moral.is_none() && self.relational.is_none()
+    }
+}
+
+impl From<HumanAffectEvidence> for StoredHumanAffectEvidence {
+    fn from(value: HumanAffectEvidence) -> Self {
+        Self {
+            moral: value.moral.map(Into::into),
+            relational: value.relational.map(Into::into),
+        }
+    }
+}
+
+impl From<StoredHumanAffectEvidence> for HumanAffectEvidence {
+    fn from(value: StoredHumanAffectEvidence) -> Self {
+        Self {
+            moral: value.moral.map(Into::into),
+            relational: value.relational.map(Into::into),
+        }
+    }
+}
+
 /// One immutable, validated experience. Event and original/effective appraisal
 /// context are retained so PECP can replay the affect timeline deterministically.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -267,6 +397,8 @@ pub struct ExperienceRecord {
     verified: bool,
     continued_after_obstruction: bool,
     replanned: bool,
+    #[serde(default, skip_serializing_if = "StoredHumanAffectEvidence::is_default")]
+    human_affect: StoredHumanAffectEvidence,
     affect: AffectVector,
     memory_affect: AffectVector,
     memory: MemoryRecallStatsStored,
@@ -303,6 +435,7 @@ impl From<MemoryRecallStatsStored> for MemoryRecallStats {
 }
 
 impl ExperienceRecord {
+    #[cfg(test)]
     pub(crate) fn from_input(
         input: &ExperienceInput,
         effective_context: AppraisalContext,
@@ -311,7 +444,30 @@ impl ExperienceRecord {
         memory: MemoryRecallStats,
         sequence: u64,
     ) -> Result<Self, LedgerError> {
+        Self::from_input_with_human_evidence(
+            input,
+            HumanAffectEvidence::default(),
+            effective_context,
+            affect,
+            memory_affect,
+            memory,
+            sequence,
+        )
+    }
+
+    pub(crate) fn from_input_with_human_evidence(
+        input: &ExperienceInput,
+        human_affect: HumanAffectEvidence,
+        effective_context: AppraisalContext,
+        affect: AffectVector,
+        memory_affect: AffectVector,
+        memory: MemoryRecallStats,
+        sequence: u64,
+    ) -> Result<Self, LedgerError> {
         input.validate()?;
+        human_affect
+            .validate()
+            .map_err(|_| LedgerError::InvalidRecord("invalid human affect evidence"))?;
         effective_context
             .validate()
             .map_err(|_| LedgerError::InvalidRecord("invalid memory-adjusted context"))?;
@@ -332,6 +488,7 @@ impl ExperienceRecord {
             verified: input.verified,
             continued_after_obstruction: input.continued_after_obstruction,
             replanned: input.replanned,
+            human_affect: human_affect.into(),
             affect,
             memory_affect,
             memory: memory.into(),
@@ -341,9 +498,18 @@ impl ExperienceRecord {
     }
 
     fn validate(&self) -> Result<(), LedgerError> {
-        if self.schema_version != SCHEMA_VERSION {
+        if !matches!(self.schema_version, 1 | SCHEMA_VERSION) {
             return Err(LedgerError::UnsupportedSchema(self.schema_version));
         }
+        if self.schema_version == 1 && !self.human_affect.is_default() {
+            return Err(LedgerError::InvalidRecord(
+                "schema version 1 cannot contain human affect evidence",
+            ));
+        }
+        let human_affect: HumanAffectEvidence = self.human_affect.into();
+        human_affect
+            .validate()
+            .map_err(|_| LedgerError::InvalidRecord("stored human affect evidence invalid"))?;
         if self.sequence > 10_000_000 {
             return Err(LedgerError::InvalidRecord(
                 "sequence exceeds configured safety limit",
@@ -417,6 +583,12 @@ impl ExperienceRecord {
 
     pub fn affect(&self) -> AffectVector {
         self.affect
+    }
+
+    /// Explicit evidence retained for deterministic replay of moral and
+    /// relational affect. Missing evidence is represented as neutral input.
+    pub fn human_affect_evidence(&self) -> HumanAffectEvidence {
+        self.human_affect.into()
     }
 
     /// Affective state recalled from prior experiences and primed into PATHOS
@@ -1019,5 +1191,74 @@ mod tests {
         );
         drop(first);
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn schema_one_journals_without_human_affect_fields_remain_hash_compatible() {
+        let mut legacy = record(&input("legacy-v1", 10), 0);
+        legacy.schema_version = 1;
+        assert!(legacy.human_affect.is_default());
+
+        let previous_hash = GENESIS_HASH.to_owned();
+        let entry = LedgerEntry {
+            hash: compute_hash(&previous_hash, &legacy).unwrap(),
+            previous_hash,
+            payload: legacy,
+        };
+        let mut bytes = serde_json::to_vec(&entry).unwrap();
+        bytes.push(b'\n');
+
+        let parsed = parse_entries(&bytes).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].payload.schema_version, 1);
+        assert_eq!(
+            parsed[0].payload.human_affect_evidence(),
+            HumanAffectEvidence::default()
+        );
+    }
+
+    #[test]
+    fn schema_two_records_round_trip_moral_and_relational_evidence() {
+        let evidence = HumanAffectEvidence {
+            moral: Some(MoralAffectEvidence {
+                self_responsibility: 0.7,
+                external_agent_attribution: 0.4,
+                norm_violation_confidence: 0.8,
+                injustice_confidence: 0.6,
+                impact_severity: 0.9,
+                repairability: 0.5,
+                evidence_confidence: 0.95,
+            }),
+            relational: Some(RelationalAffectEvidence {
+                reliability: 0.9,
+                behavioral_consistency: 0.8,
+                transparency: 0.95,
+                boundary_respect: 1.0,
+                evidence_confidence: 0.9,
+                welfare_salience: 0.8,
+                care_commitment: 0.9,
+                autonomy_respect: 1.0,
+                shared_history_depth: 0.7,
+                longitudinal_consistency: 0.8,
+                mutuality_confidence: 0.9,
+                relationship_continuity: 0.95,
+            }),
+        };
+        let record = ExperienceRecord::from_input_with_human_evidence(
+            &input("human-affect-v2", 10),
+            evidence,
+            input("human-affect-v2", 10).context,
+            AffectVector::from_channels(EmotionChannels::ZERO),
+            AffectVector::from_channels(EmotionChannels::ZERO),
+            MemoryRecallStats::default(),
+            0,
+        )
+        .unwrap();
+
+        let serialized = serde_json::to_vec(&record).unwrap();
+        let restored: ExperienceRecord = serde_json::from_slice(&serialized).unwrap();
+        assert_eq!(restored.human_affect_evidence(), evidence);
+        assert_eq!(restored.schema_version, 2);
+        restored.validate().unwrap();
     }
 }

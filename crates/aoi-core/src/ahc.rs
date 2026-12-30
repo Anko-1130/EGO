@@ -187,6 +187,12 @@ impl AffectiveHeartCore {
                     }
                     DriveKind::Protect => values.harm_avoidance,
                     DriveKind::Consolidate => values.learning_and_growth,
+                    DriveKind::Repair => {
+                        0.6 * values.epistemic_integrity + 0.4 * values.harm_avoidance
+                    }
+                    DriveKind::Care => {
+                        0.5 * values.harm_avoidance + 0.5 * values.respect_for_user_agency
+                    }
                 }
                 .clamp(0.0, 1.0);
 
@@ -198,7 +204,9 @@ impl AffectiveHeartCore {
                     DriveKind::Protect
                     | DriveKind::Verify
                     | DriveKind::Replan
-                    | DriveKind::Consolidate => 1.0,
+                    | DriveKind::Consolidate
+                    | DriveKind::Repair
+                    | DriveKind::Care => 1.0,
                 }
                 .clamp(0.0, 1.0);
 
@@ -211,7 +219,8 @@ impl AffectiveHeartCore {
                     | DriveKind::SwitchTask
                     | DriveKind::Replan
                     | DriveKind::Consolidate => 0.5 + 0.5 * values.respect_for_user_agency,
-                    DriveKind::Verify | DriveKind::Protect => 1.0,
+                    DriveKind::Repair | DriveKind::Verify | DriveKind::Protect => 1.0,
+                    DriveKind::Care => 0.5 + 0.5 * values.respect_for_user_agency,
                 };
 
                 MotivationSignal {

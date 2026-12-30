@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pathos::{AffectEvent, AppraisalContext, DriveKind};
+use pathos::{AffectEvent, AppraisalContext, DriveKind, HumanAffectEvidence};
 use pecp::{
     CoreError, ExecutedOperation, ExecutionExperiencePlan, ExecutionGateway, ExecutionRequest,
     Executor, ExperienceInput, ExperienceProcessResult, GateError, LedgerError, MonotonicClock,
@@ -154,7 +154,22 @@ impl AoiRuntime {
     pub fn process_experience(
         &mut self,
         observation: CognitiveObservation,
+        experience: ExperienceInput,
+    ) -> Result<AoiCycleResult, AoiRuntimeError> {
+        self.process_experience_with_human_evidence(
+            observation,
+            experience,
+            HumanAffectEvidence::default(),
+        )
+    }
+
+    /// Submit explicit, validated moral/relational evidence through PECP's
+    /// append-only transaction. Missing evidence remains neutral.
+    pub fn process_experience_with_human_evidence(
+        &mut self,
+        observation: CognitiveObservation,
         mut experience: ExperienceInput,
+        human_evidence: HumanAffectEvidence,
     ) -> Result<AoiCycleResult, AoiRuntimeError> {
         if observation.id != experience.event.event_id {
             return Err(AoiRuntimeError::ObservationEventMismatch);
@@ -197,7 +212,11 @@ impl AoiRuntime {
 
         let result = {
             let Self { ahc, pecp, .. } = self;
-            pecp.process_experience_with_affect(ahc.pathos_engine_mut(), experience)?
+            pecp.process_experience_with_affect_and_human_evidence(
+                ahc.pathos_engine_mut(),
+                experience,
+                human_evidence,
+            )?
         };
 
         match result {
@@ -255,6 +274,23 @@ impl AoiRuntime {
         history: &[String],
         recalled_memories: &[String],
         appraisal: AppraisalContext,
+    ) -> Result<AoiUtteranceReport, AoiRuntimeError> {
+        self.process_utterance_with_context_and_human_evidence(
+            input,
+            history,
+            recalled_memories,
+            appraisal,
+            HumanAffectEvidence::default(),
+        )
+    }
+
+    pub fn process_utterance_with_context_and_human_evidence(
+        &mut self,
+        input: &str,
+        history: &[String],
+        recalled_memories: &[String],
+        appraisal: AppraisalContext,
+        human_evidence: HumanAffectEvidence,
     ) -> Result<AoiUtteranceReport, AoiRuntimeError> {
         let analysis = lingua::analyze_with_memory(input, history, recalled_memories);
         let occurred_at_ms = now_ms();
@@ -390,7 +426,8 @@ impl AoiRuntime {
             continued_after_obstruction: false,
             replanned: false,
         };
-        let cycle = self.process_experience(observation, experience)?;
+        let cycle =
+            self.process_experience_with_human_evidence(observation, experience, human_evidence)?;
         Ok(AoiUtteranceReport { analysis, cycle })
     }
 
