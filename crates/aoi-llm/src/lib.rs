@@ -3,29 +3,42 @@
 //! causal Transformer decoder, AdamW trainer, checkpoint format and reasoning helpers.
 
 mod checkpoint;
+mod logic;
 mod model;
 mod reasoning;
+mod row_basis;
 mod tensor;
 mod tokenizer;
 mod training;
 
 pub use aoi_quantum::{AnnealingConfig, IsingModel, QuboError, QuboModel, QuboSolution, QuboTerm};
 pub use checkpoint::{
-    load_checkpoint, load_inference_checkpoint, load_quantized_checkpoint, save_checkpoint,
-    save_quantized_checkpoint, CheckpointError,
+    load_checkpoint, load_compact_checkpoint, load_inference_checkpoint, load_quantized_checkpoint,
+    save_checkpoint, save_compact_checkpoint, save_quantized_checkpoint, CheckpointError,
+};
+pub use logic::{
+    check_entailment, check_tautology, EntailmentResult, EntailmentStatus, LogicError, Proposition,
+    MAX_LOGIC_ARITY, MAX_LOGIC_ATOMS, MAX_LOGIC_DEPTH, MAX_LOGIC_NODES, MAX_LOGIC_PREMISES,
 };
 pub use model::{
     GenerationConfig, ModelConfig, ModelError, NativeTransformer, QuantizedNativeTransformer,
+    SharedRowBasisProjectionStats, SharedRowBasisRuntime, SharedRowBasisStorageStats,
 };
 pub use reasoning::{
     analysis_prompt, assess_task, planning_prompt, review_prompt, synthesis_prompt, ReasoningMode,
     TaskAssessment, TaskClass,
 };
+pub use row_basis::{
+    compress_shared_rows, evaluate_shared_row_pack, AdaptiveProjection,
+    DenseMatrix as CompressionMatrix, RowBasisConfig, RowBasisError, SharedRowBasisEvaluation,
+    SharedRowBasisPack,
+};
 pub use tensor::Tensor;
 pub use tokenizer::{escape_chat_content, BpeTokenizer, TokenizerError, BOS_ID, EOS_ID};
 pub use training::{
-    chat_corpus_text, evaluate_chat_corpus, evaluate_corpus, evaluate_quantized_corpus,
-    train_chat_corpus, train_corpus, EvaluationReport, TrainingConfig, TrainingError,
+    chat_corpus_text, compare_precision_profiles, evaluate_chat_corpus, evaluate_corpus,
+    evaluate_quantized_corpus, train_chat_corpus, train_corpus, EvaluationReport,
+    PrecisionComparisonReport, PrecisionProfileEvaluation, TrainingConfig, TrainingError,
     TrainingReport,
 };
 
