@@ -334,6 +334,8 @@ pub async fn generate(
             prediction_error_pressure: control.prediction_error,
             memory_confidence: control.memory_confidence,
             self_model_error: control.self_model_error,
+            calibration_brier_score: control.calibration_brier_score,
+            expected_calibration_error: control.expected_calibration_error,
             plan_valid,
             parallel_analysis: true,
             analysis_tracks: tracks,
