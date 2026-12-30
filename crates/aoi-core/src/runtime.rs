@@ -858,6 +858,35 @@ mod tests {
         }
     }
 
+    struct PrivateNoConsentAuthority;
+
+    impl TrustedPermissionAuthority for PrivateNoConsentAuthority {
+        fn classify(
+            &mut self,
+            _resource_id: &str,
+        ) -> Result<pecp::ResourceClassification, pecp::AuthorityError> {
+            Ok(pecp::ResourceClassification {
+                scope: pecp::ResourceScope::UserPrivate,
+                owner_id: Some("owner".into()),
+            })
+        }
+
+        fn request_consent(
+            &mut self,
+            _challenge: &pecp::ConsentChallenge,
+        ) -> Result<Option<pecp::ConsentReceipt>, pecp::AuthorityError> {
+            Ok(None)
+        }
+
+        fn verify_receipt(
+            &self,
+            _challenge: &pecp::ConsentChallenge,
+            _receipt: &pecp::ConsentReceipt,
+        ) -> bool {
+            false
+        }
+    }
+
     struct ReadExecutor;
 
     impl Executor for ReadExecutor {
@@ -885,6 +914,46 @@ mod tests {
                 },
             })
         }
+    }
+
+    #[test]
+    fn peCP_denial_prevents_execution_and_does_not_commit_experience() {
+        let mut runtime = AoiRuntime::in_memory(100).unwrap();
+        let mut gateway = ExecutionGateway::new(
+            PrivateNoConsentAuthority,
+            ReadExecutor,
+            TestClock(100),
+            32,
+        )
+        .unwrap();
+        let request = ExecutionRequest {
+            operation_id: "runtime-exec-denied".into(),
+            resource_id: "private-resource".into(),
+            action: pecp::OperationAction::Read,
+            reversible: true,
+            initiator: pecp::ExecutionInitiator::AutonomousDrive(DriveKind::Explore),
+        };
+        let plan = ExecutionExperiencePlan {
+            event_template: experience("execution-template-denied", 99).event,
+            appraisal_context: AppraisalContext {
+                expected_outcome_valence: 0.4,
+                forecast_confidence: 0.8,
+                temporal_proximity: 0.1,
+                learnability: 0.8,
+                information_gap: 0.5,
+                learning_progress: 0.1,
+                task_value: 0.8,
+            },
+            domain_tags: vec!["execution-test".into()],
+            predicted_risk: 0.1,
+            explored: true,
+        };
+        assert_eq!(
+            runtime.execute_via_pecp(&mut gateway, request, plan).err(),
+            Some(GateError::ConsentRequired)
+        );
+        assert_eq!(runtime.pecp().record_count(), 0);
+        assert_eq!(runtime.eab().concept_count(), 0);
     }
 
     #[test]
