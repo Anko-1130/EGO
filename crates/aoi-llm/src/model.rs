@@ -657,7 +657,9 @@ impl SharedRowBasisRuntime<'_> {
                 .checked_mul(output_width)
                 .and_then(|value| value.checked_add(input_width))
                 .and_then(|value| value.checked_add(projection.residual_macs_applied))
-                .ok_or_else(|| ModelError::InvalidInput("shared projection MAC count overflow".into()))?;
+                .ok_or_else(|| {
+                    ModelError::InvalidInput("shared projection MAC count overflow".into())
+                })?;
             stats.projection_calls += 1;
             stats.residual_rows_applied += projection.residual_rows_applied;
             stats.residual_macs_applied += projection.residual_macs_applied;
