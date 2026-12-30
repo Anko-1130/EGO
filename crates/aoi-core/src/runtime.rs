@@ -844,11 +844,7 @@ mod tests {
     fn repeated_semantic_relations_in_one_utterance_are_deduplicated() {
         let mut runtime = AoiRuntime::in_memory(100).unwrap();
         let report = runtime
-            .process_utterance(
-                "AOIは外部APIを使わない。AOIは外部APIを使わない。",
-                &[],
-                &[],
-            )
+            .process_utterance("AOIは外部APIを使わない。AOIは外部APIを使わない。", &[], &[])
             .unwrap();
 
         assert_eq!(report.analysis.frames.len(), 2);
