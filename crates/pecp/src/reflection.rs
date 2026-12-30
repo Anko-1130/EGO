@@ -12,7 +12,12 @@ pub struct SelfAssessment {
     pub evidence_confidence: f32,
     pub mean_prediction_error: f32,
     pub risk_calibration: f32,
+    /// Mean absolute difference between forecast confidence and normalized outcome agreement.
     pub confidence_calibration_error: f32,
+    /// Mean squared forecast error against normalized outcome agreement in [0, 1].
+    pub brier_score: f32,
+    /// Five-bin expected calibration error over confidence bands.
+    pub expected_calibration_error: f32,
     /// Positive = systematic overconfidence; negative = underconfidence.
     pub confidence_bias: f32,
     pub outcome_accuracy: f32,
@@ -54,6 +59,8 @@ impl SelfReflection {
                 mean_prediction_error: 0.0,
                 risk_calibration: 0.5,
                 confidence_calibration_error: 0.0,
+                brier_score: 0.0,
+                expected_calibration_error: 0.0,
                 confidence_bias: 0.0,
                 outcome_accuracy: 0.5,
                 metacognitive_confidence: 0.0,
@@ -69,7 +76,12 @@ impl SelfReflection {
         let mut prediction_error_sum = 0.0;
         let mut risk_calibration_sum = 0.0;
         let mut confidence_error_sum = 0.0;
+        let mut brier_score_sum = 0.0;
         let mut confidence_bias_sum = 0.0;
+        const CALIBRATION_BINS: usize = 5;
+        let mut calibration_counts = [0usize; CALIBRATION_BINS];
+        let mut calibration_confidence_sums = [0.0f32; CALIBRATION_BINS];
+        let mut calibration_accuracy_sums = [0.0f32; CALIBRATION_BINS];
         let mut outcome_accuracy_sum = 0.0;
         let mut learning_gain_sum = 0.0;
         let mut progress_sum = 0.0;
@@ -93,10 +105,16 @@ impl SelfReflection {
                 .clamp(0.0, 1.0);
             let risk_error = (record.predicted_risk() - record.actual_risk()).abs();
             let risk_calibration = (1.0 - risk_error).clamp(0.0, 1.0);
-            let forecast_confidence = record.effective_forecast_confidence();
+            let forecast_confidence = record.effective_forecast_confidence().clamp(0.0, 1.0);
+            // The target is a bounded outcome-agreement proxy derived from recorded
+            // prediction error, not an independently adjudicated binary truth label.
             let outcome_accuracy = (1.0 - prediction_error).clamp(0.0, 1.0);
             let confidence_bias = forecast_confidence - outcome_accuracy;
             let confidence_error = confidence_bias.abs();
+            let brier_error = confidence_bias * confidence_bias;
+            let calibration_bin = ((forecast_confidence * CALIBRATION_BINS as f32).floor()
+                as usize)
+                .min(CALIBRATION_BINS - 1);
             let learning_gain =
                 (event.novelty * event.information_gain * (0.35 + 0.65 * prediction_error))
                     .clamp(0.0, 1.0);
@@ -105,7 +123,11 @@ impl SelfReflection {
             prediction_error_sum += prediction_error;
             risk_calibration_sum += risk_calibration;
             confidence_error_sum += confidence_error;
+            brier_score_sum += brier_error;
             confidence_bias_sum += confidence_bias;
+            calibration_counts[calibration_bin] += 1;
+            calibration_confidence_sums[calibration_bin] += forecast_confidence;
+            calibration_accuracy_sums[calibration_bin] += outcome_accuracy;
             outcome_accuracy_sum += outcome_accuracy;
             learning_gain_sum += learning_gain;
             progress_sum += event.progress;
@@ -227,12 +249,27 @@ impl SelfReflection {
         };
 
         let confidence_calibration_error = (confidence_error_sum / count).clamp(0.0, 1.0);
+        let brier_score = (brier_score_sum / count).clamp(0.0, 1.0);
+        let expected_calibration_error = calibration_counts
+            .iter()
+            .zip(calibration_confidence_sums.iter())
+            .zip(calibration_accuracy_sums.iter())
+            .filter(|((bin_count, _), _)| **bin_count > 0)
+            .map(|((bin_count, confidence_sum), accuracy_sum)| {
+                let bin_count = *bin_count as f32;
+                (bin_count / count)
+                    * ((confidence_sum / bin_count) - (accuracy_sum / bin_count)).abs()
+            })
+            .sum::<f32>()
+            .clamp(0.0, 1.0);
         SelfAssessment {
             sample_count,
             evidence_confidence,
             mean_prediction_error: (prediction_error_sum / count).clamp(0.0, 1.0),
             risk_calibration: (risk_calibration_sum / count).clamp(0.0, 1.0),
             confidence_calibration_error,
+            brier_score,
+            expected_calibration_error,
             confidence_bias: (confidence_bias_sum / count).clamp(-1.0, 1.0),
             outcome_accuracy: (outcome_accuracy_sum / count).clamp(0.0, 1.0),
             metacognitive_confidence: (evidence_confidence * (1.0 - confidence_calibration_error))
@@ -371,6 +408,8 @@ mod tests {
         let over = SelfReflection::default().evaluate(&[make_record(&confident_but_wrong, 0)]);
         assert!(over.confidence_bias > 0.0);
         assert!(over.confidence_calibration_error > 0.5);
+        assert!(over.brier_score > 0.25);
+        assert!(over.expected_calibration_error > 0.5);
         assert!(over.metacognitive_confidence < over.evidence_confidence);
 
         let mut uncertain_but_right = input("underconfident", 2);
@@ -380,6 +419,8 @@ mod tests {
         let under = SelfReflection::default().evaluate(&[make_record(&uncertain_but_right, 0)]);
         assert!(under.confidence_bias < 0.0);
         assert!(under.outcome_accuracy > over.outcome_accuracy);
+        assert!(under.brier_score > 0.25);
+        assert!(under.expected_calibration_error > 0.5);
     }
 
     #[test]
