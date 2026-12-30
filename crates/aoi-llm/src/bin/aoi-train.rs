@@ -385,7 +385,7 @@ fn benchmark_shared_row_forward_command(args: &[String]) -> Result<(), String> {
     }
     let (model, tokenizer) = load_checkpoint(&args[0])
         .map_err(|error| format!("cannot load FP32 checkpoint: {error}"))?;
-    let mut input_ids = tokenizer.encode(&args[1]);
+    let input_ids = tokenizer.encode(&args[1]);
     if input_ids.is_empty() {
         return Err("benchmark prompt encodes to an empty token sequence".into());
     }
@@ -749,6 +749,7 @@ fn print_usage() {
          Evaluate compact: aoi-train evaluate-mixed <checkpoint.aoimx> <held-out.txt> [sequence-length]\n\
          Compare precision: aoi-train compare-precision <checkpoint.aoi> <held-out.txt> [sequence-length]\\n\\
          Analyze shared-row: aoi-train analyze-shared-row <checkpoint.aoi> [codebook-size] [residuals-per-row] [iterations]\n\
+         Benchmark shared-row: aoi-train benchmark-shared-row-forward <checkpoint.aoi> <prompt> [error-budget-l2] [codebook-size] [residuals-per-row] [iterations] [repeats]\n\
          Inspect:  aoi-train inspect <checkpoint.aoi|checkpoint.aoiq8|checkpoint.aoimx>\n\
          Quantize Q8: aoi-train quantize <checkpoint.aoi> <checkpoint.aoiq8>\n\
          Quantize compact: aoi-train quantize-mixed <checkpoint.aoi> <checkpoint.aoimx>"
