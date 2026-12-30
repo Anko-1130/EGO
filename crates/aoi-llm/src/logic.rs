@@ -42,17 +42,17 @@ impl Proposition {
         }
     }
 
-    pub fn not(operand: Proposition) -> Self {
+    pub fn negation(operand: Proposition) -> Self {
         Self::Not {
             operand: Box::new(operand),
         }
     }
 
-    pub fn and(operands: Vec<Proposition>) -> Self {
+    pub fn conjunction(operands: Vec<Proposition>) -> Self {
         Self::And { operands }
     }
 
-    pub fn or(operands: Vec<Proposition>) -> Self {
+    pub fn disjunction(operands: Vec<Proposition>) -> Self {
         Self::Or { operands }
     }
 
@@ -294,7 +294,7 @@ mod tests {
     #[test]
     fn inconsistent_premises_are_not_reported_as_a_proof() {
         let p = atom("P");
-        let result = check_entailment(&[p.clone(), Proposition::not(p)], &atom("Q")).unwrap();
+        let result = check_entailment(&[p.clone(), Proposition::negation(p)], &atom("Q")).unwrap();
         assert_eq!(result.status, EntailmentStatus::InconsistentPremises);
         assert!(result.counterexample.is_none());
     }
@@ -302,7 +302,7 @@ mod tests {
     #[test]
     fn tautology_and_equivalence_are_evaluated_correctly() {
         let p = atom("P");
-        let tautology = Proposition::or(vec![p.clone(), Proposition::not(p.clone())]);
+        let tautology = Proposition::disjunction(vec![p.clone(), Proposition::negation(p.clone())]);
         assert!(check_tautology(&tautology).unwrap());
         assert!(check_tautology(&Proposition::iff(p.clone(), p)).unwrap());
         assert!(!check_tautology(&atom("R")).unwrap());
@@ -314,7 +314,7 @@ mod tests {
         let q = atom("Q");
         let r = atom("R");
         let premises = [
-            Proposition::and(vec![p.clone(), q.clone()]),
+            Proposition::conjunction(vec![p.clone(), q.clone()]),
             Proposition::implies(q, r.clone()),
         ];
         let result = check_entailment(&premises, &r).unwrap();
@@ -326,9 +326,9 @@ mod tests {
         let too_many_atoms: Vec<_> = (0..=MAX_LOGIC_ATOMS)
             .map(|index| atom(&format!("P{index}")))
             .collect();
-        let expression = Proposition::and(vec![
-            Proposition::and(too_many_atoms[..8].to_vec()),
-            Proposition::and(too_many_atoms[8..].to_vec()),
+        let expression = Proposition::conjunction(vec![
+            Proposition::conjunction(too_many_atoms[..8].to_vec()),
+            Proposition::conjunction(too_many_atoms[8..].to_vec()),
         ]);
         assert_eq!(
             check_entailment(&[], &expression),
@@ -336,13 +336,13 @@ mod tests {
         );
 
         assert_eq!(
-            check_entailment(&[], &Proposition::and(vec![atom("P")])),
+            check_entailment(&[], &Proposition::conjunction(vec![atom("P")])),
             Err(LogicError::InvalidArity)
         );
 
         let mut deep = atom("P");
         for _ in 0..=MAX_LOGIC_DEPTH {
-            deep = Proposition::not(deep);
+            deep = Proposition::negation(deep);
         }
         assert_eq!(check_entailment(&[], &deep), Err(LogicError::TooDeep));
     }
