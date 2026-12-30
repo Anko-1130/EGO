@@ -236,18 +236,18 @@ mod tests {
     fn memory_access_is_disabled_by_default_and_after_revoke() {
         let mut controller = MemoryAccessController::default();
         assert!(!controller.is_enabled(0));
-        assert_eq!(
+        assert!(matches!(
             controller.authorize("local-owner", MemoryAccessAction::Recall, 0),
             Err(MemoryAccessError::ConsentMissing)
-        );
+        ));
         grant(&mut controller, 10);
         assert!(controller.is_enabled(11));
         controller.revoke();
         assert!(!controller.is_enabled(12));
-        assert_eq!(
+        assert!(matches!(
             controller.authorize("local-owner", MemoryAccessAction::Learn, 12),
             Err(MemoryAccessError::ConsentMissing)
-        );
+        ));
     }
 
     #[test]
