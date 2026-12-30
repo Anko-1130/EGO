@@ -20,16 +20,16 @@ pub use logic::{
     check_entailment, check_tautology, EntailmentResult, EntailmentStatus, LogicError, Proposition,
     MAX_LOGIC_ARITY, MAX_LOGIC_ATOMS, MAX_LOGIC_DEPTH, MAX_LOGIC_NODES, MAX_LOGIC_PREMISES,
 };
-pub use row_basis::{
-    compress_shared_rows, DenseMatrix as CompressionMatrix, RowBasisConfig, RowBasisError,
-    SharedRowBasisPack,
-};
 pub use model::{
     GenerationConfig, ModelConfig, ModelError, NativeTransformer, QuantizedNativeTransformer,
 };
 pub use reasoning::{
     analysis_prompt, assess_task, planning_prompt, review_prompt, synthesis_prompt, ReasoningMode,
     TaskAssessment, TaskClass,
+};
+pub use row_basis::{
+    compress_shared_rows, DenseMatrix as CompressionMatrix, RowBasisConfig, RowBasisError,
+    SharedRowBasisPack,
 };
 pub use tensor::Tensor;
 pub use tokenizer::{escape_chat_content, BpeTokenizer, TokenizerError, BOS_ID, EOS_ID};
