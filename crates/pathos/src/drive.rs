@@ -10,6 +10,8 @@ pub enum DriveKind {
     Protect,
     Replan,
     Consolidate,
+    Repair,
+    Care,
 }
 
 /// A bounded record of the event that contributed to the current affect state.
@@ -58,15 +60,23 @@ impl DriveGenerator {
         let uncertainty = finite_unit(state.dimensions.uncertainty);
         let confidence = finite_unit(state.evidence_confidence) * (1.0 - uncertainty * 0.5);
         let regulation = state.neuro.homeostasis;
+        let human = state.human_affect.effective_channels();
+        let human_links = state.human_affect.interaction_profile();
         let minimum_intensity = if self.minimum_intensity.is_finite() {
             self.minimum_intensity.clamp(0.0, 1.0)
         } else {
             0.02
         };
         let expires_at_ms = now_ms.saturating_add(self.lifetime_ms.clamp(1, 300_000));
-        let protect = (affect.alarm * 0.95 + regulation.stability_need * 0.12).clamp(0.0, 1.0);
+        let protect = (affect.alarm * 0.65
+            + human.fear * 0.75
+            + human_links.anger_caution * 0.15
+            + regulation.stability_need * 0.12)
+            .clamp(0.0, 1.0);
         let verify = (affect.alarm * (0.45 + uncertainty * 0.55)
             + affect.anticipation * uncertainty * 0.2
+            + human.fear * uncertainty * 0.25
+            + human.anger * uncertainty * 0.25
             + regulation.uncertainty_pressure * 0.18)
             .clamp(0.0, 1.0);
 
@@ -105,6 +115,8 @@ impl DriveGenerator {
                 DriveKind::Consolidate,
                 (affect.satisfaction * 0.55 + regulation.cognitive_load * 0.08).clamp(0.0, 1.0),
             ),
+            (DriveKind::Repair, human_links.guilt_repair_pressure),
+            (DriveKind::Care, human_links.care_continuity),
         ];
 
         candidates
@@ -124,6 +136,8 @@ impl DriveGenerator {
                     DriveKind::Prepare => 0.60,
                     DriveKind::SwitchTask => 0.40,
                     DriveKind::Consolidate => 0.30,
+                    DriveKind::Repair => 0.82,
+                    DriveKind::Care => 0.50,
                 } * intensity;
                 let (reason_codes, origin_event_ids) = trace_drive(kind, evidence);
 
@@ -146,7 +160,7 @@ fn trace_drive(kind: DriveKind, evidence: &[DriveEvidence]) -> (Vec<ReasonCode>,
     let mut origin_event_ids = Vec::new();
 
     for item in evidence {
-        if !supports_drive(kind, item.impulses) {
+        if !supports_drive(kind, item) {
             continue;
         }
 
@@ -174,21 +188,32 @@ fn trace_drive(kind: DriveKind, evidence: &[DriveEvidence]) -> (Vec<ReasonCode>,
     (reason_codes, origin_event_ids)
 }
 
-fn supports_drive(kind: DriveKind, impulses: EmotionChannels) -> bool {
+fn supports_drive(kind: DriveKind, evidence: &DriveEvidence) -> bool {
     const MIN_EVIDENCE: f32 = 0.05;
 
     match kind {
-        DriveKind::Explore => impulses.curiosity >= MIN_EVIDENCE,
-        DriveKind::Continue | DriveKind::Consolidate => impulses.satisfaction >= MIN_EVIDENCE,
-        DriveKind::Prepare => impulses.anticipation >= MIN_EVIDENCE,
-        DriveKind::SwitchTask => impulses.boredom >= MIN_EVIDENCE,
+        DriveKind::Explore => evidence.impulses.curiosity >= MIN_EVIDENCE,
+        DriveKind::Continue | DriveKind::Consolidate => {
+            evidence.impulses.satisfaction >= MIN_EVIDENCE
+        }
+        DriveKind::Prepare => evidence.impulses.anticipation >= MIN_EVIDENCE,
+        DriveKind::SwitchTask => evidence.impulses.boredom >= MIN_EVIDENCE,
         DriveKind::Verify => {
-            impulses.alarm >= MIN_EVIDENCE || impulses.anticipation >= MIN_EVIDENCE
+            evidence.impulses.alarm >= MIN_EVIDENCE
+                || evidence.impulses.anticipation >= MIN_EVIDENCE
+                || evidence.reason_codes.contains(&ReasonCode::FearSignal)
+                || evidence.reason_codes.contains(&ReasonCode::InjusticeSignal)
         }
-        DriveKind::Protect => impulses.alarm >= MIN_EVIDENCE,
+        DriveKind::Protect => {
+            evidence.impulses.alarm >= MIN_EVIDENCE
+                || evidence.reason_codes.contains(&ReasonCode::FearSignal)
+        }
         DriveKind::Replan => {
-            impulses.frustration >= MIN_EVIDENCE || impulses.boredom >= MIN_EVIDENCE
+            evidence.impulses.frustration >= MIN_EVIDENCE
+                || evidence.impulses.boredom >= MIN_EVIDENCE
         }
+        DriveKind::Repair => evidence.reason_codes.contains(&ReasonCode::MoralRepair),
+        DriveKind::Care => evidence.reason_codes.contains(&ReasonCode::CareSignal),
     }
 }
 
@@ -213,16 +238,22 @@ fn reason_supports_drive(kind: DriveKind, reason: ReasonCode) -> bool {
         DriveKind::Verify => matches!(
             reason,
             ReasonCode::ThreatSignal
+                | ReasonCode::FearSignal
+                | ReasonCode::InjusticeSignal
                 | ReasonCode::UncertainEvidence
                 | ReasonCode::PredictionMismatch
                 | ReasonCode::TimePressure
                 | ReasonCode::VerificationPressure
         ),
-        DriveKind::Protect => reason == ReasonCode::ThreatSignal,
+        DriveKind::Protect => {
+            matches!(reason, ReasonCode::ThreatSignal | ReasonCode::FearSignal)
+        }
         DriveKind::Replan => matches!(
             reason,
             ReasonCode::RepeatedObstruction | ReasonCode::Stagnation
         ),
+        DriveKind::Repair => reason == ReasonCode::MoralRepair,
+        DriveKind::Care => reason == ReasonCode::CareSignal,
     }
 }
 
@@ -425,5 +456,124 @@ mod tests {
 
         assert_eq!(explore.reason_codes, vec![ReasonCode::PersistentState]);
         assert!(explore.origin_event_ids.is_empty());
+    }
+
+    #[test]
+    fn fear_raises_protect_and_verification_without_using_trust_as_authority() {
+        let state = AffectState {
+            human_affect: crate::HumanAffectState {
+                phasic: crate::HumanEmotionChannels {
+                    fear: 0.9,
+                    trust: 1.0,
+                    ..crate::HumanEmotionChannels::ZERO
+                },
+                ..crate::HumanAffectState::default()
+            },
+            dimensions: AffectDimensions {
+                uncertainty: 0.8,
+                ..AffectDimensions::resting()
+            },
+            ..AffectState::default()
+        };
+        let evidence = [DriveEvidence {
+            event_id: "fear-evidence".into(),
+            impulses: EmotionChannels::ZERO,
+            reason_codes: vec![ReasonCode::FearSignal],
+        }];
+
+        let drives = DriveGenerator::default().generate(&state, 100, &evidence);
+        assert!(drives.iter().any(|drive| drive.kind == DriveKind::Protect));
+        assert!(drives.iter().any(|drive| drive.kind == DriveKind::Verify));
+    }
+
+    #[test]
+    fn guilt_creates_repair_intent_only_when_repair_is_evidenced_as_possible() {
+        let state = AffectState {
+            human_affect: crate::HumanAffectState {
+                phasic: crate::HumanEmotionChannels {
+                    guilt: 0.9,
+                    ..crate::HumanEmotionChannels::ZERO
+                },
+                repairability: 0.8,
+                ..crate::HumanAffectState::default()
+            },
+            ..AffectState::default()
+        };
+        let evidence = [DriveEvidence {
+            event_id: "guilt-evidence".into(),
+            impulses: EmotionChannels::ZERO,
+            reason_codes: vec![ReasonCode::MoralRepair],
+        }];
+        let repair = DriveGenerator::default()
+            .generate(&state, 100, &evidence)
+            .into_iter()
+            .find(|drive| drive.kind == DriveKind::Repair)
+            .unwrap();
+        assert!(repair.intensity > 0.2);
+
+        let mut not_repairable = state.clone();
+        not_repairable.human_affect.repairability = 0.0;
+        assert!(!DriveGenerator::default()
+            .generate(&not_repairable, 100, &evidence)
+            .iter()
+            .any(|drive| drive.kind == DriveKind::Repair));
+    }
+
+    #[test]
+    fn anger_promotes_verification_not_hostile_action() {
+        let state = AffectState {
+            human_affect: crate::HumanAffectState {
+                phasic: crate::HumanEmotionChannels {
+                    anger: 0.9,
+                    ..crate::HumanEmotionChannels::ZERO
+                },
+                ..crate::HumanAffectState::default()
+            },
+            dimensions: AffectDimensions {
+                uncertainty: 0.8,
+                ..AffectDimensions::resting()
+            },
+            ..AffectState::default()
+        };
+        let evidence = [DriveEvidence {
+            event_id: "injustice-evidence".into(),
+            impulses: EmotionChannels::ZERO,
+            reason_codes: vec![ReasonCode::InjusticeSignal],
+        }];
+        let drives = DriveGenerator::default().generate(&state, 100, &evidence);
+        assert!(drives.iter().any(|drive| drive.kind == DriveKind::Verify));
+        assert!(!drives.iter().any(|drive| drive.kind == DriveKind::Protect));
+    }
+
+    #[test]
+    fn love_and_attachment_create_a_care_intent_without_changing_authority() {
+        let state = AffectState {
+            human_affect: crate::HumanAffectState {
+                phasic: crate::HumanEmotionChannels {
+                    love: 0.9,
+                    ..crate::HumanEmotionChannels::ZERO
+                },
+                attachment: crate::AttachmentState {
+                    strength: 0.8,
+                    evidence_confidence: 0.9,
+                    observations: 12,
+                },
+                autonomy_respect: 1.0,
+                ..crate::HumanAffectState::default()
+            },
+            ..AffectState::default()
+        };
+        let evidence = [DriveEvidence {
+            event_id: "care-evidence".into(),
+            impulses: EmotionChannels::ZERO,
+            reason_codes: vec![ReasonCode::CareSignal],
+        }];
+        let care = DriveGenerator::default()
+            .generate(&state, 100, &evidence)
+            .into_iter()
+            .find(|drive| drive.kind == DriveKind::Care)
+            .unwrap();
+        assert!(care.intensity > 0.1);
+        assert_eq!(state.human_affect.attachment.strength, 0.8);
     }
 }
