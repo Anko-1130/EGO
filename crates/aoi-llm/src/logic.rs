@@ -203,10 +203,7 @@ fn collect_atoms(
             if symbol.trim().is_empty() {
                 return Err(LogicError::EmptyAtom);
             }
-            if symbol.len() > 64
-                || symbol.trim() != symbol
-                || symbol.chars().any(char::is_control)
-            {
+            if symbol.len() > 64 || symbol.trim() != symbol || symbol.chars().any(char::is_control) {
                 return Err(LogicError::InvalidAtom);
             }
             atoms.insert(symbol.clone());
@@ -244,12 +241,12 @@ fn evaluate(proposition: &Proposition, assignment: &BTreeMap<String, bool>) -> b
     match proposition {
         Proposition::Atom { symbol } => assignment.get(symbol).copied().unwrap_or(false),
         Proposition::Not { operand } => !evaluate(operand, assignment),
-        Proposition::And { operands } => operands
-            .iter()
-            .all(|operand| evaluate(operand, assignment)),
-        Proposition::Or { operands } => operands
-            .iter()
-            .any(|operand| evaluate(operand, assignment)),
+        Proposition::And { operands } => {
+            operands.iter().all(|operand| evaluate(operand, assignment))
+        }
+        Proposition::Or { operands } => {
+            operands.iter().any(|operand| evaluate(operand, assignment))
+        }
         Proposition::Implies {
             antecedent,
             consequent,
@@ -272,11 +269,8 @@ mod tests {
     fn modus_ponens_is_proved_by_exhaustive_truth_table() {
         let p = atom("P");
         let q = atom("Q");
-        let result = check_entailment(
-            &[Proposition::implies(p.clone(), q.clone()), p],
-            &q,
-        )
-        .unwrap();
+        let result =
+            check_entailment(&[Proposition::implies(p.clone(), q.clone()), p], &q).unwrap();
         assert_eq!(result.status, EntailmentStatus::Entailed);
         assert_eq!(result.atoms, vec!["P", "Q"]);
         assert_eq!(result.assignments_examined, 4);
