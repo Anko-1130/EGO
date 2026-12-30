@@ -1965,7 +1965,10 @@ mod tests {
         let after = model.forward_logits(&[1, 2, 3]).unwrap();
         assert_eq!(report.len(), 7);
         assert_eq!(
-            report.iter().map(|item| item.family.as_str()).collect::<Vec<_>>(),
+            report
+                .iter()
+                .map(|item| item.family.as_str())
+                .collect::<Vec<_>>(),
             vec![
                 "attention.query",
                 "attention.key",
