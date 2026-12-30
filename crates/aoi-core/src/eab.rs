@@ -846,10 +846,7 @@ mod tests {
         eab.observe_validated_with_priority(observation("medium"), 0.8);
 
         let working_memory = eab.working_memory();
-        let ids: Vec<&str> = working_memory
-            .iter()
-            .map(|item| item.id.as_str())
-            .collect();
+        let ids: Vec<&str> = working_memory.iter().map(|item| item.id.as_str()).collect();
         assert_eq!(ids, vec!["high", "medium"]);
         assert_eq!(working_memory[0].confidence, 0.9);
     }
