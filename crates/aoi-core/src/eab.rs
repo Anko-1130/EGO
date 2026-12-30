@@ -530,7 +530,7 @@ impl Eab {
             }
         }
         self.seen_ids.insert(id.clone());
-        self.seen_order.push_back(id);
+        self.seen_order.push_back(id.clone());
         while self.seen_order.len() > self.config.max_seen_observations {
             if let Some(expired) = self.seen_order.pop_front() {
                 self.seen_ids.remove(&expired);
