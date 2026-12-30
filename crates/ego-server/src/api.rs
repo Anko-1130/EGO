@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use aoi_core::lingua::LinguaAnalysis;
 use aoi_core::{AoiRuntime, MotivatedPlanTask, PlanTask};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -366,13 +367,14 @@ pub(crate) async fn chat(
             learning_progress: learning.signals.learning_progress,
             task_value: learning.signals.task_value,
         };
-        core.process_utterance_with_context(message, &history, &recalled_memories, appraisal)
-            .map_err(|_| {
-                api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "LINGUA解析結果をEAB/PECPへ統合できませんでした。",
-                )
-            })?;
+        let lingua_report =
+            core.process_utterance_with_context(message, &history, &recalled_memories, appraisal)
+                .map_err(|_| {
+                    api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "LINGUA解析結果をEAB/PECPへ統合できませんでした。",
+                    )
+                })?;
         let (mut prompt, affect, mut control) = build_system_prompt(core.pecp(), &learning.signals)
             .map_err(|_| {
                 api_error(
@@ -456,6 +458,8 @@ pub(crate) async fn chat(
         prompt.push_str(
             "\nFollow this dependency-safe order. AHC drive priorities select among ready tasks; they never override prerequisites or PECP authority.",
         );
+        prompt.push_str("\n\nLINGUA STRUCTURED ANALYSIS (candidate evidence, not verified truth):\n");
+        prompt.push_str(&lingua_context(&lingua_report.analysis));
         let snapshot = core.pecp().snapshot();
         let observation = state
             .affect_observer
@@ -788,6 +792,63 @@ pub(crate) async fn feedback(
         recorded: true,
         rating: request.rating,
     }))
+}
+
+fn bounded_prompt_field(value: &str, max_chars: usize) -> String {
+    value.chars().take(max_chars).collect()
+}
+
+fn lingua_context(analysis: &LinguaAnalysis) -> String {
+    let mut output = format!(
+        "language={:?}; confidence={:.3}; frames={} references={} ambiguities={}\\n",
+        analysis.language,
+        analysis.confidence,
+        analysis.frames.len(),
+        analysis.references.len(),
+        analysis.ambiguities.len(),
+    );
+    for (index, frame) in analysis.frames.iter().take(12).enumerate() {
+        output.push_str(&format!(
+            "frame[{index}]: predicate={} polarity={:?} modality={:?} tense={} conditional={}\\n",
+            bounded_prompt_field(&frame.predicate, 96),
+            frame.polarity,
+            frame.modality,
+            bounded_prompt_field(&frame.tense, 24),
+            frame.conditional,
+        ));
+        for argument in frame.arguments.iter().take(8) {
+            output.push_str(&format!(
+                "  role={:?} text={}\\n",
+                argument.role,
+                bounded_prompt_field(&argument.text, 128),
+            ));
+        }
+    }
+    for reference in analysis.references.iter().take(8) {
+        output.push_str(&format!(
+            "reference: expression={} antecedent={} score={:.3} resolved={}\\n",
+            bounded_prompt_field(&reference.expression, 96),
+            bounded_prompt_field(&reference.antecedent, 96),
+            reference.score,
+            reference.resolved,
+        ));
+    }
+    for ambiguity in analysis.ambiguities.iter().take(8) {
+        output.push_str(&format!(
+            "ambiguity: kind={:?} expression={} alternatives={} explanation={}\\n",
+            ambiguity.kind,
+            bounded_prompt_field(&ambiguity.expression, 96),
+            ambiguity
+                .alternatives
+                .iter()
+                .take(3)
+                .map(|value| bounded_prompt_field(value, 80))
+                .collect::<Vec<_>>()
+                .join(" | "),
+            bounded_prompt_field(&ambiguity.explanation, 160),
+        ));
+    }
+    output
 }
 
 fn api_error(status: StatusCode, message: &'static str) -> (StatusCode, Json<ApiError>) {
