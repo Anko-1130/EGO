@@ -1151,6 +1151,33 @@ mod tests {
         assert_eq!(exact.output, full);
         assert_eq!(exact.skipped_residual_l2_upper_bound, 0.0);
         assert_eq!(exact.residual_macs_applied, exact.total_residual_macs);
+        assert_eq!(exact.priority_rows_ranked, 0);
+    }
+
+    #[test]
+    fn budget_above_total_residual_bound_skips_sorting_and_all_corrections() {
+        let matrices = make_family();
+        let pack = compress_shared_rows(
+            &matrices,
+            RowBasisConfig {
+                codebook_size: 4,
+                iterations: 8,
+                residuals_per_row: 1,
+                seed: 37,
+            },
+        )
+        .unwrap();
+        let input = vec![1.0f32; matrices[0].rows()];
+        let adaptive = pack
+            .project_with_residual_budget(0, &input, f64::MAX)
+            .unwrap();
+        assert_eq!(adaptive.priority_rows_ranked, 0);
+        assert_eq!(adaptive.residual_rows_applied, 0);
+        assert_eq!(adaptive.residual_macs_applied, 0);
+        assert_eq!(adaptive.skipped_residual_l2_upper_bound, 0.0_f64.max(
+            adaptive.skipped_residual_l2_upper_bound
+        ));
+        assert!(adaptive.skipped_residual_l2_upper_bound <= f64::MAX);
     }
 
     #[test]
