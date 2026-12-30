@@ -319,6 +319,10 @@ impl AoiRuntime {
             }
         }
 
+        // PECP reserves three tags for observation provenance. Keep the
+        // semantic projection within the remaining per-experience budget.
+        concepts.truncate(10);
+        relations.truncate(10);
         let observation = CognitiveObservation {
             id: event_id.clone(),
             source: match analysis.language {
@@ -499,6 +503,20 @@ impl AoiRuntime {
     {
         plan.validate()
             .map_err(|_| GateError::InvalidRequestEncoding)?;
+        // The integrated observation reserves four journal tags (source,
+        // timestamp, confidence, and one execution concept).
+        if plan.domain_tags.len() > 28
+            || plan.domain_tags.iter().any(|tag| {
+                let normalized = tag.trim().to_lowercase();
+                normalized.starts_with("aoi:c:")
+                    || normalized.starts_with("aoi:r:")
+                    || normalized.starts_with("aoi:s:")
+                    || normalized.starts_with("aoi:t:")
+                    || normalized.starts_with("aoi:p:")
+            })
+        {
+            return Err(GateError::InvalidRequestEncoding);
+        }
         let execution = gateway.execute(request)?;
         let feedback = &execution.feedback;
         let mut event = plan.event_template;
