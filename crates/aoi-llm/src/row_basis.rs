@@ -857,6 +857,61 @@ mod tests {
     }
 
     #[test]
+    fn source_backed_evaluation_reports_error_storage_and_compute_tradeoffs() {
+        let matrices = make_family();
+        let pack = compress_shared_rows(
+            &matrices,
+            RowBasisConfig {
+                codebook_size: 4,
+                iterations: 8,
+                residuals_per_row: 1,
+                seed: 13,
+            },
+        )
+        .unwrap();
+        let report = evaluate_shared_row_pack("attention.query", &matrices, &pack, 32).unwrap();
+        assert_eq!(report.family, "attention.query");
+        assert_eq!(report.matrix_count, 4);
+        assert_eq!(report.total_rows, 128);
+        assert_eq!(report.columns, 64);
+        assert_eq!(report.prototype_count, 4);
+        assert_eq!(report.residual_count, 128);
+        assert!(report.shared_basis_ratio_to_fp32 < 0.1);
+        assert!(report.shared_basis_ratio_to_groupwise_int4 < 1.0);
+        assert!(report.estimated_macs_ratio_to_dense < 1.0);
+        assert!(report.maximum_absolute_reconstruction_error < 0.01);
+        assert!(report.rms_reconstruction_error < 0.01);
+        assert!(report.relative_frobenius_error < 0.01);
+    }
+
+    #[test]
+    fn source_backed_evaluation_rejects_mismatched_source_shapes() {
+        let matrices = make_family();
+        let pack = compress_shared_rows(
+            &matrices,
+            RowBasisConfig {
+                codebook_size: 4,
+                iterations: 4,
+                residuals_per_row: 1,
+                seed: 17,
+            },
+        )
+        .unwrap();
+        let wrong_source = DenseMatrix::new(31, 64, vec![0.0; 31 * 64]).unwrap();
+        let result = evaluate_shared_row_pack(
+            "attention.query",
+            &[wrong_source],
+            &pack,
+            32,
+        );
+        assert_eq!(result, Err(RowBasisError::InvalidConfig));
+        assert_eq!(
+            evaluate_shared_row_pack("", &matrices, &pack, 32),
+            Err(RowBasisError::InvalidConfig)
+        );
+    }
+
+    #[test]
     fn aggregated_projection_matches_dense_projection_when_residuals_cover_error() {
         let matrices = make_family();
         let packed = compress_shared_rows(
