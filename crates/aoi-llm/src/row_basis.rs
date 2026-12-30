@@ -826,7 +826,7 @@ pub fn compress_shared_rows(
             if !exact_residual_norm.is_finite() || !rounded_norm.is_finite() {
                 return Err(RowBasisError::NonFiniteValue);
             }
-            target.residual_l2_norms[row_index] = if rounded_norm as f64 < exact_residual_norm {
+            target.residual_l2_norms[row_index] = if (rounded_norm as f64) < exact_residual_norm {
                 f32::from_bits(rounded_norm.to_bits() + 1)
             } else {
                 rounded_norm
