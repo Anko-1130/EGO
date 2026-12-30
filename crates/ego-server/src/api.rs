@@ -1,25 +1,28 @@
 use std::sync::{Arc, Mutex};
 
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use pathos::AffectiveComplexes;
-use pecp::PecpCore;
+use pathos::{AffectObservation, AffectObserver, AffectiveComplexes};
+use pecp::{MemoryAccessAction, MemoryAccessController, PecpCore};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
 use crate::cognition::{build_system_prompt, record_explicit_feedback, record_user_observation};
+use crate::inference::{InferenceError, LocalLanguageModel};
 use crate::learning::{self, DialogueLearning, LearningMemoryStore};
-use crate::provider::{OpenAiCompatibleProvider, ProviderError};
 use crate::reasoning::{self, ReasoningPolicy, ReasoningTelemetry};
 use crate::sessions::{SessionError, SessionStore, StoredMessage};
 
 pub struct AppState {
-    pub provider: Option<OpenAiCompatibleProvider>,
+    pub model: Option<LocalLanguageModel>,
     pub reasoning_policy: ReasoningPolicy,
     pub cognitive: Mutex<PecpCore>,
+    pub affect_observer: Mutex<AffectObserver>,
     pub learning_memory: Mutex<LearningMemoryStore>,
+    pub memory_access: Mutex<MemoryAccessController>,
+    pub runtime_started_at: std::time::Instant,
     pub sessions: SessionStore,
 }
 
@@ -80,11 +83,43 @@ impl From<AffectiveComplexes> for AffectTelemetry {
 }
 
 #[derive(Serialize)]
+pub struct AffectObservationTelemetry {
+    observed_at_ms: u64,
+    dominant_affect: String,
+    active_channel_count: u8,
+    effective_intensity: f32,
+    baseline_deviation: f32,
+    affect_drive_coupled: bool,
+    state_change: f32,
+    dominant_affect_persistence: u32,
+    sample_count: u32,
+    subjective_experience: String,
+}
+
+impl From<AffectObservation> for AffectObservationTelemetry {
+    fn from(value: AffectObservation) -> Self {
+        Self {
+            observed_at_ms: value.observed_at_ms,
+            dominant_affect: format!("{:?}", value.dominant_affect),
+            active_channel_count: value.active_channel_count,
+            effective_intensity: value.effective_intensity,
+            baseline_deviation: value.baseline_deviation,
+            affect_drive_coupled: value.affect_drive_coupled,
+            state_change: value.state_change,
+            dominant_affect_persistence: value.dominant_affect_persistence,
+            sample_count: value.sample_count,
+            subjective_experience: format!("{:?}", value.subjective_experience),
+        }
+    }
+}
+
+#[derive(Serialize)]
 pub struct ChatResponse {
     conversation_id: String,
     message_id: String,
     reply: String,
     affect: AffectTelemetry,
+    affect_observation: AffectObservationTelemetry,
     reasoning: ReasoningTelemetry,
 }
 
@@ -93,10 +128,31 @@ pub(crate) struct HealthResponse {
     status: &'static str,
     engine: &'static str,
     assistant: &'static str,
-    provider_configured: bool,
+    inference_ready: bool,
     model: Option<String>,
     ledger_records: usize,
     persistent_memories: usize,
+    affect_observation_samples: usize,
+    memory_access_enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryConsentRequest {
+    pub enabled: bool,
+    pub challenge_id: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct MemoryConsentResponse {
+    enabled: bool,
+    expires_in_ms: u64,
+}
+
+#[derive(Serialize)]
+pub struct MemoryConsentChallengeResponse {
+    challenge_id: String,
+    expires_in_ms: u64,
 }
 
 #[derive(Serialize)]
@@ -116,27 +172,41 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<HealthRes
     let (ledger_records, model) = match state.cognitive.lock() {
         Ok(core) => (
             core.record_count(),
-            state
-                .provider
-                .as_ref()
-                .map(|provider| provider.model().to_owned()),
+            state.model.as_ref().map(|model| model.model().to_owned()),
         ),
         Err(_) => (0, None),
     };
-    let persistent_memories = state
-        .learning_memory
+    let affect_observation_samples = state
+        .affect_observer
         .lock()
-        .map(|memory| memory.len())
+        .map(|observer| observer.sample_count())
         .unwrap_or(0);
+    let now_ms = monotonic_now_ms(&state);
+    let memory_access_enabled = state
+        .memory_access
+        .lock()
+        .map(|access| access.is_enabled(now_ms))
+        .unwrap_or(false);
+    let persistent_memories = if memory_access_enabled {
+        state
+            .learning_memory
+            .lock()
+            .map(|memory| memory.len())
+            .unwrap_or(0)
+    } else {
+        0
+    };
 
     Json(HealthResponse {
         status: "ok",
         engine: "AOI",
         assistant: "AOI",
-        provider_configured: state.provider.is_some(),
+        inference_ready: state.model.is_some(),
         model,
         ledger_records,
         persistent_memories,
+        affect_observation_samples,
+        memory_access_enabled,
     })
 }
 
@@ -144,10 +214,10 @@ pub(crate) async fn chat(
     State(state): State<Arc<AppState>>,
     Json(request): Json<ChatRequest>,
 ) -> ApiResult<ChatResponse> {
-    let provider = state.provider.as_ref().ok_or_else(|| {
+    let model = state.model.as_ref().ok_or_else(|| {
         api_error(
             StatusCode::SERVICE_UNAVAILABLE,
-            "推論プロバイダーが未設定です。AOI_API_KEY と AOI_MODEL を設定してください。",
+            "AOI独自LLMが未ロードです。AOI_MODEL_PATHに学習済みのAOIチェックポイントを指定してください。",
         )
     })?;
 
@@ -172,43 +242,104 @@ pub(crate) async fn chat(
 
     // Give the extractor the existing stable keys so corrections update
     // the original memory rather than creating parallel duplicates.
-    let extraction_index = state
-        .learning_memory
-        .lock()
-        .map_err(|_| {
+    let extraction_index = {
+        let now_ms = monotonic_now_ms(&state);
+        let access = state.memory_access.lock().map_err(|_| {
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "長期記憶ストアのロックに失敗しました。",
+                "PECP同意ゲートのロックに失敗しました。",
             )
-        })?
-        .extraction_context();
+        })?;
+        if let Ok(permit) = access.authorize(
+            learning::MEMORY_OWNER_ID,
+            MemoryAccessAction::Recall,
+            now_ms,
+        ) {
+            state
+                .learning_memory
+                .lock()
+                .map_err(|_| {
+                    api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "長期記憶ストアのロックに失敗しました。",
+                    )
+                })?
+                .extraction_context_authorized(&permit, now_ms)
+                .map_err(|_| {
+                    api_error(
+                        StatusCode::FORBIDDEN,
+                        "PECPが長期記憶の参照を拒否しました。",
+                    )
+                })?
+        } else {
+            String::new()
+        }
+    };
 
     // One semantic pass supplies both PATHOS appraisal and durable memory
     // candidates. If it fails, the ordinary chat path remains available.
     let extraction_result =
-        learning::extract_dialogue_learning(provider, message, &extraction_index).await;
+        learning::extract_dialogue_learning(model, message, &extraction_index).await;
     let learning_extraction_succeeded = extraction_result.is_ok();
     let learning = extraction_result.unwrap_or_else(|_| DialogueLearning::fallback());
 
     let memory_context = {
-        let mut memory = state.learning_memory.lock().map_err(|_| {
+        let now_ms = monotonic_now_ms(&state);
+        let access = state.memory_access.lock().map_err(|_| {
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "長期記憶ストアのロックに失敗しました。",
+                "PECP同意ゲートのロックに失敗しました。",
             )
         })?;
-        memory
-            .remember(&learning.memories, &user_message_id, message)
-            .map_err(|_| {
+        if let Ok(write_permit) =
+            access.authorize(learning::MEMORY_OWNER_ID, MemoryAccessAction::Learn, now_ms)
+        {
+            let recall_permit = access
+                .authorize(
+                    learning::MEMORY_OWNER_ID,
+                    MemoryAccessAction::Recall,
+                    now_ms,
+                )
+                .map_err(|_| {
+                    api_error(
+                        StatusCode::FORBIDDEN,
+                        "PECPが長期記憶の参照を拒否しました。",
+                    )
+                })?;
+            let mut memory = state.learning_memory.lock().map_err(|_| {
                 api_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    "長期記憶を保存できませんでした。",
+                    "長期記憶ストアのロックに失敗しました。",
                 )
             })?;
-        memory.context_for(message, &learning.domain_tags)
+            memory
+                .remember_authorized(
+                    &write_permit,
+                    now_ms,
+                    &learning.memories,
+                    &user_message_id,
+                    message,
+                )
+                .map_err(|_| {
+                    api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "PECP許可済みの長期記憶を保存できませんでした。",
+                    )
+                })?;
+            memory
+                .context_for_authorized(&recall_permit, now_ms, message, &learning.domain_tags)
+                .map_err(|_| {
+                    api_error(
+                        StatusCode::FORBIDDEN,
+                        "PECPが長期記憶の参照を拒否しました。",
+                    )
+                })?
+        } else {
+            String::new()
+        }
     };
 
-    let (mut system_prompt, affect, reasoning_control) = {
+    let (mut system_prompt, affect, reasoning_control, affect_observation) = {
         let mut core = state.cognitive.lock().map_err(|_| {
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -221,12 +352,36 @@ pub(crate) async fn chat(
                 "入力経験を記録できませんでした。",
             )
         })?;
-        build_system_prompt(&core, &learning.signals).map_err(|_| {
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "認知状態を構成できませんでした。",
-            )
-        })?
+        let (prompt, affect, control) =
+            build_system_prompt(&core, &learning.signals).map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "認知状態を構成できませんでした。",
+                )
+            })?;
+        let snapshot = core.snapshot();
+        let observation = state
+            .affect_observer
+            .lock()
+            .map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "情動観測器のロックに失敗しました。",
+                )
+            })?
+            .observe_next(&snapshot)
+            .map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "情動状態を観測できませんでした。",
+                )
+            })?;
+        (
+            prompt,
+            affect,
+            control,
+            AffectObservationTelemetry::from(observation),
+        )
     };
     if !memory_context.is_empty() {
         system_prompt.push_str("\n\n");
@@ -234,7 +389,7 @@ pub(crate) async fn chat(
     }
 
     let (reply, mut reasoning_telemetry) = reasoning::generate(
-        provider,
+        model,
         state.reasoning_policy,
         &system_prompt,
         &conversation.messages,
@@ -242,9 +397,9 @@ pub(crate) async fn chat(
         reasoning_control,
     )
     .await
-    .map_err(provider_error)?;
-    // Count the semantic learning request as part of the actual provider work.
-    reasoning_telemetry.provider_calls = reasoning_telemetry.provider_calls.saturating_add(1);
+    .map_err(inference_error)?;
+    // Count the semantic extraction request as another local AOI inference pass.
+    reasoning_telemetry.inference_passes = reasoning_telemetry.inference_passes.saturating_add(1);
     reasoning_telemetry.learning_extraction_calls = 1;
     reasoning_telemetry.learning_extraction_succeeded = learning_extraction_succeeded;
 
@@ -294,8 +449,134 @@ pub(crate) async fn chat(
         message_id: assistant_message_id,
         reply,
         affect: affect.into(),
+        affect_observation,
         reasoning: reasoning_telemetry,
     }))
+}
+
+pub(crate) async fn memory_consent_challenge(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> ApiResult<MemoryConsentChallengeResponse> {
+    require_local_same_origin(&headers)?;
+    let challenge_id = Uuid::new_v4().to_string();
+    let now_ms = monotonic_now_ms(&state);
+    let challenge = state
+        .memory_access
+        .lock()
+        .map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "PECP同意ゲートのロックに失敗しました。",
+            )
+        })?
+        .issue_challenge(challenge_id, learning::MEMORY_OWNER_ID, now_ms, 60_000)
+        .map_err(|_| {
+            api_error(
+                StatusCode::FORBIDDEN,
+                "PECPが記憶アクセスの確認要求を拒否しました。",
+            )
+        })?;
+    Ok(Json(MemoryConsentChallengeResponse {
+        challenge_id: challenge.challenge_id().to_owned(),
+        expires_in_ms: challenge.expires_by_ms().saturating_sub(now_ms),
+    }))
+}
+
+pub(crate) async fn update_memory_consent(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<MemoryConsentRequest>,
+) -> ApiResult<MemoryConsentResponse> {
+    require_local_same_origin(&headers)?;
+    let now_ms = monotonic_now_ms(&state);
+    let mut access = state.memory_access.lock().map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "PECP同意ゲートのロックに失敗しました。",
+        )
+    })?;
+    let expires_at = if request.enabled {
+        let challenge_id = request.challenge_id.as_deref().ok_or_else(|| {
+            api_error(
+                StatusCode::BAD_REQUEST,
+                "有効化には最新の確認IDが必要です。",
+            )
+        })?;
+        access
+            .grant(
+                challenge_id,
+                learning::MEMORY_OWNER_ID,
+                now_ms,
+                8 * 60 * 60 * 1_000,
+                true,
+            )
+            .map_err(|_| {
+                api_error(
+                    StatusCode::FORBIDDEN,
+                    "PECPが記憶アクセス許可を拒否しました。",
+                )
+            })?
+    } else {
+        access.revoke();
+        now_ms
+    };
+    Ok(Json(MemoryConsentResponse {
+        enabled: access.is_enabled(now_ms),
+        expires_in_ms: expires_at.saturating_sub(now_ms),
+    }))
+}
+
+fn monotonic_now_ms(state: &AppState) -> u64 {
+    state
+        .runtime_started_at
+        .elapsed()
+        .as_millis()
+        .min(u64::MAX as u128) as u64
+}
+
+fn require_local_same_origin(headers: &HeaderMap) -> Result<(), (StatusCode, Json<ApiError>)> {
+    let origin = headers
+        .get("origin")
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| {
+            api_error(
+                StatusCode::FORBIDDEN,
+                "同一オリジンの明示的操作だけを受け付けます。",
+            )
+        })?;
+    let host = headers
+        .get("host")
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "接続元ホストを検証できません。"))?;
+    let authority = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+        .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "Originが不正です。"))?;
+    let loopback_host = host.eq_ignore_ascii_case("localhost")
+        || host.to_ascii_lowercase().starts_with("localhost:")
+        || host == "127.0.0.1"
+        || host.starts_with("127.0.0.1:")
+        || host == "[::1]"
+        || host.starts_with("[::1]:");
+    if !authority.eq_ignore_ascii_case(host) || !loopback_host {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "ローカル同一オリジン以外からの操作は拒否されました。",
+        ));
+    }
+    if let Some(fetch_site) = headers
+        .get("sec-fetch-site")
+        .and_then(|value| value.to_str().ok())
+    {
+        if fetch_site != "same-origin" {
+            return Err(api_error(
+                StatusCode::FORBIDDEN,
+                "同一オリジン以外のブラウザー要求は拒否されました。",
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn feedback(
@@ -364,22 +645,35 @@ pub(crate) async fn feedback(
     }
 
     if let Some(source_message_id) = source_user_message_id {
-        state
-            .learning_memory
-            .lock()
-            .map_err(|_| {
-                api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "長期記憶ストアのロックに失敗しました。",
-                )
-            })?
-            .record_feedback(&source_message_id, request.rating)
-            .map_err(|_| {
-                api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "長期記憶の有用性評価を保存できませんでした。",
-                )
-            })?;
+        let now_ms = monotonic_now_ms(&state);
+        let access = state.memory_access.lock().map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "PECP同意ゲートのロックに失敗しました。",
+            )
+        })?;
+        if let Ok(permit) = access.authorize(
+            learning::MEMORY_OWNER_ID,
+            MemoryAccessAction::Feedback,
+            now_ms,
+        ) {
+            state
+                .learning_memory
+                .lock()
+                .map_err(|_| {
+                    api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "長期記憶ストアのロックに失敗しました。",
+                    )
+                })?
+                .record_feedback_authorized(&permit, now_ms, &source_message_id, request.rating)
+                .map_err(|_| {
+                    api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "PECP許可済みの長期記憶評価を保存できませんでした。",
+                    )
+                })?;
+        }
     }
 
     let previous_updated_at_ms = conversation.updated_at_ms;
@@ -426,31 +720,19 @@ fn session_error(error: SessionError) -> (StatusCode, Json<ApiError>) {
     }
 }
 
-fn provider_error(error: ProviderError) -> (StatusCode, Json<ApiError>) {
+fn inference_error(error: InferenceError) -> (StatusCode, Json<ApiError>) {
     match error {
-        ProviderError::Transport => api_error(
-            StatusCode::BAD_GATEWAY,
-            "推論プロバイダーへ接続できませんでした。",
+        InferenceError::Worker => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "AOI独自LLMの推論ワーカーが異常終了しました。",
         ),
-        ProviderError::HttpStatus(401 | 403) => api_error(
+        InferenceError::Generation => api_error(
             StatusCode::BAD_GATEWAY,
-            "推論プロバイダーが認証を拒否しました。APIキーと権限を確認してください。",
+            "AOI独自LLMが有効な応答を生成できませんでした。",
         ),
-        ProviderError::HttpStatus(429) => api_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "推論プロバイダーの利用上限またはレート制限に達しました。",
-        ),
-        ProviderError::HttpStatus(_) => api_error(
+        InferenceError::InvalidResponse => api_error(
             StatusCode::BAD_GATEWAY,
-            "推論プロバイダーがエラーを返しました。",
-        ),
-        ProviderError::ResponseTooLarge => api_error(
-            StatusCode::BAD_GATEWAY,
-            "推論プロバイダーの応答が上限を超えました。",
-        ),
-        ProviderError::InvalidResponse => api_error(
-            StatusCode::BAD_GATEWAY,
-            "推論プロバイダーの応答形式が不正です。",
+            "AOI独自LLMの構造化応答を解析できませんでした。",
         ),
     }
 }
@@ -461,20 +743,24 @@ mod tests {
     use crate::sessions::SessionStore;
 
     #[tokio::test]
-    async fn health_reports_memory_count_and_provider_readiness() {
+    async fn health_reports_memory_count_and_local_model_readiness() {
         let root = std::env::temp_dir().join(format!("aoi-health-{}", Uuid::new_v4()));
         let memory_path = root.join("learning-memory.json");
         let state = Arc::new(AppState {
-            provider: None,
+            model: None,
             reasoning_policy: ReasoningPolicy::Auto,
             cognitive: Mutex::new(PecpCore::in_memory(10).unwrap()),
+            affect_observer: Mutex::new(AffectObserver::default()),
             learning_memory: Mutex::new(LearningMemoryStore::open_file(&memory_path).unwrap()),
+            memory_access: Mutex::new(MemoryAccessController::default()),
+            runtime_started_at: std::time::Instant::now(),
             sessions: SessionStore::load(root.join("conversations")).unwrap(),
         });
         let response = health(State(state)).await;
         assert_eq!(response.0.status, "ok");
-        assert!(!response.0.provider_configured);
+        assert!(!response.0.inference_ready);
         assert_eq!(response.0.persistent_memories, 0);
+        assert_eq!(response.0.affect_observation_samples, 0);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -1,0 +1,51 @@
+name: AOI Rust Workspace
+
+on:
+  push:
+    branches: ["main", "feat/**"]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/**"
+      - ".github/workflows/rust-workspace.yml"
+  pull_request:
+    branches: ["main"]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/**"
+      - ".github/workflows/rust-workspace.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aoi-rust-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Format, test, and lint workspace
+    runs-on: ubuntu-latest
+    steps:
+      # actions/checkout initializes a repository before fetching. Configure
+      # Git globally first because this repository uses SHA-256 object IDs.
+      - name: Configure SHA-256 Git object format
+        run: git config --global init.defaultObjectFormat sha256
+      - name: Checkout PR head or pushed commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref || github.ref_name }}
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: aarch64-unknown-linux-gnu
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run workspace tests
+        run: cargo test --workspace --all-targets
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Check ARM64 NEON inference build
+        run: cargo check -p aoi-llm --target aarch64-unknown-linux-gnu
