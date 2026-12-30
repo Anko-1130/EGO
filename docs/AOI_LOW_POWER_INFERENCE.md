@@ -6,16 +6,17 @@ AOI retains FP32 as the training/autograd representation and provides three loca
 
 - FP32 training checkpoint: source representation for continued training and conversion.
 - AOIQ8V01: backward-compatible inference format with INT8 attention, embedding and FFN weights.
-- AOIMX001: compact mixed-precision inference format with INT8 attention/embedding, group-wise packed INT4 FFN weights, FP32 normalization/scales, and INT8 K/V caches at runtime.
+- AOIMX001 v1: compact mixed-precision weights with INT8 attention/embedding, group-wise packed INT4 FFN weights, FP32 normalization/scales, and legacy INT8 K/V cache behavior.
+- AOIMX001 v2: the same compact weight profile with packed signed INT4 K/V vectors; the checkpoint header records the cache scheme explicitly. Existing v1 files continue to load with INT8 K/V.
 
-The server detects formats automatically. AOIQ8V01 loads as legacy INT8; AOIMX001 loads directly into the compact inference representation. An FP32 checkpoint is converted to the compact representation once at startup. No full FP32 Transformer is constructed for AOIMX001.
+The server detects formats automatically. AOIQ8V01 loads as legacy INT8; AOIMX001 v1 and v2 load directly into the compact inference representation with their version-specific cache precision. An FP32 checkpoint is converted to the current compact representation once at startup. No full FP32 Transformer is constructed for AOIMX001.
 
 The compact decode path uses:
 
 1. Incremental causal decoding with per-layer Key/Value caches.
 2. Symmetric per-output-channel INT8 attention and tied embedding/output projections.
 3. Group-wise symmetric INT4 feed-forward projections (gate/up/down), with a separate scale for every group of 32 input rows and output column.
-4. Per-token INT8 key and value vectors, each carrying one FP32 scale.
+4. Per-token K/V precision is versioned: AOIQ8V01 and AOIMX001 v1 use INT8 vectors; AOIMX001 v2 packs signed INT4 key/value elements two per byte, with one FP32 scale per vector.
 5. Dynamically quantized INT8 activations for projection dot products, INT64 scalar accumulation, and baseline ARM64 NEON for aligned INT8 projections.
 6. FP32 normalization, RoPE, attention softmax, residual paths and logits.
 7. Full cache rebuild when the context window rolls, preserving sliding-window semantics rather than retaining hidden states that depended on evicted tokens.
@@ -51,15 +52,16 @@ Each token and layer stores a key vector and a value vector independently. For e
 - q_i = round(x_i / s), clamped to [-127, 127].
 - Attention reconstructs a component as q_i × s when computing dot products and weighted values.
 
-The logical cache payload per token is:
+The logical cache payload per token depends on the checkpoint profile:
 
-`2 × layers × (hidden_size + 4)` bytes,
+- INT8 K/V (AOIQ8V01 and AOIMX001 v1): `2 × layers × (hidden_size + 4)` bytes.
+- INT4 K/V (AOIMX001 v2): `2 × layers × (ceil(hidden_size / 2) + 4)` bytes.
 
-excluding allocator/VecDeque overhead. FP32 K/V payload for the same shape is `2 × layers × hidden_size × 4` bytes. This is a storage estimate derived from the representation; it does not predict runtime speed or battery life.
+The INT4 representation approaches half the vector payload of INT8 for large hidden dimensions; the scale overhead means the total ratio is slightly higher, especially for small dimensions. Odd hidden dimensions use a partially filled final byte. Allocator/VecDeque overhead is excluded. FP32 K/V payload for the same shape is `2 × layers × hidden_size × 4` bytes. These representation-derived figures do not predict runtime speed or battery life.
 
 ## What is and is not smaller
 
-AOIMX001 uses one byte per attention/embedding weight and a packed half-byte per FFN weight, plus group scales and FP32 normalization. The exact whole-checkpoint ratio depends on architecture dimensions, vocabulary size and scale overhead. The new CLI reports actual source and destination file bytes; the benchmark reports logical weight bytes and logical K/V bytes per token.
+AOIMX001 uses one byte per attention/embedding weight and a packed half-byte per FFN weight, plus group scales and FP32 normalization. Version 2 also packs each K/V element into four bits, with one FP32 scale per vector. The exact whole-checkpoint ratio depends on architecture dimensions, vocabulary size and scale overhead. The new CLI reports actual source and destination file bytes; the benchmark reports logical weight bytes and logical K/V bytes per token.
 
 Direct compact loading avoids reconstructing a resident FP32 Transformer at startup. Converting from an FP32 source still requires a temporary FP32 model during the offline conversion process. For memory-constrained deployment, convert once on a development machine, then transfer the compact AOIMX001 checkpoint to the target.
 
@@ -67,7 +69,7 @@ The runtime may spend extra work quantizing activations, quantizing incoming K/V
 
 ## Correctness gates
 
-The unit suite now covers Q8 and mixed INT8/INT4 incremental inference against FP32 full-forward logits on a deterministic small model; groupwise INT4 signed-nibble packing, odd payload lengths and scalar projection parity; Q8/compact checkpoint round trips; legacy Q8 reading; checksum rejection; reduced logical weight storage; INT8 K/V cache sizing; and context-window rollover.
+The unit suite now covers Q8 and mixed INT8/INT4 incremental inference against FP32 full-forward logits on a deterministic small model; groupwise INT4 signed-nibble packing, odd payload lengths and scalar projection parity; packed INT4 K/V decoding including zero and odd-width vectors; legacy Q8 cache preservation; versioned compact checkpoint round trips; legacy checkpoint reading; checksum rejection; reduced logical weight/cache storage; and context-window rollover.
 
 `aoi-train evaluate-q8` evaluates legacy AOIQ8V01 on a user-supplied held-out corpus. `aoi-train evaluate-mixed` evaluates AOIMX001 with the same evaluator and tokenization. Both commands report loss/perplexity for the supplied model and corpus. They do not manufacture a corpus or download data.
 
@@ -95,6 +97,7 @@ A candidate is accepted only if it meets the project's predeclared quality floor
 1. **Calibration-aware precision assignment:** use representative local calibration prompts to identify sensitive FFN projections and retain INT8 selectively when INT4 causes unacceptable held-out regression. The selection objective must include validation loss/task accuracy and actual memory cost.
 2. **Activation-aware quantization:** compare per-token and groupwise activation quantization with the current dynamic symmetric INT8 baseline.
 3. **Attention architecture:** evaluate grouped-query attention to reduce K/V state further, but version the training/checkpoint config and preserve quality tests.
+4. **Cache kernel tuning:** benchmark INT4 unpack/dequantization against INT8 on target ARM64 hardware. Keep INT4 as the deployment default only when the measured memory win does not cause unacceptable latency or energy regression.
 4. **Low-rank/tensor-network experiments:** evaluate MPS/low-rank decompositions only with matched quality/latency/memory/energy measurements.
 
 ## Constraints
