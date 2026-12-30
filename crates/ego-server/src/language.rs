@@ -578,10 +578,11 @@ pub fn analyze_message(message: &str) -> LanguageCueReport {
         if trimmed.is_empty() {
             continue;
         }
+        let leading_whitespace_chars = sentence.chars().take_while(|ch| ch.is_whitespace()).count();
         for pattern in PATTERNS {
-            if !contains_pattern(trimmed, pattern) {
+            let Some(match_char_offset) = pattern_char_offset(trimmed, pattern) else {
                 continue;
-            }
+            };
             if cues.len() >= MAX_CUES {
                 truncated = true;
                 break;
@@ -590,7 +591,9 @@ pub fn analyze_message(message: &str) -> LanguageCueReport {
                 kind: pattern.kind,
                 matched_form: pattern.form.to_owned(),
                 sentence_index,
-                source_char_offset,
+                source_char_offset: source_char_offset
+                    .saturating_add(leading_whitespace_chars)
+                    .saturating_add(match_char_offset),
                 source_excerpt: truncate_chars(trimmed, MAX_EXCERPT_CHARS),
                 referent_resolved: false,
             });
@@ -625,28 +628,63 @@ If the cue conflicts with the original message, follow the original message."#
     )
 }
 
-fn contains_pattern(sentence: &str, pattern: &Pattern) -> bool {
+/// Return the first source character offset for a lexical cue. Japanese
+/// conditional `なら` is excluded when it is the negative predicate suffix
+/// in forms such as `ならない` / `ならなかった`.
+fn pattern_char_offset(sentence: &str, pattern: &Pattern) -> Option<usize> {
     if pattern.japanese {
-        sentence.contains(pattern.form)
-    } else {
-        let tokens = ascii_word_tokens(sentence);
-        let expected: Vec<&str> = pattern.form.split_whitespace().collect();
-        if expected.is_empty() || expected.len() > tokens.len() {
-            return false;
+        for (byte_offset, _) in sentence.match_indices(pattern.form) {
+            let suffix = &sentence[byte_offset + pattern.form.len()..];
+            if pattern.form == "なら"
+                && ["ない", "なかった", "なく", "ず"]
+                    .iter()
+                    .any(|negative_suffix| suffix.starts_with(negative_suffix))
+            {
+                continue;
+            }
+            return Some(sentence[..byte_offset].chars().count());
         }
-        tokens
-            .windows(expected.len())
-            .any(|window| window.iter().zip(expected.iter()).all(|(a, b)| a == b))
+        return None;
     }
+
+    let tokens = ascii_word_tokens_with_offsets(sentence);
+    let expected: Vec<&str> = pattern.form.split_whitespace().collect();
+    if expected.is_empty() || expected.len() > tokens.len() {
+        return None;
+    }
+    tokens
+        .windows(expected.len())
+        .find(|window| {
+            window
+                .iter()
+                .zip(expected.iter())
+                .all(|((token, _), expected)| token == expected)
+        })
+        .map(|window| window[0].1)
 }
 
-fn ascii_word_tokens(sentence: &str) -> Vec<String> {
-    sentence
-        .to_ascii_lowercase()
-        .split(|character: char| !character.is_ascii_alphanumeric() && character != '\'')
-        .filter(|token| !token.is_empty())
-        .map(str::to_owned)
-        .collect()
+/// Lowercase ASCII tokens with their original Unicode character offsets.
+/// ASCII-only lowercasing preserves byte indices even in UTF-8 sentences.
+fn ascii_word_tokens_with_offsets(sentence: &str) -> Vec<(String, usize)> {
+    let lowered = sentence.to_ascii_lowercase();
+    let bytes = lowered.as_bytes();
+    let mut tokens = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'\\'';
+        if !is_word(bytes[index]) {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < bytes.len() && is_word(bytes[index]) {
+            index += 1;
+        }
+        let token = lowered[start..index].to_owned();
+        let char_offset = sentence[..start].chars().count();
+        tokens.push((token, char_offset));
+    }
+    tokens
 }
 
 fn split_sentences(message: &str) -> Vec<(usize, &str)> {
@@ -723,15 +761,17 @@ mod tests {
     }
 
     #[test]
-    fn reports_sentence_offsets_and_keeps_utf8_excerpt_boundaries() {
-        let message = "前提です。これは正しくない。";
+    fn reports_exact_match_offsets_after_whitespace_and_keeps_utf8_boundaries() {
+        let message = "前提です。   これは正しくない。";
         let report = analyze_message(message);
         let cue = report
             .cues
             .iter()
-            .find(|cue| cue.kind == CueKind::Negation)
+            .find(|cue| cue.kind == CueKind::Negation && cue.matched_form == "ない")
             .unwrap();
-        assert_eq!(cue.source_char_offset, "前提です。".chars().count());
+        let expected_byte = message.find("ない").unwrap();
+        let expected_char = message[..expected_byte].chars().count();
+        assert_eq!(cue.source_char_offset, expected_char);
         assert!(message.is_char_boundary(
             message
                 .char_indices()
@@ -739,6 +779,31 @@ mod tests {
                 .map_or(message.len(), |(index, _)| index)
         ));
         assert!(cue.source_excerpt.chars().count() <= MAX_EXCERPT_CHARS);
+    }
+
+    #[test]
+    fn japanese_negative_naranai_is_not_misclassified_as_a_conditional() {
+        let negative = analyze_message("それは問題にならない。");
+        assert!(!negative.cues.iter().any(|cue| cue.kind == CueKind::Conditional));
+        assert!(negative.cues.iter().any(|cue| cue.kind == CueKind::Negation));
+
+        let conditional = analyze_message("条件なら成立する。");
+        assert!(conditional.cues.iter().any(|cue| {
+            cue.kind == CueKind::Conditional && cue.matched_form == "なら"
+        }));
+    }
+
+    #[test]
+    fn english_cue_offsets_are_case_insensitive_and_character_based() {
+        let message = "前置き。   IF the claim is NOT true.";
+        let report = analyze_message(message);
+        let cue = report
+            .cues
+            .iter()
+            .find(|cue| cue.kind == CueKind::Conditional && cue.matched_form == "if")
+            .unwrap();
+        let expected_byte = message.find("IF").unwrap();
+        assert_eq!(cue.source_char_offset, message[..expected_byte].chars().count());
     }
 
     #[test]
