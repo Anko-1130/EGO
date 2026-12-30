@@ -4,9 +4,9 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::model::{
-    FeedForwardMatrix, GroupedInt4Matrix, InferenceLayerWeights, InferenceWeights, ModelConfig,
-    ModelError, NativeTransformer, QuantizedEmbedding, QuantizedMatrix, QuantizedNativeTransformer,
-    INT4_GROUP_SIZE,
+    FeedForwardMatrix, GroupedInt4Matrix, InferenceLayerWeights, InferenceWeights, KvCachePrecision,
+    ModelConfig, ModelError, NativeTransformer, QuantizedEmbedding, QuantizedMatrix,
+    QuantizedNativeTransformer, INT4_GROUP_SIZE,
 };
 use crate::tokenizer::BpeTokenizer;
 use crate::CHECKPOINT_FORMAT_VERSION;
@@ -274,6 +274,11 @@ struct QuantizedCheckpointHeader {
     quantization_scheme: String,
 }
 
+fn default_kv_cache_scheme() -> String {
+    // AOIMX001 v1 checkpoints used the original INT8 K/V cache at runtime.
+    "symmetric-int8-per-token-vector-v1".into()
+}
+
 #[derive(Serialize, Deserialize)]
 struct CompactCheckpointHeader {
     format_version: u32,
@@ -281,6 +286,8 @@ struct CompactCheckpointHeader {
     tokenizer: BpeTokenizer,
     quantization_scheme: String,
     group_size: usize,
+    #[serde(default = "default_kv_cache_scheme")]
+    kv_cache_scheme: String,
 }
 
 /// Save the INT8 inference representation. Existing FP32 checkpoints remain
@@ -454,6 +461,7 @@ pub fn load_quantized_checkpoint(
                 layers,
                 final_norm,
             },
+            kv_cache_precision: KvCachePrecision::Int8,
         },
         tokenizer,
     ))
@@ -461,7 +469,7 @@ pub fn load_quantized_checkpoint(
 
 /// Save an AOI compact mixed-precision inference checkpoint:
 /// INT8 attention/embedding matrices, group-wise packed INT4 FFN weights,
-/// FP32 normalization, and INT8 K/V caches at runtime.
+/// FP32 normalization, and packed INT4 K/V cache vectors at runtime.
 pub fn save_compact_checkpoint(
     path: impl AsRef<Path>,
     model: &NativeTransformer,
@@ -477,11 +485,12 @@ pub fn save_compact_checkpoint(
     }
     let compact = model.compact_inference()?;
     let header = CompactCheckpointHeader {
-        format_version: 1,
+        format_version: 2,
         model_config: model.config().clone(),
         tokenizer: tokenizer.clone(),
         quantization_scheme: "int8-attention-int4-ffn-groupwise-v1".into(),
         group_size: INT4_GROUP_SIZE,
+        kv_cache_scheme: "symmetric-int4-per-token-vector-v1".into(),
     };
     let encoded_header = serde_json::to_vec(&header).map_err(|error| {
         CheckpointError::Invalid(format!(
@@ -538,12 +547,20 @@ pub fn load_compact_checkpoint(
     }
     let data_end = verify_checkpoint_checksum(&bytes)?;
     let (header, mut cursor) = read_compact_header(&bytes, data_end)?;
-    if header.format_version != 1
-        || header.quantization_scheme != "int8-attention-int4-ffn-groupwise-v1"
+    let cache_precision = match (header.format_version, header.kv_cache_scheme.as_str()) {
+        (1, "symmetric-int8-per-token-vector-v1") => KvCachePrecision::Int8,
+        (2, "symmetric-int4-per-token-vector-v1") => KvCachePrecision::Int4,
+        _ => {
+            return Err(CheckpointError::Invalid(
+                "unsupported compact checkpoint version or K/V cache scheme".into(),
+            ));
+        }
+    };
+    if header.quantization_scheme != "int8-attention-int4-ffn-groupwise-v1"
         || header.group_size != INT4_GROUP_SIZE
     {
         return Err(CheckpointError::Invalid(
-            "unsupported compact checkpoint version, scheme or group size".into(),
+            "unsupported compact checkpoint weight scheme or group size".into(),
         ));
     }
     header.model_config.validate()?;
@@ -634,6 +651,7 @@ pub fn load_compact_checkpoint(
                 layers,
                 final_norm,
             },
+            kv_cache_precision: cache_precision,
         },
         tokenizer,
     ))
@@ -1129,7 +1147,7 @@ mod tests {
             expected,
             loaded.generate(&[1, 7, 23, 42], &generation).unwrap()
         );
-        assert!(loaded.quantization_profile().contains("INT4"));
+        assert!(loaded.quantization_profile().contains("INT4 KV"));
         assert!(
             fs::metadata(&compact_path).unwrap().len() < fs::metadata(&q8_path).unwrap().len(),
             "grouped INT4 FFN checkpoint should be smaller than Q8 checkpoint"
