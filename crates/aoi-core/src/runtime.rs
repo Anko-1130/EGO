@@ -304,6 +304,7 @@ impl AoiRuntime {
         let mut concepts = Vec::new();
         let mut relations = Vec::new();
         let mut seen_concepts = BTreeSet::new();
+        let mut seen_relations = BTreeSet::new();
         for morpheme in &analysis.morphemes {
             if matches!(
                 morpheme.pos,
@@ -348,12 +349,18 @@ impl AoiRuntime {
                     SemanticRole::Attribute => "attribute_of",
                     SemanticRole::Other => "related_to",
                 };
-                relations.push(RelationEvidence {
-                    from,
-                    relation: role.into(),
-                    to: predicate.clone(),
-                    confidence,
-                });
+                // Repeated sentences in one utterance are multiple mentions,
+                // not independent corroborating observations. Deduplicate here
+                // so one observation cannot inflate EAB support counts or fail
+                // its duplicate-relation validation.
+                if seen_relations.insert((from.clone(), role, predicate.clone())) {
+                    relations.push(RelationEvidence {
+                        from,
+                        relation: role.into(),
+                        to: predicate.clone(),
+                        confidence,
+                    });
+                }
             }
         }
 
@@ -830,6 +837,29 @@ mod tests {
         assert!(runtime.eab().concept_count() > 0);
         assert_eq!(runtime.pecp().record_count(), 1);
         assert_ne!(runtime.ahc().pathos_snapshot(), before);
+        assert!(runtime.verify_memory().is_ok());
+    }
+
+    #[test]
+    fn repeated_semantic_relations_in_one_utterance_are_deduplicated() {
+        let mut runtime = AoiRuntime::in_memory(100).unwrap();
+        let report = runtime
+            .process_utterance(
+                "AOIは外部APIを使わない。AOIは外部APIを使わない。",
+                &[],
+                &[],
+            )
+            .unwrap();
+
+        assert_eq!(report.analysis.frames.len(), 2);
+        let AoiCycleResult::Applied(cycle) = report.cycle else {
+            panic!("the utterance should be committed once");
+        };
+        // Two unique argument roles are retained; repeating the sentence
+        // must not count as independent support inside the same observation.
+        assert_eq!(cycle.observation.relations_added_or_updated, 2);
+        assert_eq!(runtime.eab().relation_count(), 2);
+        assert_eq!(runtime.pecp().record_count(), 1);
         assert!(runtime.verify_memory().is_ok());
     }
 
