@@ -81,7 +81,10 @@ pub enum AhcError {
 impl std::fmt::Display for AhcError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InvalidValueProfile => write!(formatter, "AHC value weights must be finite and within [0, 1]"),
+            Self::InvalidValueProfile => write!(
+                formatter,
+                "AHC value weights must be finite and within [0, 1]"
+            ),
         }
     }
 }
@@ -104,19 +107,17 @@ impl Default for AffectiveHeartCore {
 }
 
 impl AffectiveHeartCore {
-    pub fn new(
-        pathos: AffectEngine,
-        values: CoreValueProfile,
-    ) -> Result<Self, AhcError> {
+    pub fn new(pathos: AffectEngine, values: CoreValueProfile) -> Result<Self, AhcError> {
         values.validate()?;
         let snapshot = Self::derive_snapshot(&pathos.snapshot(), values);
-        Ok(Self { pathos, values, snapshot })
+        Ok(Self {
+            pathos,
+            values,
+            snapshot,
+        })
     }
 
-    pub fn set_values(
-        &mut self,
-        values: CoreValueProfile,
-    ) -> Result<(), AhcError> {
+    pub fn set_values(&mut self, values: CoreValueProfile) -> Result<(), AhcError> {
         values.validate()?;
         self.values = values;
         self.refresh();
@@ -157,13 +158,11 @@ impl AffectiveHeartCore {
             .map(|drive| {
                 let value_weight = match drive.kind {
                     DriveKind::Explore => {
-                        0.55 * values.learning_and_growth
-                            + 0.45 * values.epistemic_integrity
+                        0.55 * values.learning_and_growth + 0.45 * values.epistemic_integrity
                     }
                     DriveKind::Continue => values.learning_and_growth,
                     DriveKind::Prepare => {
-                        0.5 * values.learning_and_growth
-                            + 0.5 * values.epistemic_integrity
+                        0.5 * values.learning_and_growth + 0.5 * values.epistemic_integrity
                     }
                     DriveKind::SwitchTask | DriveKind::Replan => values.cognitive_coherence,
                     DriveKind::Verify => {
@@ -179,7 +178,9 @@ impl AffectiveHeartCore {
                         1.0 - 0.55 * channels.alarm
                     }
                     DriveKind::Prepare => 1.0 - 0.25 * channels.alarm,
-                    DriveKind::Protect | DriveKind::Verify | DriveKind::Replan
+                    DriveKind::Protect
+                    | DriveKind::Verify
+                    | DriveKind::Replan
                     | DriveKind::Consolidate => 1.0,
                 }
                 .clamp(0.0, 1.0);
@@ -201,7 +202,8 @@ impl AffectiveHeartCore {
             .collect();
 
         motivations.sort_by(|left, right| {
-            right.value_weighted_priority
+            right
+                .value_weighted_priority
                 .partial_cmp(&left.value_weighted_priority)
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
@@ -272,11 +274,8 @@ mod tests {
 
     #[test]
     fn pathos_drives_are_translated_into_bounded_motivation_signals() {
-        let heart = AffectiveHeartCore::new(
-            pathos_with_novel_event(),
-            CoreValueProfile::default(),
-        )
-        .unwrap();
+        let heart = AffectiveHeartCore::new(pathos_with_novel_event(), CoreValueProfile::default())
+            .unwrap();
         assert!(heart.snapshot().channels.curiosity > 0.0);
         assert!(heart.snapshot().exploration_pressure >= 0.0);
         assert!(heart.snapshot().motivations.iter().all(|item| {
@@ -293,7 +292,10 @@ mod tests {
             epistemic_integrity: f32::NAN,
             ..before
         };
-        assert_eq!(heart.set_values(invalid), Err(AhcError::InvalidValueProfile));
+        assert_eq!(
+            heart.set_values(invalid),
+            Err(AhcError::InvalidValueProfile)
+        );
         assert_eq!(heart.values(), before);
     }
 

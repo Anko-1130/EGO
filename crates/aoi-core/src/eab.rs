@@ -135,11 +135,20 @@ pub enum EabError {
 impl Display for EabError {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InvalidConfiguration(field) => write!(formatter, "invalid EAB configuration: {field}"),
-            Self::InvalidObservation(field) => write!(formatter, "invalid cognitive observation: {field}"),
-            Self::DuplicateObservation(id) => write!(formatter, "duplicate cognitive observation: {id}"),
+            Self::InvalidConfiguration(field) => {
+                write!(formatter, "invalid EAB configuration: {field}")
+            }
+            Self::InvalidObservation(field) => {
+                write!(formatter, "invalid cognitive observation: {field}")
+            }
+            Self::DuplicateObservation(id) => {
+                write!(formatter, "duplicate cognitive observation: {id}")
+            }
             Self::CapacityExceeded(field) => write!(formatter, "EAB capacity exceeded: {field}"),
-            Self::JournalTagCapacity => write!(formatter, "PECP journal tag capacity exceeded by cognitive metadata"),
+            Self::JournalTagCapacity => write!(
+                formatter,
+                "PECP journal tag capacity exceeded by cognitive metadata"
+            ),
         }
     }
 }
@@ -185,7 +194,9 @@ impl Eab {
     /// promoted; only the journal's already-validated records are considered.
     pub fn rebuild_from_pecp(pecp: &PecpCore, config: EabConfig) -> Result<Self, EabError> {
         let mut eab = Self::new(config)?;
-        let observation_start = pecp.record_count().saturating_sub(config.max_working_memory);
+        let observation_start = pecp
+            .record_count()
+            .saturating_sub(config.max_working_memory);
 
         for record in pecp.memory_records().skip(observation_start) {
             let mut concepts = Vec::new();
@@ -234,8 +245,8 @@ impl Eab {
         for record in pecp.memory_records().skip(calibration_start) {
             if record.verified() {
                 let event = record.event();
-                let predicted =
-                    ((record.source_context().expected_outcome_valence + 1.0) * 0.5).clamp(0.0, 1.0);
+                let predicted = ((record.source_context().expected_outcome_valence + 1.0) * 0.5)
+                    .clamp(0.0, 1.0);
                 let observed = ((record.actual_outcome_valence() + 1.0) * 0.5).clamp(0.0, 1.0);
                 let weight = event.reliability * event.outcome_confidence;
                 eab.record_verified_prediction(predicted, observed, weight);
@@ -245,10 +256,7 @@ impl Eab {
         Ok(eab)
     }
 
-    pub fn validate_observation(
-        &self,
-        observation: &CognitiveObservation,
-    ) -> Result<(), EabError> {
+    pub fn validate_observation(&self, observation: &CognitiveObservation) -> Result<(), EabError> {
         if observation.id.trim().is_empty()
             || observation.id.len() > 256
             || observation.id.chars().any(char::is_control)
@@ -261,9 +269,7 @@ impl Eab {
         {
             return Err(EabError::InvalidObservation("source"));
         }
-        if !observation.confidence.is_finite()
-            || !(0.0..=1.0).contains(&observation.confidence)
-        {
+        if !observation.confidence.is_finite() || !(0.0..=1.0).contains(&observation.confidence) {
             return Err(EabError::InvalidObservation("confidence"));
         }
         if self.seen_ids.contains(&observation.id) {
@@ -272,7 +278,9 @@ impl Eab {
         if observation.concepts.len() + observation.relations.len()
             > MAX_COGNITIVE_TAGS_PER_EXPERIENCE
         {
-            return Err(EabError::InvalidObservation("too_many_concept_or_relation_signals"));
+            return Err(EabError::InvalidObservation(
+                "too_many_concept_or_relation_signals",
+            ));
         }
 
         let mut local_concepts = HashSet::new();
@@ -306,19 +314,28 @@ impl Eab {
                 return Err(EabError::InvalidObservation("relation_confidence"));
             }
             if !local_concepts.contains(&from) && !self.concepts.contains_key(&from) {
-                return Err(EabError::InvalidObservation("relation_source_without_concept"));
+                return Err(EabError::InvalidObservation(
+                    "relation_source_without_concept",
+                ));
             }
             if !local_concepts.contains(&to) && !self.concepts.contains_key(&to) {
-                return Err(EabError::InvalidObservation("relation_target_without_concept"));
+                return Err(EabError::InvalidObservation(
+                    "relation_target_without_concept",
+                ));
             }
             if !local_relations.insert((from.clone(), relation.clone(), to.clone())) {
                 return Err(EabError::InvalidObservation("duplicate_relation"));
             }
-            if !self.relations.contains_key(&(from.clone(), relation.clone(), to.clone())) {
+            if !self
+                .relations
+                .contains_key(&(from.clone(), relation.clone(), to.clone()))
+            {
                 new_relations += 1;
             }
             if format!("{RELATION_TAG_PREFIX}{from}>{relation}>{to}").len() > 64 {
-                return Err(EabError::InvalidObservation("relation_journal_tag_too_long"));
+                return Err(EabError::InvalidObservation(
+                    "relation_journal_tag_too_long",
+                ));
             }
         }
         if self.relations.len().saturating_add(new_relations) > self.config.max_relations {
@@ -336,7 +353,10 @@ impl Eab {
         self.validate_observation(observation)?;
         let mut tags = Vec::with_capacity(observation.concepts.len() + observation.relations.len());
         for item in &observation.concepts {
-            tags.push(format!("{CONCEPT_TAG_PREFIX}{}", normalize_label(&item.name, 56)?));
+            tags.push(format!(
+                "{CONCEPT_TAG_PREFIX}{}",
+                normalize_label(&item.name, 56)?
+            ));
         }
         for item in &observation.relations {
             let from = normalize_label(&item.from, 56)?;
@@ -365,14 +385,17 @@ impl Eab {
 
         for item in &observation.concepts {
             let name = item.name.trim().to_lowercase();
-            let node = self.concepts.entry(name.clone()).or_insert_with(|| ConceptRecord {
-                name: name.clone(),
-                support_count: 0,
-                mean_confidence: 0.0,
-                last_seen_at_ms: observation.occurred_at_ms,
-                evidence_ids: Vec::new(),
-                trusted: false,
-            });
+            let node = self
+                .concepts
+                .entry(name.clone())
+                .or_insert_with(|| ConceptRecord {
+                    name: name.clone(),
+                    support_count: 0,
+                    mean_confidence: 0.0,
+                    last_seen_at_ms: observation.occurred_at_ms,
+                    evidence_ids: Vec::new(),
+                    trusted: false,
+                });
             node.support_count = node.support_count.saturating_add(1);
             node.mean_confidence +=
                 (item.confidence - node.mean_confidence) / node.support_count as f32;
@@ -474,15 +497,24 @@ impl Eab {
             };
         }
 
-        let squared_error = self.calibration.iter()
+        let squared_error = self
+            .calibration
+            .iter()
             .map(|item| (item.predicted - item.observed).powi(2) * item.weight)
-            .sum::<f32>() / total_weight;
-        let absolute_error = self.calibration.iter()
+            .sum::<f32>()
+            / total_weight;
+        let absolute_error = self
+            .calibration
+            .iter()
             .map(|item| (item.predicted - item.observed).abs() * item.weight)
-            .sum::<f32>() / total_weight;
-        let signed_error = self.calibration.iter()
+            .sum::<f32>()
+            / total_weight;
+        let signed_error = self
+            .calibration
+            .iter()
             .map(|item| (item.predicted - item.observed) * item.weight)
-            .sum::<f32>() / total_weight;
+            .sum::<f32>()
+            / total_weight;
 
         CalibrationReport {
             sample_count: self.calibration.len(),
@@ -502,7 +534,8 @@ impl Eab {
     pub fn relations(&self) -> Vec<RelationRecord> {
         let mut result: Vec<_> = self.relations.values().cloned().collect();
         result.sort_by(|left, right| {
-            left.from.cmp(&right.from)
+            left.from
+                .cmp(&right.from)
                 .then_with(|| left.relation.cmp(&right.relation))
                 .then_with(|| left.to.cmp(&right.to))
         });
@@ -554,14 +587,18 @@ impl Eab {
             }
         }
 
-        let mut ready: Vec<usize> = indegree.iter().enumerate()
+        let mut ready: Vec<usize> = indegree
+            .iter()
+            .enumerate()
             .filter_map(|(index, degree)| (*degree == 0).then_some(index))
             .collect();
         let mut ordered = Vec::with_capacity(tasks.len());
 
         while !ready.is_empty() {
             ready.sort_by(|left, right| {
-                tasks[*right].priority.cmp(&tasks[*left].priority)
+                tasks[*right]
+                    .priority
+                    .cmp(&tasks[*left].priority)
                     .then_with(|| left.cmp(right))
             });
             let current = ready.remove(0);
@@ -646,8 +683,14 @@ mod tests {
             occurred_at_ms: 10,
             confidence: 0.9,
             concepts: vec![
-                ConceptEvidence { name: "Memory".into(), confidence: 0.9 },
-                ConceptEvidence { name: "Reasoning".into(), confidence: 0.8 },
+                ConceptEvidence {
+                    name: "Memory".into(),
+                    confidence: 0.9,
+                },
+                ConceptEvidence {
+                    name: "Reasoning".into(),
+                    confidence: 0.8,
+                },
             ],
             relations: vec![RelationEvidence {
                 from: "Memory".into(),
@@ -673,7 +716,11 @@ mod tests {
     fn rejects_duplicate_and_invalid_observations_without_mutation() {
         let mut eab = Eab::new(EabConfig::default()).unwrap();
         eab.observe(observation("obs-1")).unwrap();
-        let before = (eab.concept_count(), eab.relation_count(), eab.working_memory().len());
+        let before = (
+            eab.concept_count(),
+            eab.relation_count(),
+            eab.working_memory().len(),
+        );
         assert!(matches!(
             eab.observe(observation("obs-1")),
             Err(EabError::DuplicateObservation(_))
@@ -681,16 +728,38 @@ mod tests {
         let mut invalid = observation("obs-2");
         invalid.concepts[0].confidence = f32::NAN;
         assert!(eab.observe(invalid).is_err());
-        assert_eq!(before, (eab.concept_count(), eab.relation_count(), eab.working_memory().len()));
+        assert_eq!(
+            before,
+            (
+                eab.concept_count(),
+                eab.relation_count(),
+                eab.working_memory().len()
+            )
+        );
     }
 
     #[test]
     fn task_planner_respects_dependencies_before_priority() {
         let eab = Eab::new(EabConfig::default()).unwrap();
         let tasks = vec![
-            PlanTask { id: "verify".into(), title: "Verify".into(), priority: 100, depends_on: vec!["build".into()] },
-            PlanTask { id: "build".into(), title: "Build".into(), priority: 1, depends_on: vec![] },
-            PlanTask { id: "docs".into(), title: "Docs".into(), priority: 10, depends_on: vec![] },
+            PlanTask {
+                id: "verify".into(),
+                title: "Verify".into(),
+                priority: 100,
+                depends_on: vec!["build".into()],
+            },
+            PlanTask {
+                id: "build".into(),
+                title: "Build".into(),
+                priority: 1,
+                depends_on: vec![],
+            },
+            PlanTask {
+                id: "docs".into(),
+                title: "Docs".into(),
+                priority: 10,
+                depends_on: vec![],
+            },
         ];
         let plan = eab.plan_tasks(&tasks).unwrap();
         assert_eq!(plan, vec!["docs", "build", "verify"]);
@@ -700,15 +769,31 @@ mod tests {
     fn task_planner_rejects_cycles_and_unknown_dependencies() {
         let eab = Eab::new(EabConfig::default()).unwrap();
         let cycle = vec![
-            PlanTask { id: "a".into(), title: "A".into(), priority: 1, depends_on: vec!["b".into()] },
-            PlanTask { id: "b".into(), title: "B".into(), priority: 1, depends_on: vec!["a".into()] },
+            PlanTask {
+                id: "a".into(),
+                title: "A".into(),
+                priority: 1,
+                depends_on: vec!["b".into()],
+            },
+            PlanTask {
+                id: "b".into(),
+                title: "B".into(),
+                priority: 1,
+                depends_on: vec!["a".into()],
+            },
         ];
         assert_eq!(eab.plan_tasks(&cycle), Err(PlanError::DependencyCycle));
 
-        let missing = vec![
-            PlanTask { id: "a".into(), title: "A".into(), priority: 1, depends_on: vec!["missing".into()] },
-        ];
-        assert!(matches!(eab.plan_tasks(&missing), Err(PlanError::MissingDependency(_))));
+        let missing = vec![PlanTask {
+            id: "a".into(),
+            title: "A".into(),
+            priority: 1,
+            depends_on: vec!["missing".into()],
+        }];
+        assert!(matches!(
+            eab.plan_tasks(&missing),
+            Err(PlanError::MissingDependency(_))
+        ));
     }
 
     #[test]

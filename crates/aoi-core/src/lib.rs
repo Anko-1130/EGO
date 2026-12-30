@@ -15,7 +15,8 @@ pub use runtime::{AoiCycleReport, AoiCycleResult, AoiRuntime, AoiRuntimeError};
 // PECP remains the only execution authority surface.
 pub use pecp::{
     AuthorizedOperation, ConsentChallenge, ConsentReceipt, ExecutedOperation, ExecutionAndLearning,
-    ExecutionExperiencePlan, ExecutionFeedback, ExecutionGateway, ExecutionInitiator, ExecutionReport,
-    ExecutionRequest, Executor, ExecutorError, GateError, MonotonicClock, OperationAction,
-    ResourceClassification, ResourceScope, RuntimePlanError, TrustedPermissionAuthority,
+    ExecutionExperiencePlan, ExecutionFeedback, ExecutionGateway, ExecutionInitiator,
+    ExecutionReport, ExecutionRequest, Executor, ExecutorError, GateError, MonotonicClock,
+    OperationAction, ResourceClassification, ResourceScope, RuntimePlanError,
+    TrustedPermissionAuthority,
 };

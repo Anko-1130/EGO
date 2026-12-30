@@ -49,7 +49,10 @@ impl Display for AoiRuntimeError {
                 write!(formatter, "EAB observation id must equal the PECP event id")
             }
             Self::ReservedJournalTag => {
-                write!(formatter, "domain tags must not use AOI's reserved cognitive metadata prefixes")
+                write!(
+                    formatter,
+                    "domain tags must not use AOI's reserved cognitive metadata prefixes"
+                )
             }
         }
     }
@@ -93,10 +96,7 @@ impl AoiRuntime {
         Self::with_configuration(pecp, EabConfig::default(), CoreValueProfile::default())
     }
 
-    pub fn open_file(
-        path: impl AsRef<Path>,
-        max_records: usize,
-    ) -> Result<Self, AoiRuntimeError> {
+    pub fn open_file(path: impl AsRef<Path>, max_records: usize) -> Result<Self, AoiRuntimeError> {
         let pecp = PecpCore::open_file(path, max_records)?;
         Self::with_configuration(pecp, EabConfig::default(), CoreValueProfile::default())
     }
@@ -271,8 +271,14 @@ mod tests {
             occurred_at_ms: at,
             confidence: 0.9,
             concepts: vec![
-                ConceptEvidence { name: "reasoning".into(), confidence: 0.9 },
-                ConceptEvidence { name: "memory".into(), confidence: 0.85 },
+                ConceptEvidence {
+                    name: "reasoning".into(),
+                    confidence: 0.9,
+                },
+                ConceptEvidence {
+                    name: "memory".into(),
+                    confidence: 0.85,
+                },
             ],
             relations: vec![RelationEvidence {
                 from: "memory".into(),
@@ -305,7 +311,10 @@ mod tests {
     fn duplicate_experience_is_idempotent_across_all_three_layers() {
         let mut runtime = AoiRuntime::in_memory(100).unwrap();
         runtime
-            .process_experience(observation("cycle-duplicate", 1_000), experience("cycle-duplicate", 1_000))
+            .process_experience(
+                observation("cycle-duplicate", 1_000),
+                experience("cycle-duplicate", 1_000),
+            )
             .unwrap();
         let before = (
             runtime.eab().concept_count(),
@@ -315,7 +324,10 @@ mod tests {
         );
 
         let result = runtime
-            .process_experience(observation("cycle-duplicate", 1_000), experience("cycle-duplicate", 1_000))
+            .process_experience(
+                observation("cycle-duplicate", 1_000),
+                experience("cycle-duplicate", 1_000),
+            )
             .unwrap();
         assert!(matches!(result, AoiCycleResult::Duplicate { .. }));
         assert_eq!(
@@ -342,7 +354,10 @@ mod tests {
         {
             let mut runtime = AoiRuntime::open_file(&path, 100).unwrap();
             runtime
-                .process_experience(observation("persisted-cycle", 1_000), experience("persisted-cycle", 1_000))
+                .process_experience(
+                    observation("persisted-cycle", 1_000),
+                    experience("persisted-cycle", 1_000),
+                )
                 .unwrap();
         }
         {
