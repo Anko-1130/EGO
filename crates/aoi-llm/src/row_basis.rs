@@ -1055,6 +1055,90 @@ mod tests {
     }
 
     #[test]
+    fn adaptive_residual_budget_bounds_output_difference_and_skips_work() {
+        let matrices = make_family();
+        let pack = compress_shared_rows(
+            &matrices,
+            RowBasisConfig {
+                codebook_size: 4,
+                iterations: 8,
+                residuals_per_row: 1,
+                seed: 19,
+            },
+        )
+        .unwrap();
+        let input = vec![1.0f32; matrices[0].rows()];
+        let full = pack.project(0, &input).unwrap();
+        let budget = 0.01f64;
+        let adaptive = pack
+            .project_with_residual_budget(0, &input, budget)
+            .unwrap();
+        let observed_error = adaptive
+            .output
+            .iter()
+            .zip(full.iter())
+            .map(|(left, right)| {
+                let difference = (*left as f64) - (*right as f64);
+                difference * difference
+            })
+            .sum::<f64>()
+            .sqrt();
+
+        assert!(adaptive.skipped_residual_l2_upper_bound <= budget);
+        assert!(observed_error <= adaptive.skipped_residual_l2_upper_bound + 1.0e-5);
+        assert!(observed_error <= budget + 1.0e-5);
+        assert!(adaptive.residual_macs_applied < adaptive.total_residual_macs);
+        assert!(adaptive.residual_rows_applied < matrices[0].rows());
+    }
+
+    #[test]
+    fn zero_residual_error_budget_matches_full_projection_exactly() {
+        let matrices = make_family();
+        let pack = compress_shared_rows(
+            &matrices,
+            RowBasisConfig {
+                codebook_size: 4,
+                iterations: 8,
+                residuals_per_row: 1,
+                seed: 29,
+            },
+        )
+        .unwrap();
+        let input: Vec<f32> = (0..32).map(|index| (index as f32 + 1.0) / 32.0).collect();
+        let full = pack.project(2, &input).unwrap();
+        let exact = pack
+            .project_with_residual_budget(2, &input, 0.0)
+            .unwrap();
+        assert_eq!(exact.output, full);
+        assert_eq!(exact.skipped_residual_l2_upper_bound, 0.0);
+        assert_eq!(exact.residual_macs_applied, exact.total_residual_macs);
+    }
+
+    #[test]
+    fn adaptive_residual_budget_rejects_negative_or_non_finite_values() {
+        let matrices = make_family();
+        let pack = compress_shared_rows(
+            &matrices,
+            RowBasisConfig {
+                codebook_size: 4,
+                iterations: 2,
+                residuals_per_row: 1,
+                seed: 31,
+            },
+        )
+        .unwrap();
+        let input = vec![0.5; matrices[0].rows()];
+        assert_eq!(
+            pack.project_with_residual_budget(0, &input, -0.1),
+            Err(RowBasisError::InvalidInput)
+        );
+        assert_eq!(
+            pack.project_with_residual_budget(0, &input, f64::NAN),
+            Err(RowBasisError::InvalidInput)
+        );
+    }
+
+    #[test]
     fn aggregated_projection_matches_dense_projection_when_residuals_cover_error() {
         let matrices = make_family();
         let packed = compress_shared_rows(
