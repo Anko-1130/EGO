@@ -22,6 +22,7 @@ pub use logic::{
 };
 pub use model::{
     GenerationConfig, ModelConfig, ModelError, NativeTransformer, QuantizedNativeTransformer,
+    SharedRowBasisProjectionStats, SharedRowBasisRuntime, SharedRowBasisStorageStats,
 };
 pub use reasoning::{
     analysis_prompt, assess_task, planning_prompt, review_prompt, synthesis_prompt, ReasoningMode,
