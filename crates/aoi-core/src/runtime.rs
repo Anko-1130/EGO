@@ -426,11 +426,8 @@ impl AoiRuntime {
             continued_after_obstruction: false,
             replanned: false,
         };
-        let cycle = self.process_experience_with_human_evidence(
-            observation,
-            experience,
-            human_evidence,
-        )?;
+        let cycle =
+            self.process_experience_with_human_evidence(observation, experience, human_evidence)?;
         Ok(AoiUtteranceReport { analysis, cycle })
     }
 
