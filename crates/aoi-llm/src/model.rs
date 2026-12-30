@@ -295,7 +295,9 @@ impl NativeTransformer {
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|error| ModelError::InvalidConfig(error.to_string()))?;
             let first_matrix = matrices.first().ok_or_else(|| {
-                ModelError::InvalidConfig("cannot compress an empty Transformer layer family".into())
+                ModelError::InvalidConfig(
+                    "cannot compress an empty Transformer layer family".into(),
+                )
             })?;
             let family_config = RowBasisConfig {
                 residuals_per_row: config.residuals_per_row.min(first_matrix.cols()),
@@ -602,11 +604,7 @@ impl SharedRowBasisRuntime<'_> {
             let start = row * input_width;
             let end = start + input_width;
             let projection: AdaptiveProjection = pack
-                .project_with_residual_budget(
-                    layer_index,
-                    &source[start..end],
-                    error_budget_l2,
-                )
+                .project_with_residual_budget(layer_index, &source[start..end], error_budget_l2)
                 .map_err(|error| ModelError::InvalidInput(error.to_string()))?;
             output.extend(projection.output);
             stats.projection_calls += 1;
@@ -636,9 +634,7 @@ impl SharedRowBasisRuntime<'_> {
         let config = &self.model.config;
         if input_ids.is_empty()
             || input_ids.len() > config.max_seq_len
-            || input_ids
-                .iter()
-                .any(|id| *id as usize >= config.vocab_size)
+            || input_ids.iter().any(|id| *id as usize >= config.vocab_size)
         {
             return Err(ModelError::InvalidInput(
                 "input token sequence is empty, too long or outside vocabulary".into(),
@@ -651,9 +647,27 @@ impl SharedRowBasisRuntime<'_> {
 
         for (layer_index, layer) in self.model.layers.iter().enumerate() {
             let normalized = hidden.rms_norm(&layer.attention_norm, config.rms_norm_epsilon)?;
-            let query = self.project_tensor(&normalized, &self.query, layer_index, error_budget_l2, &mut stats)?;
-            let key = self.project_tensor(&normalized, &self.key, layer_index, error_budget_l2, &mut stats)?;
-            let value = self.project_tensor(&normalized, &self.value, layer_index, error_budget_l2, &mut stats)?;
+            let query = self.project_tensor(
+                &normalized,
+                &self.query,
+                layer_index,
+                error_budget_l2,
+                &mut stats,
+            )?;
+            let key = self.project_tensor(
+                &normalized,
+                &self.key,
+                layer_index,
+                error_budget_l2,
+                &mut stats,
+            )?;
+            let value = self.project_tensor(
+                &normalized,
+                &self.value,
+                layer_index,
+                error_budget_l2,
+                &mut stats,
+            )?;
             let mut attended: Option<Tensor> = None;
             for head in 0..config.num_heads {
                 let start = head * head_dim;
@@ -671,17 +685,40 @@ impl SharedRowBasisRuntime<'_> {
                     None => head_output,
                 });
             }
-            let attended = attended.ok_or_else(|| {
-                ModelError::InvalidConfig("model has no attention heads".into())
-            })?;
-            let attention_output = self.project_tensor(&attended, &self.attention_output, layer_index, error_budget_l2, &mut stats)?;
+            let attended = attended
+                .ok_or_else(|| ModelError::InvalidConfig("model has no attention heads".into()))?;
+            let attention_output = self.project_tensor(
+                &attended,
+                &self.attention_output,
+                layer_index,
+                error_budget_l2,
+                &mut stats,
+            )?;
             hidden = hidden.add(&attention_output)?;
 
             let normalized = hidden.rms_norm(&layer.mlp_norm, config.rms_norm_epsilon)?;
-            let gate = self.project_tensor(&normalized, &self.gate, layer_index, error_budget_l2, &mut stats)?;
-            let up = self.project_tensor(&normalized, &self.up, layer_index, error_budget_l2, &mut stats)?;
+            let gate = self.project_tensor(
+                &normalized,
+                &self.gate,
+                layer_index,
+                error_budget_l2,
+                &mut stats,
+            )?;
+            let up = self.project_tensor(
+                &normalized,
+                &self.up,
+                layer_index,
+                error_budget_l2,
+                &mut stats,
+            )?;
             let feed_forward_input = gate.silu()?.mul(&up)?;
-            let feed_forward = self.project_tensor(&feed_forward_input, &self.down, layer_index, error_budget_l2, &mut stats)?;
+            let feed_forward = self.project_tensor(
+                &feed_forward_input,
+                &self.down,
+                layer_index,
+                error_budget_l2,
+                &mut stats,
+            )?;
             hidden = hidden.add(&feed_forward)?;
         }
         let normalized = hidden.rms_norm(&self.model.final_norm, config.rms_norm_epsilon)?;
@@ -2201,14 +2238,23 @@ mod tests {
         let (full_residual_logits, exact_stats) = runtime.forward_logits(&input, 0.0).unwrap();
         assert_eq!(full_residual_logits.len(), baseline.len());
         assert!(full_residual_logits.iter().all(|value| value.is_finite()));
-        assert_eq!(exact_stats.projection_calls, input.len() * model.config.num_layers * 7);
+        assert_eq!(
+            exact_stats.projection_calls,
+            input.len() * model.config.num_layers * 7
+        );
         assert_eq!(exact_stats.sum_of_local_skipped_l2_bounds, 0.0);
-        assert_eq!(exact_stats.residual_macs_applied, exact_stats.total_residual_macs);
+        assert_eq!(
+            exact_stats.residual_macs_applied,
+            exact_stats.total_residual_macs
+        );
 
         let (adaptive_logits, adaptive_stats) = runtime.forward_logits(&input, 1.0e6).unwrap();
         assert_eq!(adaptive_logits.len(), baseline.len());
         assert!(adaptive_logits.iter().all(|value| value.is_finite()));
-        assert_eq!(adaptive_stats.projection_calls, exact_stats.projection_calls);
+        assert_eq!(
+            adaptive_stats.projection_calls,
+            exact_stats.projection_calls
+        );
         assert_eq!(adaptive_stats.residual_macs_applied, 0);
         assert!(adaptive_stats.total_residual_macs > 0);
         assert!(adaptive_stats.priority_rows_scanned > 0);
