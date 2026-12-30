@@ -1,10 +1,9 @@
 use std::sync::{Arc, Mutex};
 
-use aoi_core::AoiRuntime;
+use aoi_core::{AoiRuntime, MotivatedPlanTask, PlanTask};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use aoi_core::{AoiRuntime, MotivatedPlanTask, PlanTask};
 use pathos::{AffectObservation, AffectObserver, AffectiveComplexes, AppraisalContext, DriveKind};
 use pecp::{MemoryAccessAction, MemoryAccessController};
 use serde::{Deserialize, Serialize};
@@ -374,8 +373,8 @@ pub(crate) async fn chat(
                     "LINGUA解析結果をEAB/PECPへ統合できませんでした。",
                 )
             })?;
-        let (mut prompt, affect, mut control) =
-            build_system_prompt(core.pecp(), &learning.signals).map_err(|_| {
+        let (mut prompt, affect, mut control) = build_system_prompt(core.pecp(), &learning.signals)
+            .map_err(|_| {
                 api_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "認知状態を構成できませんでした。",
