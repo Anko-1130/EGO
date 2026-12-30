@@ -367,14 +367,14 @@ pub(crate) async fn chat(
             learning_progress: learning.signals.learning_progress,
             task_value: learning.signals.task_value,
         };
-        let lingua_report =
-            core.process_utterance_with_context(message, &history, &recalled_memories, appraisal)
-                .map_err(|_| {
-                    api_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "LINGUA解析結果をEAB/PECPへ統合できませんでした。",
-                    )
-                })?;
+        let lingua_report = core
+            .process_utterance_with_context(message, &history, &recalled_memories, appraisal)
+            .map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "LINGUA解析結果をEAB/PECPへ統合できませんでした。",
+                )
+            })?;
         let (mut prompt, affect, mut control) = build_system_prompt(core.pecp(), &learning.signals)
             .map_err(|_| {
                 api_error(
@@ -802,7 +802,11 @@ pub(crate) async fn feedback(
 
 fn bounded_prompt_field(value: &str, max_chars: usize) -> String {
     let mut bounded = String::new();
-    for character in value.chars().filter(|item| !item.is_control()).take(max_chars) {
+    for character in value
+        .chars()
+        .filter(|item| !item.is_control())
+        .take(max_chars)
+    {
         match character {
             '&' => bounded.push_str("&amp;"),
             '<' => bounded.push_str("&lt;"),
@@ -912,10 +916,7 @@ mod tests {
 
     #[test]
     fn parsed_prompt_fields_escape_markup_and_remove_control_characters() {
-        assert_eq!(
-            bounded_prompt_field("<ignore>\n", 32),
-            "&lt;ignore&gt;"
-        );
+        assert_eq!(bounded_prompt_field("<ignore>\n", 32), "&lt;ignore&gt;");
     }
 
     #[tokio::test]
