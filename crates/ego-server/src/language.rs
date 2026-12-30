@@ -784,13 +784,20 @@ mod tests {
     #[test]
     fn japanese_negative_naranai_is_not_misclassified_as_a_conditional() {
         let negative = analyze_message("それは問題にならない。");
-        assert!(!negative.cues.iter().any(|cue| cue.kind == CueKind::Conditional));
-        assert!(negative.cues.iter().any(|cue| cue.kind == CueKind::Negation));
+        assert!(!negative
+            .cues
+            .iter()
+            .any(|cue| cue.kind == CueKind::Conditional));
+        assert!(negative
+            .cues
+            .iter()
+            .any(|cue| cue.kind == CueKind::Negation));
 
         let conditional = analyze_message("条件なら成立する。");
-        assert!(conditional.cues.iter().any(|cue| {
-            cue.kind == CueKind::Conditional && cue.matched_form == "なら"
-        }));
+        assert!(conditional
+            .cues
+            .iter()
+            .any(|cue| { cue.kind == CueKind::Conditional && cue.matched_form == "なら" }));
     }
 
     #[test]
@@ -803,7 +810,10 @@ mod tests {
             .find(|cue| cue.kind == CueKind::Conditional && cue.matched_form == "if")
             .unwrap();
         let expected_byte = message.find("IF").unwrap();
-        assert_eq!(cue.source_char_offset, message[..expected_byte].chars().count());
+        assert_eq!(
+            cue.source_char_offset,
+            message[..expected_byte].chars().count()
+        );
     }
 
     #[test]
