@@ -781,7 +781,13 @@ mod tests {
         let first = DenseMatrix::new(2, 2, vec![1.0, 0.0, 0.0, 1.0]).unwrap();
         let second = DenseMatrix::new(2, 3, vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0]).unwrap();
         assert_eq!(
-            compress_shared_rows(&[first.clone(), second], RowBasisConfig::default()),
+            compress_shared_rows(
+                &[first.clone(), second],
+                RowBasisConfig {
+                    residuals_per_row: 1,
+                    ..RowBasisConfig::default()
+                }
+            ),
             Err(RowBasisError::IncompatibleMatrixWidths)
         );
         assert_eq!(
