@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use aoi_core::AoiRuntime;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
@@ -728,12 +729,12 @@ pub(crate) async fn feedback(
             )
         })?;
         core.record_feedback(&conversation.id, &request.message_id, request.rating)
-        .map_err(|_| {
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "評価経験を記録できませんでした。",
-            )
-        })?;
+            .map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "評価経験を記録できませんでした。",
+                )
+            })?;
     }
 
     if let Some(source_message_id) = source_user_message_id {
