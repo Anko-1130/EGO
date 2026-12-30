@@ -140,6 +140,9 @@ struct TransformerLayer {
     down: Tensor,
 }
 
+type LayerMatrixSelector = for<'a> fn(&'a TransformerLayer) -> &'a Tensor;
+type LayerMatrixFamily = (&'static str, LayerMatrixSelector);
+
 pub struct NativeTransformer {
     config: ModelConfig,
     token_embedding: Tensor,
@@ -209,7 +212,7 @@ impl NativeTransformer {
         &self,
         config: RowBasisConfig,
     ) -> Result<Vec<SharedRowBasisEvaluation>, RowBasisError> {
-        let families: [(&str, fn(&TransformerLayer) -> &Tensor); 7] = [
+        let families: [LayerMatrixFamily; 7] = [
             ("attention.query", |layer| &layer.query),
             ("attention.key", |layer| &layer.key),
             ("attention.value", |layer| &layer.value),
