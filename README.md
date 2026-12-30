@@ -47,18 +47,19 @@ PATHOSは感情ラベルを出す分類器ではなく、出来事を評価し�
 - **Generation**：Greedy、temperature、top-k、top-p、repetition penalty、EOS停止、コンテキスト上限。
 - **Incremental inference**：各層のKey/Value cacheで新規トークンのみを計算し、コンテキスト窓の更新時は保持窓を再構築。
 - **Mixed-precision inference**：Attention / EmbeddingはINT8、FFNのGate / Up / Downは32入力行グループ単位のpacked INT4。旧AOIQ8V01も読み込め、AOIMX001は直接ロード可能です。
-- **INT8 KV cache**：key/valueをトークン単位で量子化し、FP32 scaleとともに保存します。
+- **Versioned KV cache**：AOIQ8V01とAOIMX001 v1はINT8、AOIMX001 v2はpacked signed INT4 K/V（2値/byte）を使います。v1の既存チェックポイントはINT8挙動のまま読み込みます。論理K/VサイズはFP32 scaleを含みますが、allocator等の実メモリ使用量とは区別します。
+- **Symbolic logic**：AOI独自の有界命題論理エンジンが、最大16原子の全真理値割当を調べ、含意・反例・前提矛盾を区別します。構造化された明示的制約の検査用であり、任意の日本語／英語を自動で形式論理へ変換する機能ではありません。
 - **ARM64 SIMD**：基準NEON射影カーネル、scalar参照パス、CIのAArch64クロスビルド。Android実機の速度・電力は未測定です。
 - **Training**：Next-token cross entropy、AdamW、gradient clipping、warmup、cosine learning-rate decay、コーパスシャッフル。会話JSONLではユーザー／システム文脈を保持し、assistant応答だけに損失を適用する教師あり会話微調整（SFT）にも対応。
 - **Evaluation**：held-out cross entropyとperplexity。
 - **Checkpoint**：学習用FP32、旧INT8形式AOIQ8V01、混合精度形式AOIMX001を分離。Tokenizer・モデル構成・形式バージョン・整合性チェックを含み、temporary file、fsync、atomic renameで保存。サーバーは形式を自動判定します。
-- **Reasoning**：タスク分類、計画、主分析、チャレンジ分析、創造的探索、統合、反証監査、修正をローカルモデルで実行。
+- **Reasoning**：タスク分類、計画、主分析、チャレンジ分析、創造的探索、統合、反証監査、修正をローカルモデルで実行。計画が明示的な形式論理チェックを含む場合、モデルの自己申告結果を捨ててAOI側で再計算し、反例や矛盾を分析プロセスへ渡します。
 
 複数の推論役割は同じAOIモデルの重みを共有し、プロンプトとサンプリング条件を変えます。別々に学習された複数モデルと同等の独立性があるとは扱いません。
 
 **重要：** これは実行・学習可能なLLMソフトウェアスタックです。リポジトリに大規模な事前学習済み重みや十分な学習コーパスは同梱していません。新規初期化モデルは学習前には有用な会話応答を生成できません。ChatGPT相当の能力は、学習と独立評価なしに主張しません。
 
-詳細：[docs/AOI_NATIVE_LLM.md](docs/AOI_NATIVE_LLM.md) / [低電力推論設計・評価](docs/AOI_LOW_POWER_INFERENCE.md)
+詳細：[docs/AOI_NATIVE_LLM.md](docs/AOI_NATIVE_LLM.md) / [低電力推論設計・評価](docs/AOI_LOW_POWER_INFERENCE.md) / [記号論理エンジン](docs/AOI_SYMBOLIC_LOGIC.md)
 
 ### Quantum-Inspired Optimization — 量子着想型最適化
 
@@ -176,6 +177,7 @@ AOI_MODEL_PATH=./models/aoi.aoiq8 cargo run -p aoi-server
 │   │   │   ├── model.rs
 │   │   │   ├── training.rs
 │   │   │   ├── checkpoint.rs
+│   │   │   ├── logic.rs
 │   │   │   ├── reasoning.rs
 │   │   │   └── bin/aoi-train.rs
 │   ├── ego-server/
