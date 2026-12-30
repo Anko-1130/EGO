@@ -119,7 +119,7 @@ impl std::fmt::Display for RowBasisError {
 
 impl std::error::Error for RowBasisError {}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct QuantizedPrototype {
     values: Vec<i8>,
     scale: f32,
@@ -161,7 +161,7 @@ struct SparseResidual {
     value: i8,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct EncodedMatrix {
     rows: usize,
     cols: usize,
@@ -188,7 +188,7 @@ impl EncodedMatrix {
 
 /// One dictionary is shared by all matrices passed to the compressor.
 /// The matrices must have the same output width; their row counts may differ.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SharedRowBasisPack {
     cols: usize,
     prototypes: Vec<QuantizedPrototype>,
@@ -585,7 +585,10 @@ pub fn compress_shared_rows(
         })
         .collect();
 
-    let mut assignments_by_matrix = vec![vec![0usize; matrix.rows]; matrices.len()];
+    let mut assignments_by_matrix: Vec<Vec<usize>> = matrices
+        .iter()
+        .map(|matrix| vec![0usize; matrix.rows])
+        .collect();
     let mut global_row_index = 0usize;
     for (matrix_index, matrix) in matrices.iter().enumerate() {
         for row_index in 0..matrix.rows {
