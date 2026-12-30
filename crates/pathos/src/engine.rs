@@ -7,6 +7,7 @@ use crate::context::{AppraisalContext, ContextValidationError};
 use crate::drive::{Drive, DriveEvidence, DriveGenerator};
 use crate::dynamics::{AffectDynamics, DynamicsConfig, DynamicsError};
 use crate::event::{AffectEvent, EventValidationError};
+use crate::human_affect::{HumanAffectError, HumanAffectEvidence, HumanAffectInteractions};
 use crate::model::{AffectState, EmotionChannels};
 use crate::neuro::OutcomeFeedback;
 use crate::personality::{PersonalityError, PersonalityProfile, PersonalityTraits};
@@ -59,6 +60,7 @@ pub enum EngineError {
     InvalidMemoryFeedback(&'static str),
     InvalidOutcomeFeedback(&'static str),
     InvalidMetaCognitiveFeedback(&'static str),
+    HumanAffect(HumanAffectError),
     Dynamics(DynamicsError),
 }
 
@@ -77,6 +79,7 @@ impl std::fmt::Display for EngineError {
             Self::InvalidMetaCognitiveFeedback(field) => {
                 write!(formatter, "invalid metacognitive feedback field '{field}'")
             }
+            Self::HumanAffect(error) => write!(formatter, "{error}"),
             Self::Dynamics(error) => write!(formatter, "{error}"),
         }
     }
@@ -109,6 +112,12 @@ impl From<AppraisalError> for EngineError {
             AppraisalError::InvalidContext(error) => Self::InvalidContext(error),
             AppraisalError::InvalidPersonality(error) => Self::InvalidPersonality(error),
         }
+    }
+}
+
+impl From<HumanAffectError> for EngineError {
+    fn from(error: HumanAffectError) -> Self {
+        Self::HumanAffect(error)
     }
 }
 
@@ -170,6 +179,12 @@ impl AffectEngine {
 
     pub fn personality(&self) -> PersonalityProfile {
         self.personality
+    }
+
+    /// Read the explainable couplings among fear, guilt, anger, love, trust,
+    /// and the separate long-term attachment state.
+    pub fn human_affect_interactions(&self) -> HumanAffectInteractions {
+        self.state.human_affect.interaction_profile()
     }
 
     /// Derive higher-order affect and evidence-grounded social-care signals.
@@ -234,8 +249,20 @@ impl AffectEngine {
         event: AffectEvent,
         context: AppraisalContext,
     ) -> Result<IngestResult, EngineError> {
+        self.ingest_with_human_evidence(event, context, HumanAffectEvidence::default())
+    }
+
+    /// Ingest an event with explicit evidence for moral and relational affect.
+    /// All inputs are validated before the engine advances or mutates state.
+    pub fn ingest_with_human_evidence(
+        &mut self,
+        event: AffectEvent,
+        context: AppraisalContext,
+        human_evidence: HumanAffectEvidence,
+    ) -> Result<IngestResult, EngineError> {
         event.validate()?;
         context.validate()?;
+        human_evidence.validate()?;
 
         if self.seen_event_ids.contains(&event.event_id) {
             return Ok(IngestResult::Duplicate {
@@ -250,12 +277,30 @@ impl AffectEngine {
         self.dynamics
             .advance_to(&mut self.state, event.occurred_at_ms)?;
         let appraisal = self.state.neuro.modulate_appraisal(raw_appraisal);
+        self.dynamics.apply(&mut self.state, appraisal);
+        let human_impulses = self
+            .state
+            .human_affect
+            .observe_validated(&event, human_evidence);
+        let human_interactions = self.state.human_affect.interaction_profile();
+        let mut reason_codes: Vec<_> = appraisal.reasons.into_iter().flatten().collect();
+        if human_impulses.fear >= 0.05 {
+            reason_codes.push(crate::ReasonCode::FearSignal);
+        }
+        if human_impulses.guilt >= 0.05 && human_interactions.guilt_repair_pressure >= 0.05 {
+            reason_codes.push(crate::ReasonCode::MoralRepair);
+        }
+        if human_impulses.anger >= 0.05 {
+            reason_codes.push(crate::ReasonCode::InjusticeSignal);
+        }
+        if human_impulses.love >= 0.05 && human_interactions.care_continuity >= 0.05 {
+            reason_codes.push(crate::ReasonCode::CareSignal);
+        }
         let evidence = DriveEvidence {
             event_id: event.event_id.clone(),
             impulses: appraisal.impulses,
-            reason_codes: appraisal.reasons.into_iter().flatten().collect(),
+            reason_codes,
         };
-        self.dynamics.apply(&mut self.state, appraisal);
         self.state
             .neuro
             .observe_appraisal(&event, &context, &appraisal);
@@ -635,6 +680,97 @@ mod tests {
         assert!(matches!(
             engine.ingest_with_context(event("bad-context", 100), context),
             Err(EngineError::InvalidContext(_))
+        ));
+        assert_eq!(engine.snapshot(), before);
+    }
+
+    #[test]
+    fn human_affect_evidence_flows_through_the_engine() {
+        let mut engine = AffectEngine::default();
+        let mut observed = event("human-affect", 100);
+        observed.threat_estimate = 0.9;
+        observed.potential_impact = 0.9;
+        observed.urgency = 0.7;
+        observed.controllability = 0.1;
+
+        let evidence = crate::HumanAffectEvidence {
+            moral: Some(crate::MoralAffectEvidence {
+                self_responsibility: 0.8,
+                external_agent_attribution: 0.6,
+                norm_violation_confidence: 0.9,
+                injustice_confidence: 0.8,
+                impact_severity: 0.9,
+                repairability: 0.7,
+                evidence_confidence: 0.9,
+            }),
+            relational: Some(crate::RelationalAffectEvidence {
+                reliability: 0.9,
+                behavioral_consistency: 0.9,
+                transparency: 0.9,
+                boundary_respect: 1.0,
+                evidence_confidence: 0.9,
+                welfare_salience: 0.9,
+                care_commitment: 0.9,
+                autonomy_respect: 1.0,
+                shared_history_depth: 0.9,
+                longitudinal_consistency: 0.9,
+                mutuality_confidence: 0.9,
+                relationship_continuity: 0.9,
+            }),
+        };
+        engine
+            .ingest_with_human_evidence(
+                observed,
+                AppraisalContext::from_event(&event("context", 100)),
+                evidence,
+            )
+            .unwrap();
+
+        let channels = engine.state().human_affect.effective_channels();
+        assert!(channels.fear > 0.0);
+        assert!(channels.guilt > 0.0);
+        assert!(channels.anger > 0.0);
+        assert!(channels.love > 0.0);
+        assert!(channels.trust > 0.0);
+        assert!(engine.human_affect_interactions().caring_attachment > 0.0);
+
+        let snapshot = engine.snapshot();
+        for kind in [
+            DriveKind::Protect,
+            DriveKind::Verify,
+            DriveKind::Repair,
+            DriveKind::Care,
+        ] {
+            assert!(
+                snapshot.drives.iter().any(|drive| drive.kind == kind),
+                "expected {kind:?} drive from validated human affect evidence"
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_human_affect_evidence_does_not_mutate_engine_state() {
+        let mut engine = AffectEngine::default();
+        let before = engine.snapshot();
+        let invalid = crate::HumanAffectEvidence {
+            moral: None,
+            relational: Some(crate::RelationalAffectEvidence {
+                reliability: f32::NAN,
+                ..crate::RelationalAffectEvidence::default()
+            }),
+        };
+        assert!(matches!(
+            engine.ingest_with_human_evidence(
+                event("invalid-human-evidence", 100),
+                AppraisalContext::from_event(&event("context", 100)),
+                invalid,
+            ),
+            Err(EngineError::HumanAffect(
+                HumanAffectError::InvalidEvidence {
+                    kind: "relational",
+                    field: "reliability",
+                }
+            ))
         ));
         assert_eq!(engine.snapshot(), before);
     }

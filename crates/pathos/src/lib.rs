@@ -15,6 +15,7 @@ mod drive;
 mod dynamics;
 mod engine;
 mod event;
+mod human_affect;
 mod model;
 mod neuro;
 mod observation;
@@ -42,6 +43,10 @@ pub use drive::{Drive, DriveEvidence, DriveGenerator, DriveKind};
 pub use dynamics::{AffectDynamics, DynamicsConfig, DynamicsError};
 pub use engine::{AffectEngine, AffectSnapshot, EngineConfig, EngineError, IngestResult};
 pub use event::{AffectEvent, EventValidationError};
+pub use human_affect::{
+    AttachmentState, HumanAffectError, HumanAffectEvidence, HumanAffectInteractions,
+    HumanAffectState, HumanEmotionChannels, MoralAffectEvidence, RelationalAffectEvidence,
+};
 pub use model::{
     AffectDimensions, AffectState, EmotionChannels, EmotionInteractionProfile, ReasonCode,
 };

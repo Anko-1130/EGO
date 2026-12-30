@@ -143,16 +143,23 @@ impl MemoryAccessController {
         if lifetime_ms == 0 || lifetime_ms > MAX_CONSENT_TTL_MS {
             return Err(MemoryAccessError::InvalidLifetime);
         }
+        let pending = self
+            .pending_challenge
+            .as_ref()
+            .ok_or(MemoryAccessError::ChallengeMissing)?;
+        if pending.challenge_id != challenge_id {
+            return Err(MemoryAccessError::InvalidChallenge);
+        }
+        if pending.owner_id != owner_id {
+            return Err(MemoryAccessError::OwnerMismatch);
+        }
+
+        // Consume only after the challenge ID and owner binding are verified.
+        // An expired matching challenge is still consumed, preserving one-time use.
         let challenge = self
             .pending_challenge
             .take()
             .ok_or(MemoryAccessError::ChallengeMissing)?;
-        if challenge.challenge_id != challenge_id {
-            return Err(MemoryAccessError::InvalidChallenge);
-        }
-        if challenge.owner_id != owner_id {
-            return Err(MemoryAccessError::OwnerMismatch);
-        }
         if now_ms > challenge.expires_by_ms {
             return Err(MemoryAccessError::ChallengeExpired);
         }
@@ -236,18 +243,18 @@ mod tests {
     fn memory_access_is_disabled_by_default_and_after_revoke() {
         let mut controller = MemoryAccessController::default();
         assert!(!controller.is_enabled(0));
-        assert_eq!(
+        assert!(matches!(
             controller.authorize("local-owner", MemoryAccessAction::Recall, 0),
             Err(MemoryAccessError::ConsentMissing)
-        );
+        ));
         grant(&mut controller, 10);
         assert!(controller.is_enabled(11));
         controller.revoke();
         assert!(!controller.is_enabled(12));
-        assert_eq!(
+        assert!(matches!(
             controller.authorize("local-owner", MemoryAccessAction::Learn, 12),
             Err(MemoryAccessError::ConsentMissing)
-        );
+        ));
     }
 
     #[test]

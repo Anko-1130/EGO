@@ -93,6 +93,11 @@ impl AffectDynamics {
                 let dimensions_factor =
                     decay_factor_scaled(elapsed, self.config.dimensions_tau_ms, 1.0);
                 state.dimensions.decay_towards_rest(1.0 - dimensions_factor);
+                state.human_affect.advance(
+                    elapsed,
+                    self.config.phasic_tau_ms,
+                    self.config.episode_tau_ms,
+                );
                 state.neuro.advance(elapsed);
             }
         }
