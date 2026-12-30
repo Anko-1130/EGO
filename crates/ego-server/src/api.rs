@@ -3,13 +3,14 @@ use std::sync::{Arc, Mutex};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use pathos::{AffectObservation, AffectObserver, AffectiveComplexes};
-use pecp::{MemoryAccessAction, MemoryAccessController, PecpCore};
+use pathos::{AffectObservation, AffectObserver, AffectiveComplexes, AppraisalContext};
+use pecp::{MemoryAccessAction, MemoryAccessController};
+use aoi_core::AoiRuntime;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::cognition::{build_system_prompt, record_explicit_feedback, record_user_observation};
+use crate::cognition::build_system_prompt;
 use crate::inference::{InferenceError, LocalLanguageModel};
 use crate::learning::{self, DialogueLearning, LearningMemoryStore};
 use crate::reasoning::{self, ReasoningPolicy, ReasoningTelemetry};
@@ -18,7 +19,7 @@ use crate::sessions::{SessionError, SessionStore, StoredMessage};
 pub struct AppState {
     pub model: Option<LocalLanguageModel>,
     pub reasoning_policy: ReasoningPolicy,
-    pub cognitive: Mutex<PecpCore>,
+    pub cognitive: Mutex<AoiRuntime>,
     pub affect_observer: Mutex<AffectObserver>,
     pub learning_memory: Mutex<LearningMemoryStore>,
     pub memory_access: Mutex<MemoryAccessController>,
@@ -171,7 +172,7 @@ pub(crate) type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
     let (ledger_records, model) = match state.cognitive.lock() {
         Ok(core) => (
-            core.record_count(),
+            core.pecp().record_count(),
             state.model.as_ref().map(|model| model.model().to_owned()),
         ),
         Err(_) => (0, None),
@@ -346,20 +347,40 @@ pub(crate) async fn chat(
                 "認知コアのロックに失敗しました。",
             )
         })?;
-        record_user_observation(&mut core, message, &learning).map_err(|_| {
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "入力経験を記録できませんでした。",
-            )
-        })?;
+        let history: Vec<String> = conversation
+            .messages
+            .iter()
+            .map(|item| format!("{}: {}", item.role, item.content))
+            .collect();
+        let recalled_memories = if memory_context.is_empty() {
+            Vec::new()
+        } else {
+            vec![memory_context.clone()]
+        };
+        let appraisal = AppraisalContext {
+            expected_outcome_valence: 0.0,
+            forecast_confidence: 0.0,
+            temporal_proximity: learning.signals.urgency,
+            learnability: learning.signals.learnability,
+            information_gap: learning.signals.information_gap,
+            learning_progress: learning.signals.learning_progress,
+            task_value: learning.signals.task_value,
+        };
+        core.process_utterance_with_context(message, &history, &recalled_memories, appraisal)
+            .map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "LINGUA解析結果をEAB/PECPへ統合できませんでした。",
+                )
+            })?;
         let (prompt, affect, control) =
-            build_system_prompt(&core, &learning.signals).map_err(|_| {
+            build_system_prompt(core.pecp(), &learning.signals).map_err(|_| {
                 api_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "認知状態を構成できませんでした。",
                 )
             })?;
-        let snapshot = core.snapshot();
+        let snapshot = core.pecp().snapshot();
         let observation = state
             .affect_observer
             .lock()
@@ -630,12 +651,7 @@ pub(crate) async fn feedback(
                 "認知コアのロックに失敗しました。",
             )
         })?;
-        record_explicit_feedback(
-            &mut core,
-            &conversation.id,
-            &request.message_id,
-            request.rating,
-        )
+        core.record_feedback(&conversation.id, &request.message_id, request.rating)
         .map_err(|_| {
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -749,7 +765,7 @@ mod tests {
         let state = Arc::new(AppState {
             model: None,
             reasoning_policy: ReasoningPolicy::Auto,
-            cognitive: Mutex::new(PecpCore::in_memory(10).unwrap()),
+            cognitive: Mutex::new(AoiRuntime::in_memory(10).unwrap()),
             affect_observer: Mutex::new(AffectObserver::default()),
             learning_memory: Mutex::new(LearningMemoryStore::open_file(&memory_path).unwrap()),
             memory_access: Mutex::new(MemoryAccessController::default()),
