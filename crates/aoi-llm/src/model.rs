@@ -2,6 +2,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fmt;
 
+use crate::row_basis::{
+    compress_shared_rows, evaluate_shared_row_pack, DenseMatrix, RowBasisConfig, RowBasisError,
+    SharedRowBasisEvaluation,
+};
 use crate::tensor::Tensor;
 use crate::tokenizer::{BOS_ID, EOS_ID};
 
@@ -196,6 +200,44 @@ impl NativeTransformer {
 
     pub fn config(&self) -> &ModelConfig {
         &self.config
+    }
+
+    /// Offline analysis of same-role projection matrices across Transformer layers.
+    /// The returned pack metrics are estimates only; this method does not replace
+    /// the production inference weights or measure runtime latency/energy.
+    pub fn analyze_shared_row_basis(
+        &self,
+        config: RowBasisConfig,
+    ) -> Result<Vec<SharedRowBasisEvaluation>, RowBasisError> {
+        let families: [(&str, fn(&TransformerLayer) -> &Tensor); 7] = [
+            ("attention.query", |layer| &layer.query),
+            ("attention.key", |layer| &layer.key),
+            ("attention.value", |layer| &layer.value),
+            ("attention.output", |layer| &layer.attention_output),
+            ("ffn.gate", |layer| &layer.gate),
+            ("ffn.up", |layer| &layer.up),
+            ("ffn.down", |layer| &layer.down),
+        ];
+
+        let mut evaluations = Vec::with_capacity(families.len());
+        for (family_name, select) in families {
+            let matrices = self
+                .layers
+                .iter()
+                .map(|layer| {
+                    let tensor = select(layer);
+                    DenseMatrix::new(tensor.rows(), tensor.cols(), tensor.data())
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let pack = compress_shared_rows(&matrices, config)?;
+            evaluations.push(evaluate_shared_row_pack(
+                family_name,
+                &matrices,
+                &pack,
+                INT4_GROUP_SIZE,
+            )?);
+        }
+        Ok(evaluations)
     }
 
     pub fn forward_logits(&self, input_ids: &[u32]) -> Result<Vec<f32>, ModelError> {
@@ -1906,6 +1948,44 @@ mod tests {
             let expected_value = *accumulator as f32 * scale * matrix.scales[output_index];
             assert!((*value - expected_value).abs() < 1.0e-6);
         }
+    }
+
+    #[test]
+    fn shared_row_analysis_covers_all_projection_families_without_mutating_weights() {
+        let model = tiny_model();
+        let before = model.forward_logits(&[1, 2, 3]).unwrap();
+        let report = model
+            .analyze_shared_row_basis(RowBasisConfig {
+                codebook_size: 2,
+                iterations: 2,
+                residuals_per_row: 1,
+                seed: 23,
+            })
+            .unwrap();
+        let after = model.forward_logits(&[1, 2, 3]).unwrap();
+        assert_eq!(report.len(), 7);
+        assert_eq!(
+            report.iter().map(|item| item.family.as_str()).collect::<Vec<_>>(),
+            vec![
+                "attention.query",
+                "attention.key",
+                "attention.value",
+                "attention.output",
+                "ffn.gate",
+                "ffn.up",
+                "ffn.down",
+            ]
+        );
+        assert_eq!(before, after);
+        assert!(report.iter().all(|item| {
+            item.matrix_count == model.config.num_layers
+                && item.shared_basis_bytes > 0
+                && item.fp32_source_bytes > 0
+                && item.maximum_absolute_reconstruction_error.is_finite()
+                && item.rms_reconstruction_error.is_finite()
+                && item.relative_frobenius_error.is_finite()
+                && item.estimated_macs_ratio_to_dense.is_finite()
+        }));
     }
 
     #[test]
