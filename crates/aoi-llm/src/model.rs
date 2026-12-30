@@ -458,8 +458,15 @@ impl NativeTransformer {
 /// scale per vector; two values share one byte. The final high nibble is zero
 /// for odd hidden dimensions.
 enum QuantizedVector {
-    Int8 { values: Vec<i8>, scale: f32 },
-    Int4 { packed: Vec<u8>, len: usize, scale: f32 },
+    Int8 {
+        values: Vec<i8>,
+        scale: f32,
+    },
+    Int4 {
+        packed: Vec<u8>,
+        len: usize,
+        scale: f32,
+    },
 }
 
 impl QuantizedVector {
@@ -509,7 +516,11 @@ impl QuantizedVector {
             Self::Int4 { packed, len, scale } => {
                 debug_assert!(index < *len);
                 let byte = packed[index / 2];
-                let nibble = if index % 2 == 0 { byte & 0x0f } else { byte >> 4 };
+                let nibble = if index % 2 == 0 {
+                    byte & 0x0f
+                } else {
+                    byte >> 4
+                };
                 let value = if nibble & 0x08 != 0 {
                     (nibble as i8) - 16
                 } else {
@@ -1817,9 +1828,8 @@ mod tests {
         let int4_expected = model.config.num_layers
             * 2
             * (model.config.hidden_size.div_ceil(2) + std::mem::size_of::<f32>());
-        let int8_expected = model.config.num_layers
-            * 2
-            * (model.config.hidden_size + std::mem::size_of::<f32>());
+        let int8_expected =
+            model.config.num_layers * 2 * (model.config.hidden_size + std::mem::size_of::<f32>());
         assert_eq!(compact.kv_cache_bytes_per_token(), int4_expected);
         assert!(int4_expected < int8_expected);
         assert!(compact.quantization_profile().contains("INT4 KV"));
@@ -1829,9 +1839,8 @@ mod tests {
     fn legacy_q8_keeps_int8_kv_cache_for_runtime_compatibility() {
         let model = tiny_model();
         let legacy = model.quantized_inference().unwrap();
-        let expected = model.config.num_layers
-            * 2
-            * (model.config.hidden_size + std::mem::size_of::<f32>());
+        let expected =
+            model.config.num_layers * 2 * (model.config.hidden_size + std::mem::size_of::<f32>());
         assert_eq!(legacy.kv_cache_bytes_per_token(), expected);
         assert!(legacy.quantization_profile().contains("INT8 KV"));
     }
@@ -1846,7 +1855,9 @@ mod tests {
         }
         let zeros = QuantizedVector::from_slice(&[0.0; 5], KvCachePrecision::Int4).unwrap();
         assert_eq!(
-            (0..5).map(|index| zeros.dequantized_value(index)).collect::<Vec<_>>(),
+            (0..5)
+                .map(|index| zeros.dequantized_value(index))
+                .collect::<Vec<_>>(),
             vec![0.0; 5]
         );
         assert_eq!(zeros.logical_storage_bytes(), 7);
