@@ -6,6 +6,7 @@ mod checkpoint;
 mod logic;
 mod model;
 mod reasoning;
+mod row_basis;
 mod tensor;
 mod tokenizer;
 mod training;
@@ -18,6 +19,10 @@ pub use checkpoint::{
 pub use logic::{
     check_entailment, check_tautology, EntailmentResult, EntailmentStatus, LogicError, Proposition,
     MAX_LOGIC_ARITY, MAX_LOGIC_ATOMS, MAX_LOGIC_DEPTH, MAX_LOGIC_NODES, MAX_LOGIC_PREMISES,
+};
+pub use row_basis::{
+    compress_shared_rows, DenseMatrix as CompressionMatrix, RowBasisConfig, RowBasisError,
+    SharedRowBasisPack,
 };
 pub use model::{
     GenerationConfig, ModelConfig, ModelError, NativeTransformer, QuantizedNativeTransformer,
