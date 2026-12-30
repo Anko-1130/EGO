@@ -119,6 +119,7 @@ struct CalibrationSample {
 pub struct Eab {
     config: EabConfig,
     working_memory: VecDeque<CognitiveObservation>,
+    working_memory_priorities: HashMap<String, f32>,
     concepts: HashMap<String, ConceptRecord>,
     relations: HashMap<(String, String, String), RelationRecord>,
     seen_ids: HashSet<String>,
@@ -184,6 +185,7 @@ impl Eab {
         Ok(Self {
             config,
             working_memory: VecDeque::with_capacity(config.max_working_memory),
+            working_memory_priorities: HashMap::with_capacity(config.max_working_memory),
             concepts: HashMap::new(),
             relations: HashMap::new(),
             seen_ids: HashSet::new(),
@@ -427,6 +429,22 @@ impl Eab {
         &mut self,
         observation: CognitiveObservation,
     ) -> ObservationSummary {
+        self.observe_validated_with_priority(observation, 0.5)
+    }
+
+    /// AHC supplies an attention/retention priority. This affects only which
+    /// observations remain in bounded working memory; it never changes the
+    /// evidence confidence or promotes a candidate to trusted knowledge.
+    pub(crate) fn observe_validated_with_priority(
+        &mut self,
+        observation: CognitiveObservation,
+        attention_priority: f32,
+    ) -> ObservationSummary {
+        let attention_priority = if attention_priority.is_finite() {
+            attention_priority.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
         let id = observation.id.clone();
         let mut concepts_updated = 0usize;
         let mut relations_updated = 0usize;
@@ -484,8 +502,32 @@ impl Eab {
         }
 
         self.working_memory.push_back(observation);
+        self.working_memory_priorities
+            .insert(id.clone(), attention_priority);
         while self.working_memory.len() > self.config.max_working_memory {
-            self.working_memory.pop_front();
+            let evict_index = self
+                .working_memory
+                .iter()
+                .enumerate()
+                .min_by(|(left_index, left), (right_index, right)| {
+                    self.working_memory_priorities
+                        .get(&left.id)
+                        .copied()
+                        .unwrap_or(0.5)
+                        .total_cmp(
+                            &self
+                                .working_memory_priorities
+                                .get(&right.id)
+                                .copied()
+                                .unwrap_or(0.5),
+                        )
+                        .then_with(|| left_index.cmp(right_index))
+                })
+                .map(|(index, _)| index)
+                .unwrap_or(0);
+            if let Some(evicted) = self.working_memory.remove(evict_index) {
+                self.working_memory_priorities.remove(&evicted.id);
+            }
         }
         self.seen_ids.insert(id.clone());
         self.seen_order.push_back(id);
@@ -496,11 +538,7 @@ impl Eab {
         }
 
         ObservationSummary {
-            observation_id: self
-                .working_memory
-                .back()
-                .map(|item| item.id.clone())
-                .unwrap_or_default(),
+            observation_id: id,
             concepts_added_or_updated: concepts_updated,
             relations_added_or_updated: relations_updated,
             working_memory_size: self.working_memory.len(),
