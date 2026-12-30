@@ -472,40 +472,66 @@ impl SharedRowBasisPack {
         let matrix = self.validate_projection(matrix_index, input)?;
         let mut output = self.project_shared_basis(matrix, input)?;
 
-        let mut priorities = Vec::with_capacity(matrix.rows);
-        for (row, activation) in input.iter().copied().enumerate() {
-            let bound = activation.abs() as f64 * matrix.residual_l2_norms[row] as f64;
+        // Fast paths avoid allocating and sorting priorities when the caller
+        // requests every correction or when the entire residual bound already
+        // fits the budget. These cases are common during exact evaluation and
+        // aggressive approximation sweeps.
+        let mut total_residual_bound = 0.0f64;
+        for (activation, residual_norm) in input
+            .iter()
+            .copied()
+            .zip(matrix.residual_l2_norms.iter().copied())
+        {
+            let bound = activation.abs() as f64 * residual_norm as f64;
             if !bound.is_finite() {
                 return Err(RowBasisError::NonFiniteValue);
             }
-            if bound > 0.0 {
-                priorities.push((bound, row));
+            total_residual_bound += bound;
+            if !total_residual_bound.is_finite() {
+                return Err(RowBasisError::NonFiniteValue);
             }
-        }
-        priorities.sort_by(|left, right| {
-            right
-                .0
-                .total_cmp(&left.0)
-                .then_with(|| left.1.cmp(&right.1))
-        });
-
-        // Suffix sums find the smallest high-impact prefix that leaves the
-        // omitted residual contribution within the requested error budget.
-        let mut suffix_bounds = vec![0.0f64; priorities.len() + 1];
-        for index in (0..priorities.len()).rev() {
-            suffix_bounds[index] = suffix_bounds[index + 1] + priorities[index].0;
-        }
-        let mut rows_to_apply = 0usize;
-        while let Some(skipped_bound) = suffix_bounds.get(rows_to_apply) {
-            if *skipped_bound <= max_error_budget_l2 {
-                break;
-            }
-            rows_to_apply += 1;
         }
 
         let mut selected_rows = vec![false; matrix.rows];
-        for (_, row) in priorities.iter().take(rows_to_apply) {
-            selected_rows[*row] = true;
+        let skipped_residual_l2_upper_bound;
+        let priority_rows_ranked;
+        if max_error_budget_l2 == 0.0 {
+            selected_rows.fill(true);
+            skipped_residual_l2_upper_bound = 0.0;
+            priority_rows_ranked = 0;
+        } else if total_residual_bound <= max_error_budget_l2 {
+            skipped_residual_l2_upper_bound = total_residual_bound;
+            priority_rows_ranked = 0;
+        } else {
+            let mut priorities = Vec::with_capacity(matrix.rows);
+            for (row, activation) in input.iter().copied().enumerate() {
+                let bound = activation.abs() as f64 * matrix.residual_l2_norms[row] as f64;
+                if bound > 0.0 {
+                    priorities.push((bound, row));
+                }
+            }
+            priorities.sort_by(|left, right| {
+                right
+                    .0
+                    .total_cmp(&left.0)
+                    .then_with(|| left.1.cmp(&right.1))
+            });
+
+            // Suffix sums find the smallest high-impact prefix that leaves the
+            // omitted residual contribution within the requested error budget.
+            let mut suffix_bounds = vec![0.0f64; priorities.len() + 1];
+            for index in (0..priorities.len()).rev() {
+                suffix_bounds[index] = suffix_bounds[index + 1] + priorities[index].0;
+            }
+            let mut rows_to_apply = 0usize;
+            while suffix_bounds[rows_to_apply] > max_error_budget_l2 {
+                rows_to_apply += 1;
+            }
+            for (_, row) in priorities.iter().take(rows_to_apply) {
+                selected_rows[*row] = true;
+            }
+            skipped_residual_l2_upper_bound = suffix_bounds[rows_to_apply];
+            priority_rows_ranked = priorities.len();
         }
         let mut residual_rows_applied = 0usize;
         let mut residual_macs_applied = 0usize;
@@ -526,11 +552,11 @@ impl SharedRowBasisPack {
         Ok(AdaptiveProjection {
             output,
             requested_error_budget_l2: max_error_budget_l2,
-            skipped_residual_l2_upper_bound: suffix_bounds[rows_to_apply],
+            skipped_residual_l2_upper_bound,
             residual_rows_applied,
             residual_macs_applied,
             total_residual_macs: matrix.residual_count(),
-            priority_rows_ranked: priorities.len(),
+            priority_rows_ranked,
         })
     }
 
