@@ -342,7 +342,7 @@ fn analyze_shared_row_command(args: &[String]) -> Result<(), String> {
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
             "method": "AOI experimental shared-row prototype basis with sparse residuals",
-            "checkpoint": checkpoint_path,
+            "checkpoint": args[0],
             "config": config,
             "families": report,
             "totals": {
