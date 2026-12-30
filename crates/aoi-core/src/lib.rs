@@ -2,6 +2,7 @@
 mod ahc;
 mod eab;
 mod runtime;
+pub mod lingua;
 
 pub use ahc::{
     AffectiveHeartCore, AffectiveHeartSnapshot, AhcError, CoreValueProfile, MotivationSignal,
@@ -10,7 +11,10 @@ pub use eab::{
     CalibrationReport, CognitiveObservation, ConceptEvidence, ConceptRecord, Eab, EabConfig,
     EabError, ObservationSummary, PlanError, PlanTask, RelationEvidence, RelationRecord,
 };
-pub use runtime::{AoiCycleReport, AoiCycleResult, AoiRuntime, AoiRuntimeError};
+pub use runtime::{
+    AoiCycleReport, AoiCycleResult, AoiRuntime, AoiRuntimeError, AoiUtteranceReport,
+    AuthorizedCycleResult, MotivatedPlanTask,
+};
 
 // PECP remains the only execution authority surface.
 pub use pecp::{
