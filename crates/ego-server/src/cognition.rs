@@ -1,8 +1,14 @@
 use std::collections::HashSet;
+
+#[cfg(test)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pathos::{AffectEvent, AffectiveComplexes, AppraisalContext, DriveKind, SocialAffectEvidence};
-use pecp::{ExperienceInput, ExperienceProcessResult, PecpCore};
+#[cfg(test)]
+use pathos::{AffectEvent, AppraisalContext};
+use pathos::{AffectiveComplexes, DriveKind, SocialAffectEvidence};
+#[cfg(test)]
+use pecp::{ExperienceInput, ExperienceProcessResult};
+use pecp::PecpCore;
 use uuid::Uuid;
 
 use crate::learning::{DialogueLearning, DialogueSignals};
@@ -40,6 +46,7 @@ fn drive_strength(drives: &[pathos::Drive], kind: DriveKind) -> f32 {
         .unwrap_or(0.0)
 }
 
+#[cfg(test)]
 pub fn record_user_observation(
     core: &mut PecpCore,
     message: &str,
@@ -128,6 +135,7 @@ pub fn record_user_observation(
     }
 }
 
+#[cfg(test)]
 pub fn record_explicit_feedback(
     core: &mut PecpCore,
     conversation_id: &str,
@@ -414,6 +422,7 @@ fn social_evidence_from_signals(signals: &DialogueSignals) -> Option<SocialAffec
     })
 }
 
+#[cfg(test)]
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
