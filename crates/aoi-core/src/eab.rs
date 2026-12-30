@@ -835,6 +835,26 @@ mod tests {
     }
 
     #[test]
+    fn affective_attention_retains_high_priority_working_memory() {
+        let config = EabConfig {
+            max_working_memory: 2,
+            ..EabConfig::default()
+        };
+        let mut eab = Eab::new(config).unwrap();
+        eab.observe_validated_with_priority(observation("low"), 0.1);
+        eab.observe_validated_with_priority(observation("high"), 0.9);
+        eab.observe_validated_with_priority(observation("medium"), 0.8);
+
+        let ids: Vec<&str> = eab
+            .working_memory()
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["high", "medium"]);
+        assert_eq!(eab.working_memory()[0].confidence, 0.9);
+    }
+
+    #[test]
     fn task_planner_respects_dependencies_before_priority() {
         let eab = Eab::new(EabConfig::default()).unwrap();
         let tasks = vec![
