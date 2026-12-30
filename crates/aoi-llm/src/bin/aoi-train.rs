@@ -394,7 +394,7 @@ fn benchmark_shared_row_forward_command(args: &[String]) -> Result<(), String> {
     }
     let error_budget_l2 = args
         .get(2)
-        .map(|value| parse_f32(value, "error budget")
+        .map(|value| parse_f32(value, "error budget"))
         .transpose()?
         .unwrap_or(0.0) as f64;
     if error_budget_l2 < 0.0 {
