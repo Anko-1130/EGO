@@ -63,6 +63,8 @@ pub struct ReasoningTelemetry {
     pub prediction_error_pressure: f32,
     pub memory_confidence: f32,
     pub self_model_error: f32,
+    pub calibration_brier_score: f32,
+    pub expected_calibration_error: f32,
     pub plan_valid: bool,
     pub parallel_analysis: bool,
     pub analysis_tracks: u8,
@@ -364,6 +366,8 @@ fn direct_telemetry(score: u8, control: ReasoningControl) -> ReasoningTelemetry 
         prediction_error_pressure: control.prediction_error,
         memory_confidence: control.memory_confidence,
         self_model_error: control.self_model_error,
+        calibration_brier_score: control.calibration_brier_score,
+        expected_calibration_error: control.expected_calibration_error,
         plan_valid: false,
         parallel_analysis: false,
         analysis_tracks: 0,
@@ -399,6 +403,8 @@ fn bounded_control(control: ReasoningControl) -> ReasoningControl {
         cognitive_load: bounded(control.cognitive_load),
         attention_precision: bounded(control.attention_precision),
         self_model_error: bounded(control.self_model_error),
+        calibration_brier_score: bounded(control.calibration_brier_score),
+        expected_calibration_error: bounded(control.expected_calibration_error),
         fear: bounded(control.fear),
         guilt: bounded(control.guilt),
         anger: bounded(control.anger),
@@ -420,6 +426,8 @@ fn drive_requests_deliberation(control: ReasoningControl) -> bool {
         || control.self_monitoring_need >= 0.62
         || control.prediction_error >= 0.48
         || control.self_model_error >= 0.48
+        || control.calibration_brier_score >= 0.45
+        || control.expected_calibration_error >= 0.45
         || control.fear >= 0.55
         || control.anger >= 0.55
         || control.repair >= 0.50
@@ -434,6 +442,8 @@ fn selected_review_budget(control: ReasoningControl) -> u8 {
         || control.self_monitoring_need >= 0.78
         || control.prediction_error >= 0.72
         || control.self_model_error >= 0.70
+        || control.calibration_brier_score >= 0.65
+        || control.expected_calibration_error >= 0.65
         || control.fear >= 0.72
         || control.anger >= 0.72
         || control.repair >= 0.70
