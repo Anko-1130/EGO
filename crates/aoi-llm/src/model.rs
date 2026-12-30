@@ -2,6 +2,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fmt;
 
+use crate::row_basis::{
+    compress_shared_rows, evaluate_shared_row_pack, AdaptiveProjection, DenseMatrix,
+    RowBasisConfig, RowBasisError, SharedRowBasisEvaluation, SharedRowBasisPack,
+};
 use crate::tensor::Tensor;
 use crate::tokenizer::{BOS_ID, EOS_ID};
 
@@ -136,18 +140,65 @@ struct TransformerLayer {
     down: Tensor,
 }
 
+type LayerMatrixSelector = for<'a> fn(&'a TransformerLayer) -> &'a Tensor;
+type LayerMatrixFamily = (&'static str, LayerMatrixSelector);
+
 pub struct NativeTransformer {
     config: ModelConfig,
     token_embedding: Tensor,
     layers: Vec<TransformerLayer>,
     final_norm: Tensor,
 }
+/// Counters for an experimental shared-row Transformer forward pass.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SharedRowBasisProjectionStats {
+    pub projection_calls: usize,
+    pub residual_rows_applied: usize,
+    pub residual_macs_applied: usize,
+    pub total_residual_macs: usize,
+    pub priority_rows_scanned: usize,
+    pub estimated_dense_projection_macs: usize,
+    pub estimated_shared_projection_macs: usize,
+    pub sum_of_local_skipped_l2_bounds: f64,
+}
 
-/// Persistent inference-only model with symmetric per-channel INT8 weights.
-/// Training remains FP32; convert once at runtime load and reuse for all requests.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct SharedRowBasisStorageStats {
+    pub fp32_projection_bytes: usize,
+    pub groupwise_int4_projection_bytes: usize,
+    pub shared_row_basis_projection_bytes: usize,
+    pub shared_ratio_to_fp32: f64,
+    pub shared_ratio_to_groupwise_int4: f64,
+}
+
+/// Experimental inference view tied to its source FP32 transformer.
+/// Build once and reuse. Do not train/update the source model while this
+/// view is in use. This is not the production quantized server runtime.
+pub struct SharedRowBasisRuntime<'a> {
+    model: &'a NativeTransformer,
+    query: SharedRowBasisPack,
+    key: SharedRowBasisPack,
+    value: SharedRowBasisPack,
+    attention_output: SharedRowBasisPack,
+    gate: SharedRowBasisPack,
+    up: SharedRowBasisPack,
+    down: SharedRowBasisPack,
+}
+
+/// Runtime cache precision is selected independently from on-disk weight precision.
+/// Legacy Q8 snapshots retain INT8 K/V; compact snapshots use packed INT4 K/V.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KvCachePrecision {
+    Int8,
+    Int4,
+}
+
+/// Persistent inference-only model. Training remains FP32; inference stores
+/// quantized weights and a versioned per-token K/V cache representation.
 pub struct QuantizedNativeTransformer {
     pub(crate) config: ModelConfig,
     pub(crate) weights: InferenceWeights,
+    pub(crate) kv_cache_precision: KvCachePrecision,
 }
 impl NativeTransformer {
     pub fn new(config: ModelConfig, seed: u64) -> Result<Self, ModelError> {
@@ -189,6 +240,100 @@ impl NativeTransformer {
         &self.config
     }
 
+    /// Offline analysis of same-role projection matrices across Transformer layers.
+    /// The returned pack metrics are estimates only; this method does not replace
+    /// the production inference weights or measure runtime latency/energy.
+    pub fn analyze_shared_row_basis(
+        &self,
+        config: RowBasisConfig,
+    ) -> Result<Vec<SharedRowBasisEvaluation>, RowBasisError> {
+        let families: [LayerMatrixFamily; 7] = [
+            ("attention.query", |layer| &layer.query),
+            ("attention.key", |layer| &layer.key),
+            ("attention.value", |layer| &layer.value),
+            ("attention.output", |layer| &layer.attention_output),
+            ("ffn.gate", |layer| &layer.gate),
+            ("ffn.up", |layer| &layer.up),
+            ("ffn.down", |layer| &layer.down),
+        ];
+
+        let mut evaluations = Vec::with_capacity(families.len());
+        for (family_name, select) in families {
+            let matrices = self
+                .layers
+                .iter()
+                .map(|layer| {
+                    let tensor = select(layer);
+                    DenseMatrix::new(tensor.rows(), tensor.cols(), tensor.data())
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let pack = compress_shared_rows(&matrices, config)?;
+            evaluations.push(evaluate_shared_row_pack(
+                family_name,
+                &matrices,
+                &pack,
+                INT4_GROUP_SIZE,
+            )?);
+        }
+        Ok(evaluations)
+    }
+
+    /// Build reusable cross-layer shared-row packs for experimental inference.
+    /// Compression time and memory are offline preprocessing costs and must be
+    /// benchmarked separately from token generation.
+    pub fn shared_row_basis_runtime(
+        &self,
+        config: RowBasisConfig,
+    ) -> Result<SharedRowBasisRuntime<'_>, ModelError> {
+        let families: [LayerMatrixFamily; 7] = [
+            ("attention.query", |layer| &layer.query),
+            ("attention.key", |layer| &layer.key),
+            ("attention.value", |layer| &layer.value),
+            ("attention.output", |layer| &layer.attention_output),
+            ("ffn.gate", |layer| &layer.gate),
+            ("ffn.up", |layer| &layer.up),
+            ("ffn.down", |layer| &layer.down),
+        ];
+        let mut packs = Vec::with_capacity(families.len());
+        for (_family_name, select) in families {
+            let matrices = self
+                .layers
+                .iter()
+                .map(|layer| {
+                    let tensor = select(layer);
+                    DenseMatrix::new(tensor.rows(), tensor.cols(), tensor.data())
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| ModelError::InvalidConfig(error.to_string()))?;
+            let first_matrix = matrices.first().ok_or_else(|| {
+                ModelError::InvalidConfig(
+                    "cannot compress an empty Transformer layer family".into(),
+                )
+            })?;
+            let family_config = RowBasisConfig {
+                residuals_per_row: config.residuals_per_row.min(first_matrix.cols()),
+                ..config
+            };
+            packs.push(
+                compress_shared_rows(&matrices, family_config)
+                    .map_err(|error| ModelError::InvalidConfig(error.to_string()))?,
+            );
+        }
+        let [query, key, value, attention_output, gate, up, down]: [SharedRowBasisPack; 7] =
+            packs.try_into().map_err(|_| {
+                ModelError::InvalidConfig("shared-row projection family count is incomplete".into())
+            })?;
+        Ok(SharedRowBasisRuntime {
+            model: self,
+            query,
+            key,
+            value,
+            attention_output,
+            gate,
+            up,
+            down,
+        })
+    }
     pub fn forward_logits(&self, input_ids: &[u32]) -> Result<Vec<f32>, ModelError> {
         let logits = self.forward(input_ids)?;
         Ok(logits.data())
@@ -322,10 +467,22 @@ impl NativeTransformer {
         Ok(value)
     }
 
+    /// Legacy per-channel INT8 inference snapshot retained for compatibility.
     pub fn quantized_inference(&self) -> Result<QuantizedNativeTransformer, ModelError> {
         Ok(QuantizedNativeTransformer {
             config: self.config.clone(),
-            weights: InferenceWeights::from_model(self)?,
+            weights: InferenceWeights::from_model_q8(self)?,
+            kv_cache_precision: KvCachePrecision::Int8,
+        })
+    }
+
+    /// Compact mixed-precision snapshot: INT8 attention/embeddings and
+    /// group-wise packed INT4 feed-forward projections.
+    pub fn compact_inference(&self) -> Result<QuantizedNativeTransformer, ModelError> {
+        Ok(QuantizedNativeTransformer {
+            config: self.config.clone(),
+            weights: InferenceWeights::from_model_compact(self)?,
+            kv_cache_precision: KvCachePrecision::Int4,
         })
     }
 
@@ -433,10 +590,291 @@ impl NativeTransformer {
     }
 }
 
-#[derive(Default)]
+impl SharedRowBasisRuntime<'_> {
+    /// Logical storage profile for the seven projection families only.
+    /// Vec/allocator and temporary compression buffers are excluded.
+    pub fn storage_stats(&self) -> Result<SharedRowBasisStorageStats, RowBasisError> {
+        let packs = [
+            &self.query,
+            &self.key,
+            &self.value,
+            &self.attention_output,
+            &self.gate,
+            &self.up,
+            &self.down,
+        ];
+        let fp32_projection_bytes = packs.iter().map(|pack| pack.dense_source_bytes()).sum();
+        let groupwise_int4_projection_bytes = packs.iter().try_fold(0usize, |total, pack| {
+            total
+                .checked_add(pack.groupwise_int4_storage_bytes(INT4_GROUP_SIZE)?)
+                .ok_or(RowBasisError::DimensionOverflow)
+        })?;
+        let shared_row_basis_projection_bytes =
+            packs.iter().map(|pack| pack.storage_bytes()).sum::<usize>();
+        Ok(SharedRowBasisStorageStats {
+            fp32_projection_bytes,
+            groupwise_int4_projection_bytes,
+            shared_row_basis_projection_bytes,
+            shared_ratio_to_fp32: shared_row_basis_projection_bytes as f64
+                / fp32_projection_bytes.max(1) as f64,
+            shared_ratio_to_groupwise_int4: shared_row_basis_projection_bytes as f64
+                / groupwise_int4_projection_bytes.max(1) as f64,
+        })
+    }
+
+    fn project_tensor(
+        &self,
+        input: &Tensor,
+        pack: &SharedRowBasisPack,
+        layer_index: usize,
+        error_budget_l2: f64,
+        stats: &mut SharedRowBasisProjectionStats,
+    ) -> Result<Tensor, ModelError> {
+        let input_width = input.cols();
+        let encoded_width = pack
+            .input_width(layer_index)
+            .map_err(|error| ModelError::InvalidConfig(error.to_string()))?;
+        if input_width != encoded_width {
+            return Err(ModelError::InvalidInput(
+                "shared-row projection input width does not match encoded matrix".into(),
+            ));
+        }
+        let output_width = pack.output_width();
+        let source = input.data();
+        let mut output = Vec::with_capacity(input.rows().saturating_mul(output_width));
+        for row in 0..input.rows() {
+            let start = row * input_width;
+            let end = start + input_width;
+            let projection: AdaptiveProjection = pack
+                .project_with_residual_budget(layer_index, &source[start..end], error_budget_l2)
+                .map_err(|error| ModelError::InvalidInput(error.to_string()))?;
+            output.extend(projection.output);
+            let dense_macs = input_width
+                .checked_mul(output_width)
+                .ok_or_else(|| ModelError::InvalidInput("projection MAC count overflow".into()))?;
+            let shared_macs = pack
+                .prototype_count()
+                .checked_mul(output_width)
+                .and_then(|value| value.checked_add(input_width))
+                .and_then(|value| value.checked_add(projection.residual_macs_applied))
+                .ok_or_else(|| {
+                    ModelError::InvalidInput("shared projection MAC count overflow".into())
+                })?;
+            stats.projection_calls += 1;
+            stats.residual_rows_applied += projection.residual_rows_applied;
+            stats.residual_macs_applied += projection.residual_macs_applied;
+            stats.total_residual_macs += projection.total_residual_macs;
+            stats.priority_rows_scanned += projection.priority_rows_ranked;
+            stats.estimated_dense_projection_macs = stats
+                .estimated_dense_projection_macs
+                .saturating_add(dense_macs);
+            stats.estimated_shared_projection_macs = stats
+                .estimated_shared_projection_macs
+                .saturating_add(shared_macs);
+            stats.sum_of_local_skipped_l2_bounds += projection.skipped_residual_l2_upper_bound;
+        }
+        Tensor::leaf(output, input.rows(), output_width).map_err(ModelError::Tensor)
+    }
+
+    /// Run an experimental forward pass using shared-row projections.
+    /// The absolute L2 residual budget is applied independently to each token
+    /// and projection matrix. Summed local bounds do not bound final-logit error
+    /// because later attention and nonlinear layers can amplify perturbations.
+    pub fn forward_logits(
+        &self,
+        input_ids: &[u32],
+        error_budget_l2: f64,
+    ) -> Result<(Vec<f32>, SharedRowBasisProjectionStats), ModelError> {
+        if !error_budget_l2.is_finite() || error_budget_l2 < 0.0 {
+            return Err(ModelError::InvalidInput(
+                "shared-row residual budget must be finite and non-negative".into(),
+            ));
+        }
+        let config = &self.model.config;
+        if input_ids.is_empty()
+            || input_ids.len() > config.max_seq_len
+            || input_ids.iter().any(|id| *id as usize >= config.vocab_size)
+        {
+            return Err(ModelError::InvalidInput(
+                "input token sequence is empty, too long or outside vocabulary".into(),
+            ));
+        }
+        let ids: Vec<usize> = input_ids.iter().map(|id| *id as usize).collect();
+        let head_dim = config.hidden_size / config.num_heads;
+        let mut hidden = Tensor::embedding(&ids, &self.model.token_embedding)?;
+        let mut stats = SharedRowBasisProjectionStats::default();
+
+        for (layer_index, layer) in self.model.layers.iter().enumerate() {
+            let normalized = hidden.rms_norm(&layer.attention_norm, config.rms_norm_epsilon)?;
+            let query = self.project_tensor(
+                &normalized,
+                &self.query,
+                layer_index,
+                error_budget_l2,
+                &mut stats,
+            )?;
+            let key = self.project_tensor(
+                &normalized,
+                &self.key,
+                layer_index,
+                error_budget_l2,
+                &mut stats,
+            )?;
+            let value = self.project_tensor(
+                &normalized,
+                &self.value,
+                layer_index,
+                error_budget_l2,
+                &mut stats,
+            )?;
+            let mut attended: Option<Tensor> = None;
+            for head in 0..config.num_heads {
+                let start = head * head_dim;
+                let end = start + head_dim;
+                let q = query.slice_cols(start, end)?.rope(0)?;
+                let k = key.slice_cols(start, end)?.rope(0)?;
+                let v = value.slice_cols(start, end)?;
+                let scores = q
+                    .matmul(&k.transpose()?)?
+                    .scale(1.0 / (head_dim as f32).sqrt())?;
+                let probabilities = scores.causal_softmax()?;
+                let head_output = probabilities.matmul(&v)?;
+                attended = Some(match attended {
+                    Some(previous) => Tensor::concat_cols(&previous, &head_output)?,
+                    None => head_output,
+                });
+            }
+            let attended = attended
+                .ok_or_else(|| ModelError::InvalidConfig("model has no attention heads".into()))?;
+            let attention_output = self.project_tensor(
+                &attended,
+                &self.attention_output,
+                layer_index,
+                error_budget_l2,
+                &mut stats,
+            )?;
+            hidden = hidden.add(&attention_output)?;
+
+            let normalized = hidden.rms_norm(&layer.mlp_norm, config.rms_norm_epsilon)?;
+            let gate = self.project_tensor(
+                &normalized,
+                &self.gate,
+                layer_index,
+                error_budget_l2,
+                &mut stats,
+            )?;
+            let up = self.project_tensor(
+                &normalized,
+                &self.up,
+                layer_index,
+                error_budget_l2,
+                &mut stats,
+            )?;
+            let feed_forward_input = gate.silu()?.mul(&up)?;
+            let feed_forward = self.project_tensor(
+                &feed_forward_input,
+                &self.down,
+                layer_index,
+                error_budget_l2,
+                &mut stats,
+            )?;
+            hidden = hidden.add(&feed_forward)?;
+        }
+        let normalized = hidden.rms_norm(&self.model.final_norm, config.rms_norm_epsilon)?;
+        let logits = normalized.matmul(&self.model.token_embedding.transpose()?)?;
+        Ok((logits.data(), stats))
+    }
+}
+/// Per-token K/V vector. INT4 uses symmetric signed nibbles with one FP32
+/// scale per vector; two values share one byte. The final high nibble is zero
+/// for odd hidden dimensions.
+enum QuantizedVector {
+    Int8 {
+        values: Vec<i8>,
+        scale: f32,
+    },
+    Int4 {
+        packed: Vec<u8>,
+        len: usize,
+        scale: f32,
+    },
+}
+
+impl QuantizedVector {
+    fn from_slice(input: &[f32], precision: KvCachePrecision) -> Result<Self, ModelError> {
+        if input.is_empty() || input.iter().any(|value| !value.is_finite()) {
+            return Err(ModelError::InvalidInput(
+                "K/V cache vector is empty or contains non-finite values".into(),
+            ));
+        }
+        match precision {
+            KvCachePrecision::Int8 => {
+                let (values, scale) = quantize_activation(input)?;
+                Ok(Self::Int8 { values, scale })
+            }
+            KvCachePrecision::Int4 => {
+                let maximum = input.iter().map(|value| value.abs()).fold(0.0f32, f32::max);
+                let scale = if maximum == 0.0 {
+                    1.0
+                } else {
+                    (maximum / 7.0).max(f32::MIN_POSITIVE)
+                };
+                let quantized: Vec<i8> = input
+                    .iter()
+                    .map(|value| (value / scale).round().clamp(-7.0, 7.0) as i8)
+                    .collect();
+                let mut packed = vec![0u8; quantized.len().div_ceil(2)];
+                for (index, value) in quantized.iter().copied().enumerate() {
+                    let nibble = (value as u8) & 0x0f;
+                    if index % 2 == 0 {
+                        packed[index / 2] = nibble;
+                    } else {
+                        packed[index / 2] |= nibble << 4;
+                    }
+                }
+                Ok(Self::Int4 {
+                    packed,
+                    len: input.len(),
+                    scale,
+                })
+            }
+        }
+    }
+
+    fn dequantized_value(&self, index: usize) -> f32 {
+        match self {
+            Self::Int8 { values, scale } => values[index] as f32 * scale,
+            Self::Int4 { packed, len, scale } => {
+                debug_assert!(index < *len);
+                let byte = packed[index / 2];
+                let nibble = if index % 2 == 0 {
+                    byte & 0x0f
+                } else {
+                    byte >> 4
+                };
+                let value = if nibble & 0x08 != 0 {
+                    (nibble as i8) - 16
+                } else {
+                    nibble as i8
+                };
+                value as f32 * scale
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn logical_storage_bytes(&self) -> usize {
+        match self {
+            Self::Int8 { values, .. } => values.len() + std::mem::size_of::<f32>(),
+            Self::Int4 { packed, .. } => packed.len() + std::mem::size_of::<f32>(),
+        }
+    }
+}
+
 struct LayerKvCache {
-    keys: VecDeque<Vec<f32>>,
-    values: VecDeque<Vec<f32>>,
+    keys: VecDeque<QuantizedVector>,
+    values: VecDeque<QuantizedVector>,
+    precision: KvCachePrecision,
 }
 
 /// Symmetric per-output-channel INT8 weights. Each output column has its
@@ -486,6 +924,126 @@ impl QuantizedMatrix {
 
     fn storage_bytes(&self) -> usize {
         self.values.len() + self.scales.len() * std::mem::size_of::<f32>()
+    }
+}
+
+pub(crate) const INT4_GROUP_SIZE: usize = 32;
+
+/// Signed symmetric INT4 weights packed two values per byte. Each input-row
+/// group and output column has an independent scale, limiting outlier impact.
+pub(crate) struct GroupedInt4Matrix {
+    pub(crate) rows: usize,
+    pub(crate) cols: usize,
+    pub(crate) group_size: usize,
+    pub(crate) packed: Vec<u8>,
+    pub(crate) scales: Vec<f32>,
+}
+
+impl GroupedInt4Matrix {
+    fn from_tensor(tensor: &Tensor, group_size: usize) -> Result<Self, ModelError> {
+        let (rows, cols) = (tensor.rows(), tensor.cols());
+        let source = tensor.data();
+        if rows == 0 || cols == 0 || group_size == 0 || source.len() != rows.saturating_mul(cols) {
+            return Err(ModelError::InvalidConfig(
+                "cannot INT4-quantize an invalid matrix shape".into(),
+            ));
+        }
+        if source.iter().any(|value| !value.is_finite()) {
+            return Err(ModelError::Tensor(
+                "cannot INT4-quantize non-finite model weights".into(),
+            ));
+        }
+
+        let groups = rows.div_ceil(group_size);
+        let scale_count = groups
+            .checked_mul(cols)
+            .ok_or_else(|| ModelError::InvalidConfig("INT4 scale count overflow".into()))?;
+        let mut scales = vec![1.0f32; scale_count];
+        let mut quantized = vec![0i8; source.len()];
+        for group in 0..groups {
+            let row_start = group * group_size;
+            let row_end = (row_start + group_size).min(rows);
+            for column in 0..cols {
+                let maximum = (row_start..row_end)
+                    .map(|row| source[row * cols + column].abs())
+                    .fold(0.0f32, f32::max);
+                let scale = if maximum == 0.0 {
+                    1.0
+                } else {
+                    (maximum / 7.0).max(f32::MIN_POSITIVE)
+                };
+                scales[group * cols + column] = scale;
+                for row in row_start..row_end {
+                    let index = row * cols + column;
+                    quantized[index] = (source[index] / scale).round().clamp(-7.0, 7.0) as i8;
+                }
+            }
+        }
+
+        let mut packed = vec![0u8; quantized.len().div_ceil(2)];
+        for (index, value) in quantized.into_iter().enumerate() {
+            let nibble = (value as u8) & 0x0f;
+            if index % 2 == 0 {
+                packed[index / 2] = nibble;
+            } else {
+                packed[index / 2] |= nibble << 4;
+            }
+        }
+        Ok(Self {
+            rows,
+            cols,
+            group_size,
+            packed,
+            scales,
+        })
+    }
+
+    fn quantized_value(&self, index: usize) -> i8 {
+        let byte = self.packed[index / 2];
+        let nibble = if index % 2 == 0 {
+            byte & 0x0f
+        } else {
+            byte >> 4
+        };
+        if nibble & 0x08 != 0 {
+            (nibble as i8) - 16
+        } else {
+            nibble as i8
+        }
+    }
+
+    fn storage_bytes(&self) -> usize {
+        self.packed.len() + self.scales.len() * std::mem::size_of::<f32>()
+    }
+}
+
+/// Feed-forward projections support legacy INT8 and compact group-wise INT4.
+pub(crate) enum FeedForwardMatrix {
+    Int8(QuantizedMatrix),
+    Int4(GroupedInt4Matrix),
+}
+
+impl FeedForwardMatrix {
+    fn int8(tensor: &Tensor) -> Result<Self, ModelError> {
+        Ok(Self::Int8(QuantizedMatrix::from_tensor(tensor)?))
+    }
+
+    fn int4(tensor: &Tensor) -> Result<Self, ModelError> {
+        Ok(Self::Int4(GroupedInt4Matrix::from_tensor(
+            tensor,
+            INT4_GROUP_SIZE,
+        )?))
+    }
+
+    fn storage_bytes(&self) -> usize {
+        match self {
+            Self::Int8(matrix) => matrix.storage_bytes(),
+            Self::Int4(matrix) => matrix.storage_bytes(),
+        }
+    }
+
+    fn is_int4(&self) -> bool {
+        matches!(self, Self::Int4(_))
     }
 }
 
@@ -592,9 +1150,9 @@ pub(crate) struct InferenceLayerWeights {
     pub(crate) value: QuantizedMatrix,
     pub(crate) attention_output: QuantizedMatrix,
     pub(crate) mlp_norm: Vec<f32>,
-    pub(crate) gate: QuantizedMatrix,
-    pub(crate) up: QuantizedMatrix,
-    pub(crate) down: QuantizedMatrix,
+    pub(crate) gate: FeedForwardMatrix,
+    pub(crate) up: FeedForwardMatrix,
+    pub(crate) down: FeedForwardMatrix,
 }
 
 pub(crate) struct InferenceWeights {
@@ -604,7 +1162,7 @@ pub(crate) struct InferenceWeights {
 }
 
 impl InferenceWeights {
-    fn from_model(model: &NativeTransformer) -> Result<Self, ModelError> {
+    fn from_model_q8(model: &NativeTransformer) -> Result<Self, ModelError> {
         let layers = model
             .layers
             .iter()
@@ -616,9 +1174,34 @@ impl InferenceWeights {
                     value: QuantizedMatrix::from_tensor(&layer.value)?,
                     attention_output: QuantizedMatrix::from_tensor(&layer.attention_output)?,
                     mlp_norm: layer.mlp_norm.data(),
-                    gate: QuantizedMatrix::from_tensor(&layer.gate)?,
-                    up: QuantizedMatrix::from_tensor(&layer.up)?,
-                    down: QuantizedMatrix::from_tensor(&layer.down)?,
+                    gate: FeedForwardMatrix::int8(&layer.gate)?,
+                    up: FeedForwardMatrix::int8(&layer.up)?,
+                    down: FeedForwardMatrix::int8(&layer.down)?,
+                })
+            })
+            .collect::<Result<Vec<_>, ModelError>>()?;
+        Ok(Self {
+            token_embedding: QuantizedEmbedding::from_tensor(&model.token_embedding)?,
+            layers,
+            final_norm: model.final_norm.data(),
+        })
+    }
+
+    fn from_model_compact(model: &NativeTransformer) -> Result<Self, ModelError> {
+        let layers = model
+            .layers
+            .iter()
+            .map(|layer| {
+                Ok(InferenceLayerWeights {
+                    attention_norm: layer.attention_norm.data(),
+                    query: QuantizedMatrix::from_tensor(&layer.query)?,
+                    key: QuantizedMatrix::from_tensor(&layer.key)?,
+                    value: QuantizedMatrix::from_tensor(&layer.value)?,
+                    attention_output: QuantizedMatrix::from_tensor(&layer.attention_output)?,
+                    mlp_norm: layer.mlp_norm.data(),
+                    gate: FeedForwardMatrix::int4(&layer.gate)?,
+                    up: FeedForwardMatrix::int4(&layer.up)?,
+                    down: FeedForwardMatrix::int4(&layer.down)?,
                 })
             })
             .collect::<Result<Vec<_>, ModelError>>()?;
@@ -651,8 +1234,14 @@ impl InferenceWeights {
     }
 }
 
-fn empty_kv_caches(layer_count: usize) -> Vec<LayerKvCache> {
-    (0..layer_count).map(|_| LayerKvCache::default()).collect()
+fn empty_kv_caches(layer_count: usize, precision: KvCachePrecision) -> Vec<LayerKvCache> {
+    (0..layer_count)
+        .map(|_| LayerKvCache {
+            keys: VecDeque::new(),
+            values: VecDeque::new(),
+            precision,
+        })
+        .collect()
 }
 
 fn quantize_activation(input: &[f32]) -> Result<(Vec<i8>, f32), ModelError> {
@@ -803,6 +1392,70 @@ unsafe fn linear_accumulators_neon(input: &[i8], weights: &QuantizedMatrix) -> V
     output
 }
 
+fn linear_grouped_int4(input: &[f32], weights: &GroupedInt4Matrix) -> Result<Vec<f32>, ModelError> {
+    let expected_groups = weights.rows.div_ceil(weights.group_size.max(1));
+    if input.len() != weights.rows
+        || weights.group_size == 0
+        || weights.packed.len() != weights.rows.saturating_mul(weights.cols).div_ceil(2)
+        || weights.scales.len() != expected_groups.saturating_mul(weights.cols)
+    {
+        return Err(ModelError::InvalidInput(
+            "group-wise INT4 linear input or weight shape mismatch".into(),
+        ));
+    }
+    if weights
+        .scales
+        .iter()
+        .any(|scale| !scale.is_finite() || *scale <= 0.0)
+    {
+        return Err(ModelError::Tensor(
+            "group-wise INT4 weight scales are invalid".into(),
+        ));
+    }
+    let (quantized_input, activation_scale) = quantize_activation(input)?;
+    let mut output = vec![0.0f32; weights.cols];
+    for column in 0..weights.cols {
+        let mut projected = 0.0f32;
+        for group in 0..expected_groups {
+            let row_start = group * weights.group_size;
+            let row_end = (row_start + weights.group_size).min(weights.rows);
+            let mut accumulator = 0i64;
+            for (row, activation) in quantized_input
+                .iter()
+                .copied()
+                .enumerate()
+                .take(row_end)
+                .skip(row_start)
+            {
+                let index = row * weights.cols + column;
+                let product = (activation as i64)
+                    .checked_mul(weights.quantized_value(index) as i64)
+                    .ok_or_else(|| ModelError::Tensor("INT4 dot product overflow".into()))?;
+                accumulator = accumulator
+                    .checked_add(product)
+                    .ok_or_else(|| ModelError::Tensor("INT4 dot accumulator overflow".into()))?;
+            }
+            projected += accumulator as f32
+                * activation_scale
+                * weights.scales[group * weights.cols + column];
+        }
+        output[column] = projected;
+    }
+    if output.iter().any(|value| !value.is_finite()) {
+        return Err(ModelError::Tensor(
+            "group-wise INT4 projection produced non-finite values".into(),
+        ));
+    }
+    Ok(output)
+}
+
+fn linear_feed_forward(input: &[f32], weights: &FeedForwardMatrix) -> Result<Vec<f32>, ModelError> {
+    match weights {
+        FeedForwardMatrix::Int8(matrix) => linear(input, matrix),
+        FeedForwardMatrix::Int4(matrix) => linear_grouped_int4(input, matrix),
+    }
+}
+
 fn rms_norm_vector(input: &[f32], weight: &[f32], epsilon: f32) -> Vec<f32> {
     let mean_square = input.iter().map(|value| value * value).sum::<f32>() / input.len() as f32;
     let inverse_rms = 1.0 / (mean_square + epsilon).sqrt();
@@ -868,8 +1521,12 @@ fn incremental_forward(
         apply_rope(&mut query, position, config.num_heads);
         apply_rope(&mut key, position, config.num_heads);
 
-        cache.keys.push_back(key);
-        cache.values.push_back(value);
+        cache
+            .keys
+            .push_back(QuantizedVector::from_slice(&key, cache.precision)?);
+        cache
+            .values
+            .push_back(QuantizedVector::from_slice(&value, cache.precision)?);
         if cache.keys.len() > max_context {
             cache.keys.pop_front();
             cache.values.pop_front();
@@ -888,8 +1545,8 @@ fn incremental_forward(
             let mut scores = Vec::with_capacity(cache.keys.len());
             for cached_key in &cache.keys {
                 let mut score = 0.0;
-                for dimension in start..end {
-                    score += query[dimension] * cached_key[dimension];
+                for (dimension, query_component) in query.iter().enumerate().take(end).skip(start) {
+                    score += query_component * cached_key.dequantized_value(dimension);
                 }
                 scores.push(score * scale);
             }
@@ -906,8 +1563,10 @@ fn incremental_forward(
                 *probability /= denominator;
             }
             for (probability, cached_value) in probabilities.iter().zip(cache.values.iter()) {
-                for dimension in start..end {
-                    attended[dimension] += probability * cached_value[dimension];
+                for (dimension, attended_component) in
+                    attended.iter_mut().enumerate().take(end).skip(start)
+                {
+                    *attended_component += probability * cached_value.dequantized_value(dimension);
                 }
             }
         }
@@ -918,15 +1577,15 @@ fn incremental_forward(
         }
 
         let normalized = rms_norm_vector(&hidden, &layer_weights.mlp_norm, config.rms_norm_epsilon);
-        let mut gated = linear(&normalized, &layer_weights.gate)?;
+        let mut gated = linear_feed_forward(&normalized, &layer_weights.gate)?;
         for value in &mut gated {
             *value *= 1.0 / (1.0 + (-*value).exp());
         }
-        let up = linear(&normalized, &layer_weights.up)?;
+        let up = linear_feed_forward(&normalized, &layer_weights.up)?;
         for (gate, up_value) in gated.iter_mut().zip(up.iter()) {
             *gate *= up_value;
         }
-        let feed_forward = linear(&gated, &layer_weights.down)?;
+        let feed_forward = linear_feed_forward(&gated, &layer_weights.down)?;
         for (value, residual) in hidden.iter_mut().zip(feed_forward.iter()) {
             *value += residual;
         }
@@ -947,10 +1606,43 @@ impl QuantizedNativeTransformer {
         &self.config
     }
 
-    /// Logical bytes held by quantized weights, FP32 scales and normalization vectors.
-    /// Excludes allocator overhead, tokenizer data, KV caches and temporary buffers.
+    /// Logical weight bytes, including quantization scales and FP32 normalization.
+    /// Excludes allocator overhead, tokenizer data and temporary buffers.
     pub fn weight_storage_bytes(&self) -> usize {
         self.weights.storage_bytes()
+    }
+
+    /// Active weight and cache precision profile. AOIQ8V01 remains INT8 K/V;
+    /// AOIMX001 uses packed INT4 K/V vectors.
+    pub fn quantization_profile(&self) -> &'static str {
+        let compact_ffn = self
+            .weights
+            .layers
+            .iter()
+            .all(|layer| layer.gate.is_int4() && layer.up.is_int4() && layer.down.is_int4());
+        match (compact_ffn, self.kv_cache_precision) {
+            (true, KvCachePrecision::Int4) => {
+                "INT8 attention/embedding + group-wise INT4 FFN + INT4 KV"
+            }
+            (true, KvCachePrecision::Int8) => {
+                "INT8 attention/embedding + group-wise INT4 FFN + INT8 KV"
+            }
+            (false, KvCachePrecision::Int4) => "INT8 attention/embedding/FFN + INT4 KV",
+            (false, KvCachePrecision::Int8) => "INT8 attention/embedding/FFN + INT8 KV",
+        }
+    }
+
+    /// Logical K/V cache bytes per token across every layer, including one
+    /// FP32 scale per key and value vector. Allocator/VecDeque overhead is excluded.
+    pub fn kv_cache_bytes_per_token(&self) -> usize {
+        let payload = match self.kv_cache_precision {
+            KvCachePrecision::Int8 => self.config.hidden_size,
+            KvCachePrecision::Int4 => self.config.hidden_size.div_ceil(2),
+        };
+        self.config
+            .num_layers
+            .saturating_mul(2)
+            .saturating_mul(payload.saturating_add(std::mem::size_of::<f32>()))
     }
 
     pub fn forward_logits(&self, input_ids: &[u32]) -> Result<Vec<f32>, ModelError> {
@@ -969,7 +1661,7 @@ impl QuantizedNativeTransformer {
             .checked_mul(self.config.vocab_size)
             .ok_or_else(|| ModelError::InvalidInput("logit output size overflow".into()))?;
         let mut logits = Vec::with_capacity(output_size);
-        let mut caches = empty_kv_caches(self.weights.layers.len());
+        let mut caches = empty_kv_caches(self.weights.layers.len(), self.kv_cache_precision);
         for (position, token_id) in input_ids.iter().copied().enumerate() {
             let row = incremental_forward(
                 &self.config,
@@ -1057,7 +1749,7 @@ impl QuantizedNativeTransformer {
         let max_context = self.config.max_seq_len;
         let start = output.len().saturating_sub(max_context);
         let mut context = output[start..].to_vec();
-        let mut caches = empty_kv_caches(self.weights.layers.len());
+        let mut caches = empty_kv_caches(self.weights.layers.len(), self.kv_cache_precision);
         let mut next_logits = Vec::new();
 
         // Prefill the cache one token at a time. The final row predicts token 1.
@@ -1099,7 +1791,7 @@ impl QuantizedNativeTransformer {
                 // window rather than keeping hidden states that saw evicted tokens.
                 context.push(next);
                 context.remove(0);
-                caches = empty_kv_caches(self.weights.layers.len());
+                caches = empty_kv_caches(self.weights.layers.len(), self.kv_cache_precision);
                 for (new_position, token_id) in context.iter().copied().enumerate() {
                     next_logits = incremental_forward(
                         &self.config,
@@ -1310,8 +2002,8 @@ mod tests {
     #[test]
     fn quantized_incremental_kv_cache_stays_close_to_fp32_logits() {
         let model = tiny_model();
-        let weights = InferenceWeights::from_model(&model).unwrap();
-        let mut caches = empty_kv_caches(model.layers.len());
+        let weights = InferenceWeights::from_model_q8(&model).unwrap();
+        let mut caches = empty_kv_caches(model.layers.len(), KvCachePrecision::Int8);
         let tokens = [1u32, 7, 23, 42, 99];
         for (position, token) in tokens.iter().copied().enumerate() {
             let cached_logits = incremental_forward(
@@ -1342,13 +2034,165 @@ mod tests {
     #[test]
     fn int8_inference_snapshot_uses_substantially_less_weight_storage() {
         let model = tiny_model();
-        let quantized = InferenceWeights::from_model(&model).unwrap();
+        let quantized = InferenceWeights::from_model_q8(&model).unwrap();
         let original_bytes = model
             .parameter_tensors()
             .iter()
             .map(|(_, tensor)| tensor.data().len() * std::mem::size_of::<f32>())
             .sum::<usize>();
         assert!(quantized.storage_bytes() * 5 < original_bytes * 3);
+    }
+
+    #[test]
+    fn groupwise_int4_packs_signed_nibbles_and_handles_odd_payloads() {
+        let source: Vec<f32> = (0..15).map(|index| (index as f32 - 7.0) * 0.125).collect();
+        let tensor = Tensor::leaf(source.clone(), 5, 3).unwrap();
+        let quantized = GroupedInt4Matrix::from_tensor(&tensor, 4).unwrap();
+        assert_eq!(quantized.packed.len(), 8);
+        assert_eq!(quantized.scales.len(), 6);
+        for index in 0..source.len() {
+            let value = quantized.quantized_value(index);
+            assert!((-7..=7).contains(&value));
+        }
+        assert_eq!(quantized.quantized_value(0), -7);
+        assert!(quantized
+            .scales
+            .iter()
+            .all(|scale| scale.is_finite() && *scale > 0.0));
+    }
+
+    #[test]
+    fn grouped_int4_linear_matches_its_groupwise_scalar_reference() {
+        let rows = 37;
+        let cols = 9;
+        let source: Vec<f32> = (0..rows * cols)
+            .map(|index| ((index * 19 % 211) as f32 - 105.0) / 89.0)
+            .collect();
+        let matrix =
+            GroupedInt4Matrix::from_tensor(&Tensor::leaf(source, rows, cols).unwrap(), 16).unwrap();
+        let input: Vec<f32> = (0..rows)
+            .map(|index| (index as f32 - 18.0) / 17.0)
+            .collect();
+        let actual = linear_grouped_int4(&input, &matrix).unwrap();
+        let (quantized_input, activation_scale) = quantize_activation(&input).unwrap();
+        let groups = rows.div_ceil(matrix.group_size);
+        let mut expected = vec![0.0f32; cols];
+        for column in 0..cols {
+            for group in 0..groups {
+                let start = group * matrix.group_size;
+                let end = (start + matrix.group_size).min(rows);
+                let mut accumulator = 0i64;
+                for (row, activation) in quantized_input
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .take(end)
+                    .skip(start)
+                {
+                    accumulator +=
+                        activation as i64 * matrix.quantized_value(row * cols + column) as i64;
+                }
+                expected[column] +=
+                    accumulator as f32 * activation_scale * matrix.scales[group * cols + column];
+            }
+        }
+        assert_eq!(actual.len(), expected.len());
+        for (left, right) in actual.iter().zip(expected.iter()) {
+            assert!((left - right).abs() < 1.0e-5);
+        }
+    }
+
+    #[test]
+    fn compact_inference_uses_less_weight_storage_than_q8_and_fp32() {
+        let model = tiny_model();
+        let q8 = InferenceWeights::from_model_q8(&model).unwrap();
+        let compact = InferenceWeights::from_model_compact(&model).unwrap();
+        let fp32_bytes = model
+            .parameter_tensors()
+            .iter()
+            .map(|(_, tensor)| tensor.data().len() * std::mem::size_of::<f32>())
+            .sum::<usize>();
+        assert!(compact.storage_bytes() < q8.storage_bytes());
+        assert!(compact.storage_bytes() * 3 < fp32_bytes);
+        assert!(compact
+            .layers
+            .iter()
+            .all(|layer| layer.gate.is_int4() && layer.up.is_int4() && layer.down.is_int4()));
+    }
+
+    #[test]
+    fn compact_incremental_inference_stays_numerically_bounded() {
+        let model = tiny_model();
+        let compact = model.compact_inference().unwrap();
+        let mut caches = empty_kv_caches(model.layers.len(), compact.kv_cache_precision);
+        let tokens = [1u32, 7, 23, 42, 99];
+        for (position, token) in tokens.iter().copied().enumerate() {
+            let compact_logits = incremental_forward(
+                &model.config,
+                &compact.weights,
+                &mut caches,
+                token,
+                position,
+                model.config.max_seq_len,
+            )
+            .unwrap();
+            let fp32_logits = model.forward_logits(&tokens[..=position]).unwrap();
+            let expected = &fp32_logits
+                [position * model.config.vocab_size..(position + 1) * model.config.vocab_size];
+            let maximum_error = compact_logits
+                .iter()
+                .zip(expected.iter())
+                .map(|(actual, expected)| (actual - expected).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                maximum_error < 0.35,
+                "compact INT4/INT8 logits drift {maximum_error} at position {position}"
+            );
+        }
+        assert!(compact.quantization_profile().contains("INT4"));
+    }
+
+    #[test]
+    fn compact_int4_kv_cache_uses_about_half_the_int8_payload() {
+        let model = tiny_model();
+        let compact = model.compact_inference().unwrap();
+        let int4_expected = model.config.num_layers
+            * 2
+            * (model.config.hidden_size.div_ceil(2) + std::mem::size_of::<f32>());
+        let int8_expected =
+            model.config.num_layers * 2 * (model.config.hidden_size + std::mem::size_of::<f32>());
+        assert_eq!(compact.kv_cache_bytes_per_token(), int4_expected);
+        assert!(int4_expected < int8_expected);
+        assert!(compact.quantization_profile().contains("INT4 KV"));
+    }
+
+    #[test]
+    fn legacy_q8_keeps_int8_kv_cache_for_runtime_compatibility() {
+        let model = tiny_model();
+        let legacy = model.quantized_inference().unwrap();
+        let expected =
+            model.config.num_layers * 2 * (model.config.hidden_size + std::mem::size_of::<f32>());
+        assert_eq!(legacy.kv_cache_bytes_per_token(), expected);
+        assert!(legacy.quantization_profile().contains("INT8 KV"));
+    }
+
+    #[test]
+    fn packed_int4_kv_vectors_handle_zero_odd_lengths_and_signed_values() {
+        let source = [-2.0f32, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0];
+        let vector = QuantizedVector::from_slice(&source, KvCachePrecision::Int4).unwrap();
+        assert_eq!(vector.logical_storage_bytes(), source.len().div_ceil(2) + 4);
+        for (index, expected) in source.iter().enumerate() {
+            assert!((vector.dequantized_value(index) - expected).abs() <= 0.17);
+        }
+        let zeros = QuantizedVector::from_slice(&[0.0; 5], KvCachePrecision::Int4).unwrap();
+        assert_eq!(
+            (0..5)
+                .map(|index| zeros.dequantized_value(index))
+                .collect::<Vec<_>>(),
+            vec![0.0; 5]
+        );
+        assert_eq!(zeros.logical_storage_bytes(), 7);
+        assert!(QuantizedVector::from_slice(&[f32::NAN], KvCachePrecision::Int4).is_err());
     }
 
     #[test]
@@ -1395,6 +2239,103 @@ mod tests {
         }
     }
 
+    #[test]
+    fn shared_row_analysis_covers_all_projection_families_without_mutating_weights() {
+        let model = tiny_model();
+        let before = model.forward_logits(&[1, 2, 3]).unwrap();
+        let report = model
+            .analyze_shared_row_basis(RowBasisConfig {
+                codebook_size: 2,
+                iterations: 2,
+                residuals_per_row: 1,
+                seed: 23,
+            })
+            .unwrap();
+        let after = model.forward_logits(&[1, 2, 3]).unwrap();
+        assert_eq!(report.len(), 7);
+        assert_eq!(
+            report
+                .iter()
+                .map(|item| item.family.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "attention.query",
+                "attention.key",
+                "attention.value",
+                "attention.output",
+                "ffn.gate",
+                "ffn.up",
+                "ffn.down",
+            ]
+        );
+        assert_eq!(before, after);
+        assert!(report.iter().all(|item| {
+            item.matrix_count == model.config.num_layers
+                && item.shared_basis_bytes > 0
+                && item.fp32_source_bytes > 0
+                && item.maximum_absolute_reconstruction_error.is_finite()
+                && item.rms_reconstruction_error.is_finite()
+                && item.relative_frobenius_error.is_finite()
+                && item.estimated_macs_ratio_to_dense.is_finite()
+        }));
+    }
+
+    #[test]
+    fn shared_row_runtime_executes_the_transformer_with_adaptive_projection_stats() {
+        let model = tiny_model();
+        let input = [1, 2, 3];
+        let baseline = model.forward_logits(&input).unwrap();
+        let runtime = model
+            .shared_row_basis_runtime(RowBasisConfig {
+                codebook_size: 4,
+                iterations: 2,
+                residuals_per_row: 1,
+                seed: 37,
+            })
+            .unwrap();
+
+        let (full_residual_logits, exact_stats) = runtime.forward_logits(&input, 0.0).unwrap();
+        assert_eq!(full_residual_logits.len(), baseline.len());
+        assert!(full_residual_logits.iter().all(|value| value.is_finite()));
+        assert_eq!(
+            exact_stats.projection_calls,
+            input.len() * model.config.num_layers * 7
+        );
+        assert_eq!(exact_stats.sum_of_local_skipped_l2_bounds, 0.0);
+        assert_eq!(
+            exact_stats.residual_macs_applied,
+            exact_stats.total_residual_macs
+        );
+
+        let (adaptive_logits, adaptive_stats) = runtime.forward_logits(&input, 1.0e6).unwrap();
+        assert_eq!(adaptive_logits.len(), baseline.len());
+        assert!(adaptive_logits.iter().all(|value| value.is_finite()));
+        assert_eq!(
+            adaptive_stats.projection_calls,
+            exact_stats.projection_calls
+        );
+        assert_eq!(adaptive_stats.residual_macs_applied, 0);
+        assert!(adaptive_stats.total_residual_macs > 0);
+        assert!(adaptive_stats.priority_rows_scanned > 0);
+        assert!(adaptive_stats.sum_of_local_skipped_l2_bounds.is_finite());
+
+        assert_eq!(model.forward_logits(&input).unwrap(), baseline);
+    }
+
+    #[test]
+    fn shared_row_runtime_rejects_invalid_error_budgets() {
+        let model = tiny_model();
+        let runtime = model
+            .shared_row_basis_runtime(RowBasisConfig {
+                codebook_size: 2,
+                iterations: 1,
+                residuals_per_row: 1,
+                seed: 41,
+            })
+            .unwrap();
+        assert!(runtime.forward_logits(&[1, 2], -1.0).is_err());
+        assert!(runtime.forward_logits(&[1, 2], f64::NAN).is_err());
+    }
     #[test]
     fn generation_handles_context_window_rollover() {
         let model = tiny_model();
