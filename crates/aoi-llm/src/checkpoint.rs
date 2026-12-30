@@ -4,9 +4,9 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::model::{
-    FeedForwardMatrix, GroupedInt4Matrix, InferenceLayerWeights, InferenceWeights, KvCachePrecision,
-    ModelConfig, ModelError, NativeTransformer, QuantizedEmbedding, QuantizedMatrix,
-    QuantizedNativeTransformer, INT4_GROUP_SIZE,
+    FeedForwardMatrix, GroupedInt4Matrix, InferenceLayerWeights, InferenceWeights,
+    KvCachePrecision, ModelConfig, ModelError, NativeTransformer, QuantizedEmbedding,
+    QuantizedMatrix, QuantizedNativeTransformer, INT4_GROUP_SIZE,
 };
 use crate::tokenizer::BpeTokenizer;
 use crate::CHECKPOINT_FORMAT_VERSION;
