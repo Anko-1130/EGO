@@ -85,7 +85,7 @@ struct FormalLogicCheck {
     conclusion: Proposition,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 struct FormalLogicResult {
     name: String,
     status: EntailmentStatus,
@@ -103,8 +103,8 @@ struct TaskPlan {
     verification_checks: Vec<String>,
     #[serde(default)]
     formal_checks: Vec<FormalLogicCheck>,
-    /// Results are recomputed locally; model-supplied values are ignored.
-    #[serde(skip_deserializing, default)]
+    /// Results are recomputed locally; any model-supplied values are overwritten.
+    #[serde(default)]
     formal_results: Vec<FormalLogicResult>,
 }
 
@@ -586,6 +586,8 @@ fn parse_plan(raw: &str) -> Option<TaskPlan> {
         return None;
     }
 
+    // Never trust the model's verdict, even if it emits this field itself.
+    plan.formal_results.clear();
     for check in &plan.formal_checks {
         let result = check_entailment(&check.premises, &check.conclusion).ok()?;
         plan.formal_results.push(FormalLogicResult {
