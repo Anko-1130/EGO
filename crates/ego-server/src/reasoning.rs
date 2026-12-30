@@ -672,6 +672,14 @@ mod tests {
         };
         assert!(drive_requests_deliberation(self_model_miss));
         assert_eq!(selected_review_budget(self_model_miss), MAX_REVIEW_ROUNDS);
+
+        let calibration_drift = ReasoningControl {
+            calibration_brier_score: 0.72,
+            expected_calibration_error: 0.68,
+            ..ReasoningControl::default()
+        };
+        assert!(drive_requests_deliberation(calibration_drift));
+        assert_eq!(selected_review_budget(calibration_drift), MAX_REVIEW_ROUNDS);
     }
 
     #[test]
@@ -721,12 +729,16 @@ mod tests {
             curiosity: f32::INFINITY,
             alarm: 0.8,
             cognitive_tension: 0.7,
+            calibration_brier_score: f32::INFINITY,
+            expected_calibration_error: 1.5,
             ..ReasoningControl::default()
         });
         assert_eq!(control.exploration, 0.0);
         assert_eq!(control.verification, 1.0);
         assert_eq!(control.protection, 0.0);
         assert_eq!(control.curiosity, 0.0);
+        assert_eq!(control.calibration_brier_score, 0.0);
+        assert_eq!(control.expected_calibration_error, 1.0);
         assert!((0.25..=0.8).contains(&explorer_temperature(control)));
     }
 
