@@ -683,28 +683,28 @@ mod tests {
     use super::*;
 
     fn make_family() -> Vec<DenseMatrix> {
-        let prototypes = [
-            vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-            vec![0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-            vec![0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-            vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
-        ];
+        let mut prototypes = Vec::new();
+        for basis in 0..4 {
+            let mut vector = vec![0.0f32; 64];
+            vector[basis] = 1.0;
+            prototypes.push(vector);
+        }
         (0..4)
             .map(|matrix_index| {
                 let mut values = Vec::new();
                 for row in 0..32 {
                     let base = &prototypes[(row + matrix_index) % prototypes.len()];
                     let gain = 0.5 + ((row * 3 + matrix_index) % 7) as f32 * 0.1;
-                    for column in 0..8 {
-                        let correction = if column == (row + matrix_index) % 8 {
-                            0.0005 * (matrix_index + 1) as f32
+                    for column in 0..64 {
+                        let correction = if column == 63 {
+                            0.001 * (matrix_index + 1) as f32
                         } else {
                             0.0
                         };
                         values.push(gain * base[column] + correction);
                     }
                 }
-                DenseMatrix::new(32, 8, values).unwrap()
+                DenseMatrix::new(32, 64, values).unwrap()
             })
             .collect()
     }
@@ -722,7 +722,9 @@ mod tests {
         assert_eq!(packed.matrix_count(), 4);
         assert_eq!(packed.prototype_count(), 4);
         assert!(packed.storage_bytes() < packed.dense_source_bytes());
-        assert!(packed.storage_ratio_to_f32() < 0.5);
+        assert!(packed.storage_ratio_to_f32() < 0.1);
+        assert!(packed.storage_bytes() < packed.groupwise_int4_storage_bytes(32).unwrap());
+        assert!(packed.storage_ratio_to_groupwise_int4(32).unwrap() < 1.0);
         for matrix_index in 0..matrices.len() {
             let reconstructed = packed.reconstruct(matrix_index).unwrap();
             let source = &matrices[matrix_index];
