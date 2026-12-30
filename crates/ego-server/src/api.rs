@@ -368,7 +368,13 @@ pub(crate) async fn chat(
             task_value: learning.signals.task_value,
         };
         let lingua_report = core
-            .process_utterance_with_context(message, &history, &recalled_memories, appraisal)
+            .process_utterance_with_context_and_human_evidence(
+                message,
+                &history,
+                &recalled_memories,
+                appraisal,
+                learning.human_affect_evidence(message),
+            )
             .map_err(|_| {
                 api_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
