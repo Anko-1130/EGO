@@ -899,12 +899,7 @@ mod tests {
         .unwrap();
         let mut wrong_sources = matrices.clone();
         wrong_sources[0] = DenseMatrix::new(31, 64, vec![0.0; 31 * 64]).unwrap();
-        let result = evaluate_shared_row_pack(
-            "attention.query",
-            &wrong_sources,
-            &pack,
-            32,
-        );
+        let result = evaluate_shared_row_pack("attention.query", &wrong_sources, &pack, 32);
         assert_eq!(result, Err(RowBasisError::InvalidConfig));
         assert_eq!(
             evaluate_shared_row_pack("", &matrices, &pack, 32),
