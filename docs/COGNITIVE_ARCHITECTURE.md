@@ -38,7 +38,7 @@ The diagram describes the responsibility boundary. EAB and AHC produce cognitive
 
 The initial EAB implementation is in `crates/aoi-core/src/eab.rs`.
 
-- **Structured observation intake:** accepts bounded concept and relation evidence from AOI-owned understanding components such as LINGUA. EAB does not pretend that token overlap is full language understanding.
+- **LINGUA intake:** `AoiRuntime::process_utterance` and `process_utterance_with_context` run the repository's local Japanese/English LINGUA parser, preserve semantic frames, roles, polarity, modality, conditional structure, reference candidates, and ambiguities, then project bounded concept/relation evidence into EAB. Parsing confidence is retained as evidence confidence; a parse is not treated as verified truth.
 - **Candidate concept graph:** stores concept nodes and typed relations with support counts, confidence averages, timestamps, and bounded evidence IDs. Nodes remain untrusted candidates.
 - **Working memory:** keeps a bounded recent observation window.
 - **Dependency-aware planning:** topologically orders prerequisite tasks, uses priority only among currently available tasks, and rejects missing dependencies, duplicate IDs, and cycles.
@@ -55,7 +55,7 @@ The initial AHC implementation is in `crates/aoi-core/src/ahc.rs`.
 - PATHOS continues to perform appraisal, affect dynamics, homeostasis, metacognitive regulation, personality modulation, and intrinsic-drive generation.
 - AHC converts PATHOS state into a bounded motivation vector and value-weighted priorities.
 - The default value profile makes epistemic integrity, user agency, harm avoidance, learning, and cognitive coherence explicit and configurable.
-- AHC priorities are advisory signals. They do not grant consent, permissions, or execution capability.
+- AHC priorities are advisory signals. `AoiRuntime::plan_motivated_tasks` applies drive-specific motivation to EAB's ready-task priority while preserving hard prerequisite edges. They do not grant consent, permissions, or execution capability.
 
 The AHC implementation does not claim that computational affect values establish subjective feeling or consciousness.
 
@@ -66,7 +66,7 @@ PECP remains the mandatory record and governance boundary.
 - `PecpCore` stores validated experiences in the append-only, SHA-256 hash-chained journal.
 - The journal append is the transaction commit point. EAB state is updated only after that commit succeeds.
 - `process_experience_with_affect` lets PECP process an experience using the PATHOS engine owned by AHC. PECP stages the engine and synchronizes its compatibility state only after the journal append succeeds.
-- `ExecutionGateway` remains the only route to the injected executor. The EAB planner and AHC motivation outputs cannot execute an action directly.
+- `ExecutionGateway` remains the only route to the injected executor. `AoiRuntime::execute_via_pecp` accepts that gateway, runs authorization first, and records the completed operation and feedback back through the same EAB/AHC/PECP transaction. A gate denial cannot reach the executor. A post-execution learning failure is returned alongside the already-completed execution result.
 
 ### Compatibility note
 
@@ -89,7 +89,12 @@ The integrated runtime is provided by the workspace crate `aoi-core`:
 - `AoiRuntime::in_memory(max_records)`
 - `AoiRuntime::open_file(path, max_records)`
 - `AoiRuntime::process_experience(observation, experience)`
+- `AoiRuntime::process_utterance(input, history, recalled_memories)`
+- `AoiRuntime::process_utterance_with_context(input, history, recalled_memories, appraisal)`
 - `AoiRuntime::plan_tasks(tasks)`
+- `AoiRuntime::plan_motivated_tasks(tasks)`
+- `AoiRuntime::execute_via_pecp(gateway, request, plan)`
+- `AoiRuntime::record_feedback(conversation_id, message_id, rating)`
 - `AoiRuntime::calibration_report()`
 - read-only views: `eab()`, `ahc()`, and `pecp()`
 
@@ -99,13 +104,13 @@ The EAB and AHC implementations use the repository's local Rust crates and the s
 
 This is the first integrated EAB/AHC runtime, not a claim that the entire AOI capability target is complete.
 
-- Concept evidence is currently supplied as structured input. A complete Japanese/English parser and grounded perception pipeline must produce it.
+- LINGUA is now connected to EAB and PATHOS/AHC in the server runtime. Its Japanese/English analysis is local and bounded, with dictionary/heuristic parsing; broad-domain grammar coverage, robust world grounding, and perceptual inputs remain separate capability work.
 - Concept graph updates are candidate formation, not proof of truth or automatic generalization.
 - Task planning is deterministic dependency ordering with bounded validation, not arbitrary-domain autonomous planning.
 - Metacognitive scores depend on outcomes marked verified by the upstream experience producer.
 - EAB's semantic reconstruction is intentionally bounded to recent records; the full immutable experience history remains in PECP.
 - The integrated crate does not autonomously rewrite its own source code or bypass PECP.
-- The existing `aoi-server` provider adapter is a separate legacy path. This change does not make that server provider-free; the new `aoi-core` runtime itself has no network-inference dependency.
+- The server's generation and semantic extraction use the AOI-owned local checkpoint runtime (`AOI_MODEL_PATH`). The OpenAI-compatible provider adapter and its HTTP inference client have been removed from the workspace; there is no hosted-model or remote-inference fallback. The web server itself remains a loopback-local HTTP service for the UI.
 
 ## Verification
 
