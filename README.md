@@ -237,7 +237,7 @@ node --check web/app.js
 EAB（拡張型人工脳）とAHC（人工心臓中核）を、PECP（永久創発統制プロトコル）の経験・記憶・検証・実行統制基盤へ接続しました。
 
 - **EAB:** LINGUAの日英解析から意味フレーム・照応候補・曖昧性・概念／関係候補を取り込み、出所付き経験・作業記憶・依存関係付き計画・予測校正へ接続。
-- **AHC:** PATHOSのライブ情動エンジンを所有し、Driveを価値重み付き優先度へ変換。`plan_motivated_tasks`でEABのタスク順序に反映。
+- **AHC:** PATHOSのライブ情動エンジンを所有し、Driveを価値重み付き優先度へ変換。`plan_motivated_tasks`でEABのタスク順序へ、学習注意信号で作業記憶の保持優先度へ反映（証拠の確信度は改変しません）。
 - **PECP:** 経験台帳への永続化をコミット境界とし、同意・権限・ExecutionGatewayによる実行統制を担う。`execute_via_pecp`は認可済み実行結果を同じ認知ループへ戻します。
 
 EABとAHCは実行権限を持ちません。外部LLM・外部推論API・クラウド推論・APIキー依存はなく、サーバーは`AOI_MODEL_PATH`で指定したAOI独自ローカルチェックポイントのみを使用します。詳細は [COGNITIVE_ARCHITECTURE.md](docs/COGNITIVE_ARCHITECTURE.md) を参照してください。
