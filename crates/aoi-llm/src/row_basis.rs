@@ -492,17 +492,18 @@ impl SharedRowBasisPack {
             }
         }
 
-        let mut selected_rows = vec![false; matrix.rows];
+        let mut selected_rows = Vec::new();
+        let apply_all_residual_rows = max_error_budget_l2 == 0.0;
         let skipped_residual_l2_upper_bound;
         let priority_rows_ranked;
-        if max_error_budget_l2 == 0.0 {
-            selected_rows.fill(true);
+        if apply_all_residual_rows {
             skipped_residual_l2_upper_bound = 0.0;
             priority_rows_ranked = 0;
         } else if total_residual_bound <= max_error_budget_l2 {
             skipped_residual_l2_upper_bound = total_residual_bound;
             priority_rows_ranked = 0;
         } else {
+            selected_rows.resize(matrix.rows, false);
             let mut priorities = Vec::with_capacity(matrix.rows);
             for (row, activation) in input.iter().copied().enumerate() {
                 let bound = activation.abs() as f64 * matrix.residual_l2_norms[row] as f64;
@@ -538,7 +539,9 @@ impl SharedRowBasisPack {
         // Apply in source-row order so a zero-budget result follows the same
         // floating-point accumulation order as the full reference projection.
         for (row, activation) in input.iter().copied().enumerate() {
-            if selected_rows[row] && activation != 0.0 {
+            if (apply_all_residual_rows || selected_rows.get(row).copied().unwrap_or(false))
+                && activation != 0.0
+            {
                 residual_macs_applied = residual_macs_applied
                     .checked_add(self.apply_residual_row(matrix, row, activation, &mut output)?)
                     .ok_or(RowBasisError::DimensionOverflow)?;
