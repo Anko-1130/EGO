@@ -1109,9 +1109,7 @@ mod tests {
         .unwrap();
         let input: Vec<f32> = (0..32).map(|index| (index as f32 + 1.0) / 32.0).collect();
         let full = pack.project(2, &input).unwrap();
-        let exact = pack
-            .project_with_residual_budget(2, &input, 0.0)
-            .unwrap();
+        let exact = pack.project_with_residual_budget(2, &input, 0.0).unwrap();
         assert_eq!(exact.output, full);
         assert_eq!(exact.skipped_residual_l2_upper_bound, 0.0);
         assert_eq!(exact.residual_macs_applied, exact.total_residual_macs);
