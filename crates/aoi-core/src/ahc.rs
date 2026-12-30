@@ -314,10 +314,14 @@ mod tests {
 
     #[test]
     fn respect_for_user_agency_modulates_autonomous_exploration_priority() {
-        let mut high_agency = CoreValueProfile::default();
-        high_agency.respect_for_user_agency = 1.0;
-        let mut low_agency = CoreValueProfile::default();
-        low_agency.respect_for_user_agency = 0.0;
+        let high_agency = CoreValueProfile {
+            respect_for_user_agency: 1.0,
+            ..CoreValueProfile::default()
+        };
+        let low_agency = CoreValueProfile {
+            respect_for_user_agency: 0.0,
+            ..CoreValueProfile::default()
+        };
 
         let high = AffectiveHeartCore::new(pathos_with_novel_event(), high_agency).unwrap();
         let low = AffectiveHeartCore::new(pathos_with_novel_event(), low_agency).unwrap();
