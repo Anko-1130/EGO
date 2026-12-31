@@ -1825,10 +1825,7 @@ fn random_weight(
     Ok(Tensor::leaf(data, rows, cols)?)
 }
 
-fn compare_ranked_candidates(
-    left: &(usize, f32),
-    right: &(usize, f32),
-) -> std::cmp::Ordering {
+fn compare_ranked_candidates(left: &(usize, f32), right: &(usize, f32)) -> std::cmp::Ordering {
     right
         .1
         .total_cmp(&left.1)
@@ -1837,10 +1834,7 @@ fn compare_ranked_candidates(
 
 /// Return candidates in the exact order required by top-k/top-p sampling.
 /// Partial selection avoids sorting the entire vocabulary when top-k is small.
-fn rank_candidates(
-    mut candidates: Vec<(usize, f32)>,
-    top_k: usize,
-) -> Vec<(usize, f32)> {
+fn rank_candidates(mut candidates: Vec<(usize, f32)>, top_k: usize) -> Vec<(usize, f32)> {
     if top_k > 0 && candidates.len() > top_k {
         // The first top_k entries after selection are the same highest
         // candidates a full sort would retain. The final small sort restores
