@@ -55,6 +55,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     for _ in 1..iterations {
         let encoding_started = Instant::now();
         let encoded = tokenizer.encode(&prompt);
+        std::hint::black_box(encoded);
         encoding_latencies.push(encoding_started.elapsed().as_nanos());
     }
     if prompt_ids.len() >= model.config().max_seq_len {
