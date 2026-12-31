@@ -873,7 +873,7 @@ mod tests {
         assert!(first.one_shot.single_exposure_retained);
         assert!(runtime.eab().relations().iter().any(|relation| {
             relation.relation == "is_a"
-                && relation.from == "a neural parser"
+                && relation.from == "neural parser"
                 && relation.to == "language component"
         }));
 
@@ -889,7 +889,7 @@ mod tests {
                 == crate::theory::Atom::positive(
                     "is_a",
                     vec![
-                        crate::theory::Term::Constant("a neural parser".into()),
+                        crate::theory::Term::Constant("neural parser".into()),
                         crate::theory::Term::Constant("software entity".into()),
                     ],
                 )
