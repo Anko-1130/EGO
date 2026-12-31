@@ -573,8 +573,7 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
         let mean_confidence = if independent_confidences.is_empty() {
             0.0
         } else {
-            independent_confidences.iter().sum::<f32>()
-                / independent_confidences.len() as f32
+            independent_confidences.iter().sum::<f32>() / independent_confidences.len() as f32
         };
         let mut support_evidence_ids: Vec<String> = union_evidence.into_iter().collect();
         support_evidence_ids.truncate(MAX_RULE_HYPOTHESIS_EVIDENCE);
