@@ -888,9 +888,13 @@ mod tests {
             assert!(runtime.verify_memory().is_ok());
             // Push the first exposure beyond the 128-item working-memory window.
             // The wider semantic replay index must still reconstruct it.
+            let timestamp_base = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64;
             for index in 0..130 {
                 let event_id = format!("filler-{index}");
-                let timestamp = 2_000 + index as u64;
+                let timestamp = timestamp_base.saturating_add(index as u64);
                 runtime
                     .process_experience(
                         observation(&event_id, timestamp),
