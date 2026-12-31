@@ -438,7 +438,7 @@ mod tests {
         assert!(encoded.report.single_exposure_retained);
         assert!(encoded.report.independent_verification_required);
         assert!(encoded.relations.iter().any(|item| item.relation == "is_a"
-            && item.from == "a neural parser"
+            && item.from == "neural parser"
             && item.to == "language component"));
     }
 
