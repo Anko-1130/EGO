@@ -613,21 +613,6 @@ impl AoiRuntime {
     }
 }
 
-fn cognitive_label(value: &str) -> Option<String> {
-    let normalized = value.trim().to_lowercase();
-    if normalized.is_empty()
-        || normalized.len() > 48
-        || normalized.chars().any(char::is_control)
-        || normalized.contains('>')
-        || normalized.contains('|')
-        || normalized.contains('@')
-    {
-        None
-    } else {
-        Some(normalized)
-    }
-}
-
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -859,9 +844,49 @@ mod tests {
         assert!(!report.analysis.morphemes.is_empty());
         assert!(!report.analysis.frames.is_empty());
         assert!(matches!(report.cycle, AoiCycleResult::Applied(_)));
+        assert!(report.one_shot.single_exposure_retained);
+        assert!(report.one_shot.independent_verification_required);
+        assert!(report.one_shot.concepts_encoded > 0);
         assert!(runtime.eab().concept_count() > 0);
         assert_eq!(runtime.pecp().record_count(), 1);
         assert_ne!(runtime.ahc().pathos_snapshot(), before);
+        assert!(runtime.verify_memory().is_ok());
+    }
+
+    #[test]
+    fn one_exposure_taxonomy_is_remembered_and_combined_into_a_new_derivation() {
+        let mut runtime = AoiRuntime::in_memory(100).unwrap();
+        let first = runtime
+            .process_utterance(
+                "A neural parser is a type of language component.",
+                &[],
+                &[],
+            )
+            .unwrap();
+        assert!(first.one_shot.single_exposure_retained);
+        assert!(runtime.eab().relations().iter().any(|relation| {
+            relation.relation == "is_a"
+                && relation.from == "a neural parser"
+                && relation.to == "language component"
+        }));
+
+        let second = runtime
+            .process_utterance(
+                "A language component is a type of software entity.",
+                &[],
+                &[],
+            )
+            .unwrap();
+        assert!(second.theory.inference.derived_facts.iter().any(|item| {
+            item.fact.atom
+                == crate::theory::Atom::positive(
+                    "is_a",
+                    vec![
+                        crate::theory::Term::Constant("a neural parser".into()),
+                        crate::theory::Term::Constant("software entity".into()),
+                    ],
+                )
+        }));
         assert!(runtime.verify_memory().is_ok());
     }
 
@@ -878,8 +903,8 @@ mod tests {
         };
         // Two unique argument roles are retained; repeating the sentence
         // must not count as independent support inside the same observation.
-        assert_eq!(cycle.observation.relations_added_or_updated, 2);
-        assert_eq!(runtime.eab().relation_count(), 2);
+        assert_eq!(cycle.observation.relations_added_or_updated, 3);
+        assert_eq!(runtime.eab().relation_count(), 3);
         assert_eq!(runtime.pecp().record_count(), 1);
         assert!(runtime.verify_memory().is_ok());
     }
