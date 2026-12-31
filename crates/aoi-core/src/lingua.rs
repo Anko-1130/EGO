@@ -1080,21 +1080,7 @@ fn parse_english_frame(sentence: &str, tokens: &[Morpheme]) -> Option<SemanticFr
     } else {
         auxiliary_index
     };
-    // Strip only a leading grammatical article, not arbitrary prefixes.
-    // This lets equivalent noun phrases share a stable concept identity:
-    // "a language component" and "language component".
-    let subject_start = if lower
-        .first()
-        .is_some_and(|word| matches!(word.as_str(), "a" | "an" | "the"))
-    {
-        1
-    } else {
-        0
-    };
-    let subject = words[subject_start..auxiliary_index]
-        .join(" ")
-        .trim()
-        .to_owned();
+    let raw_subject = words[..auxiliary_index].join(" ").trim().to_owned();
     let mut polarity = Polarity::Positive;
     let negated_between = if lexical_index > auxiliary_index {
         lower[auxiliary_index + 1..=lexical_index]
@@ -1122,6 +1108,17 @@ fn parse_english_frame(sentence: &str, tokens: &[Morpheme]) -> Option<SemanticFr
             .find(|prefix| object.to_ascii_lowercase().starts_with(**prefix))
     } else {
         None
+    };
+    // Canonicalize articles only in taxonomic noun phrases. Ordinary SVO
+    // subjects retain their surface form for dialogue semantics.
+    let subject = if copular_classification.is_some()
+        && lower
+            .first()
+            .is_some_and(|word| matches!(word.as_str(), "a" | "an" | "the"))
+    {
+        words[1..auxiliary_index].join(" ").trim().to_owned()
+    } else {
+        raw_subject
     };
     let predicate = if let Some(prefix) = copular_classification {
         object = object[prefix.len()..].trim().to_owned();
