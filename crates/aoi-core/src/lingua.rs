@@ -1637,7 +1637,6 @@ mod tests {
         assert_eq!(result.frames[0].arguments[1].text, "language component");
     }
 
-
     #[test]
     fn tokenizer_has_hard_limits_and_preserves_unknown_terms() {
         let input = "未知語彙を分割して保持する。".repeat(3_000);
