@@ -503,7 +503,9 @@ pub(crate) async fn chat(
             ));
         }
         if inference.derived_facts.is_empty() {
-            prompt.push_str("- No bounded derivation was produced from the current evidence graph.\n");
+            prompt.push_str(
+                "- No bounded derivation was produced from the current evidence graph.\n",
+            );
         }
         if !inference.conflicts.is_empty() {
             prompt.push_str("Unresolved positive/negative evidence conflicts:\n");
@@ -740,7 +742,6 @@ pub(crate) async fn update_memory_consent(
         expires_in_ms: expires_at.saturating_sub(now_ms),
     }))
 }
-
 
 fn format_theory_atom(atom: &Atom) -> String {
     let predicate = format!("{:?}", atom.predicate);
