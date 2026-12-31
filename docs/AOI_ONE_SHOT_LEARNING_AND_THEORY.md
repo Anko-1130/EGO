@@ -11,8 +11,9 @@ This subsystem gives AOI a bounded path for retaining a useful semantic represen
 3. The encoder emits at most 10 concepts and 10 relations for one observation. The resulting record stays within PECP's existing metadata-tag budget.
 4. AoiRuntime commits the structured evidence through the existing PECP experience transaction. EAB updates its concept/relation candidate graph only after the PECP commit succeeds.
 5. EAB reconstructs the semantic graph from the recent bounded window of PECP's append-only ledger after restart. The default EAB working-memory replay window is 128 records; the underlying PECP ledger retains its longer history, but concepts outside that replay window are not guaranteed to be present in the rebuilt EAB graph. A single statement within the replay window therefore does not need to be repeated merely to be available for later retrieval.
+6. AOI's reasoning context receives a bounded list of recalled premise relations and their evidence IDs, separately from newly derived theory candidates, so recalled claims can be reconsidered without confusing observation with inference.
 
-The raw utterance is not copied into the EAB cognitive metadata projection. Concept labels and relation endpoints are extracted semantic terms; they remain untrusted evidence, not verified facts.
+The raw utterance is not copied into the EAB cognitive metadata projection. Concept labels and relation endpoints are extracted semantic terms; they remain untrusted evidence, not verified facts. English leading articles are normalized during subject extraction (for example, “a language component” maps to “language component”) so equivalent references can participate in later composition.
 
 ## Theory construction
 
