@@ -866,35 +866,65 @@ mod tests {
 
     #[test]
     fn one_exposure_taxonomy_is_remembered_and_combined_into_a_new_derivation() {
-        let mut runtime = AoiRuntime::in_memory(100).unwrap();
-        let first = runtime
-            .process_utterance("A neural parser is a type of language component.", &[], &[])
-            .unwrap();
-        assert!(first.one_shot.single_exposure_retained);
-        assert!(runtime.eab().relations().iter().any(|relation| {
-            relation.relation == "is_a"
-                && relation.from == "neural parser"
-                && relation.to == "language component"
-        }));
+        let path = std::env::temp_dir().join(format!(
+            "aoi-one-shot-learning-{}-{}.jsonl",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        {
+            let mut runtime = AoiRuntime::open_file(&path, 100).unwrap();
+            let first = runtime
+                .process_utterance("A neural parser is a type of language component.", &[], &[])
+                .unwrap();
+            assert!(first.one_shot.single_exposure_retained);
+            assert!(runtime.eab().relations().iter().any(|relation| {
+                relation.relation == "is_a"
+                    && relation.from == "neural parser"
+                    && relation.to == "language component"
+            }));
+            assert!(runtime.verify_memory().is_ok());
+        }
 
-        let second = runtime
-            .process_utterance(
-                "A language component is a type of software entity.",
-                &[],
-                &[],
-            )
-            .unwrap();
-        assert!(second.theory.inference.derived_facts.iter().any(|item| {
-            item.fact.atom
-                == crate::theory::Atom::positive(
-                    "is_a",
-                    vec![
-                        crate::theory::Term::Constant("neural parser".into()),
-                        crate::theory::Term::Constant("software entity".into()),
-                    ],
+        {
+            let mut runtime = AoiRuntime::open_file(&path, 100).unwrap();
+            assert!(runtime.eab().relations().iter().any(|relation| {
+                relation.relation == "is_a"
+                    && relation.from == "neural parser"
+                    && relation.to == "language component"
+            }));
+            let second = runtime
+                .process_utterance(
+                    "A language component is a type of software entity.",
+                    &[],
+                    &[],
                 )
-        }));
-        assert!(runtime.verify_memory().is_ok());
+                .unwrap();
+            assert!(second.theory.inference.premises.iter().any(|premise| {
+                premise.atom
+                    == crate::theory::Atom::positive(
+                        "is_a",
+                        vec![
+                            crate::theory::Term::Constant("neural parser".into()),
+                            crate::theory::Term::Constant("language component".into()),
+                        ],
+                    )
+            }));
+            assert!(second.theory.inference.derived_facts.iter().any(|item| {
+                item.fact.atom
+                    == crate::theory::Atom::positive(
+                        "is_a",
+                        vec![
+                            crate::theory::Term::Constant("neural parser".into()),
+                            crate::theory::Term::Constant("software entity".into()),
+                        ],
+                    )
+            }));
+            assert!(runtime.verify_memory().is_ok());
+        }
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
