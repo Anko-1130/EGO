@@ -1,0 +1,769 @@
+//! Bounded first-order Horn inference and evidence-aware theory construction.
+//!
+//! Derivations are logical consequences of supplied premises and explicit rules;
+//! they are not external fact verification. Every result retains premise
+//! provenance, has a depth/budget bound, and remains unverified knowledge.
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::eab::{ConceptRecord, RelationRecord};
+
+pub const MAX_RULE_PREMISES: usize = 8;
+pub const MAX_PREDICATE_ARITY: usize = 8;
+pub const MAX_DEFAULT_FACTS: usize = 2_048;
+pub const MAX_DEFAULT_RULES: usize = 16;
+pub const MAX_DEFAULT_STEPS: usize = 20_000;
+pub const MAX_DEFAULT_DEPTH: u8 = 4;
+pub const MAX_DEFAULT_BINDINGS_PER_RULE: usize = 1_024;
+pub const MAX_DEFAULT_EVIDENCE_IDS: usize = 16;
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Term {
+    Variable(String),
+    Constant(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Atom {
+    pub predicate: String,
+    pub arguments: Vec<Term>,
+    pub negated: bool,
+}
+
+impl Atom {
+    pub fn positive(predicate: impl Into<String>, arguments: Vec<Term>) -> Self {
+        Self {
+            predicate: predicate.into(),
+            arguments,
+            negated: false,
+        }
+    }
+
+    pub fn negative(predicate: impl Into<String>, arguments: Vec<Term>) -> Self {
+        Self {
+            predicate: predicate.into(),
+            arguments,
+            negated: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroundFact {
+    pub atom: Atom,
+    pub confidence: f32,
+    pub evidence_ids: Vec<String>,
+    pub depth: u8,
+    pub derived_by: Option<String>,
+}
+
+impl GroundFact {
+    pub fn observed(atom: Atom, confidence: f32, evidence_ids: Vec<String>) -> Self {
+        Self {
+            atom,
+            confidence,
+            evidence_ids,
+            depth: 0,
+            derived_by: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HornRule {
+    pub id: String,
+    pub premises: Vec<Atom>,
+    pub conclusion: Atom,
+    pub confidence: f32,
+    pub evidence_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InferenceConfig {
+    pub max_facts: usize,
+    pub max_rules: usize,
+    pub max_steps: usize,
+    pub max_depth: u8,
+    pub max_bindings_per_rule: usize,
+    pub max_evidence_ids: usize,
+}
+
+impl Default for InferenceConfig {
+    fn default() -> Self {
+        Self {
+            max_facts: MAX_DEFAULT_FACTS,
+            max_rules: MAX_DEFAULT_RULES,
+            max_steps: MAX_DEFAULT_STEPS,
+            max_depth: MAX_DEFAULT_DEPTH,
+            max_bindings_per_rule: MAX_DEFAULT_BINDINGS_PER_RULE,
+            max_evidence_ids: MAX_DEFAULT_EVIDENCE_IDS,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TheoryError {
+    InvalidConfiguration(&'static str),
+    InvalidFact(&'static str),
+    InvalidRule(&'static str),
+    CapacityExceeded(&'static str),
+}
+
+impl std::fmt::Display for TheoryError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidConfiguration(field) => write!(formatter, "invalid inference configuration: {field}"),
+            Self::InvalidFact(field) => write!(formatter, "invalid ground fact: {field}"),
+            Self::InvalidRule(field) => write!(formatter, "invalid Horn rule: {field}"),
+            Self::CapacityExceeded(field) => write!(formatter, "inference capacity exceeded: {field}"),
+        }
+    }
+}
+
+impl std::error::Error for TheoryError {}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DerivedFact {
+    pub fact: GroundFact,
+    pub rule_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TheoryConflict {
+    pub positive: Atom,
+    pub negative: Atom,
+    pub positive_evidence_ids: Vec<String>,
+    pub negative_evidence_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TheorySnapshot {
+    pub derived_facts: Vec<DerivedFact>,
+    pub conflicts: Vec<TheoryConflict>,
+    pub inference_steps: usize,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FramePolarityConflict {
+    /// Stable, opaque identity for a predicate/argument structure.
+    pub frame_identity: String,
+    pub positive_evidence_ids: Vec<String>,
+    pub negative_evidence_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CognitiveTheorySnapshot {
+    pub inference: TheorySnapshot,
+    pub frame_conflicts: Vec<FramePolarityConflict>,
+}
+
+pub fn infer(
+    observed_facts: &[GroundFact],
+    rules: &[HornRule],
+    config: InferenceConfig,
+) -> Result<TheorySnapshot, TheoryError> {
+    validate_config(config)?;
+    if observed_facts.len() > config.max_facts {
+        return Err(TheoryError::CapacityExceeded("input_facts"));
+    }
+    if rules.len() > config.max_rules {
+        return Err(TheoryError::CapacityExceeded("rules"));
+    }
+    for fact in observed_facts {
+        validate_fact(fact)?;
+    }
+    for rule in rules {
+        validate_rule(rule)?;
+    }
+
+    let mut known = BTreeMap::<Atom, GroundFact>::new();
+    for fact in observed_facts {
+        let entry = known.entry(fact.atom.clone()).or_insert_with(|| fact.clone());
+        entry.confidence = entry.confidence.max(fact.confidence);
+        merge_evidence(&mut entry.evidence_ids, &fact.evidence_ids, config.max_evidence_ids);
+    }
+
+    let mut derived = BTreeMap::<Atom, DerivedFact>::new();
+    let mut steps = 0usize;
+    let mut truncated = false;
+
+    loop {
+        let snapshot: Vec<GroundFact> = known.values().cloned().collect();
+        let mut round_candidates = BTreeMap::<Atom, DerivedFact>::new();
+        for rule in rules {
+            let mut matches = Vec::new();
+            let mut binding_count = 0usize;
+            let mut budget_exhausted = false;
+            collect_rule_matches(
+                rule,
+                0,
+                &snapshot,
+                BTreeMap::new(),
+                Vec::new(),
+                &mut matches,
+                &mut binding_count,
+                config.max_bindings_per_rule,
+                &mut steps,
+                config.max_steps,
+                &mut budget_exhausted,
+            );
+            if budget_exhausted {
+                truncated = true;
+            }
+
+            for (bindings, premises) in matches {
+                if premises.is_empty() {
+                    continue;
+                }
+                let depth = premises
+                    .iter()
+                    .map(|fact| fact.depth)
+                    .max()
+                    .unwrap_or(0)
+                    .saturating_add(1);
+                if depth > config.max_depth {
+                    continue;
+                }
+                let Some(atom) = instantiate(&rule.conclusion, &bindings) else {
+                    continue;
+                };
+                if !is_ground(&atom) || known.contains_key(&atom) {
+                    continue;
+                }
+                let premise_confidence = premises
+                    .iter()
+                    .map(|fact| fact.confidence)
+                    .fold(1.0f32, f32::min);
+                let confidence =
+                    (premise_confidence * rule.confidence * 0.85f32.powi(i32::from(depth)))
+                        .clamp(0.0, 1.0);
+                let mut evidence_ids = Vec::new();
+                for premise in &premises {
+                    merge_evidence(
+                        &mut evidence_ids,
+                        &premise.evidence_ids,
+                        config.max_evidence_ids,
+                    );
+                }
+                merge_evidence(
+                    &mut evidence_ids,
+                    &rule.evidence_ids,
+                    config.max_evidence_ids,
+                );
+                let fact = GroundFact {
+                    atom: atom.clone(),
+                    confidence,
+                    evidence_ids,
+                    depth,
+                    derived_by: Some(rule.id.clone()),
+                };
+                let candidate = DerivedFact {
+                    fact,
+                    rule_id: rule.id.clone(),
+                };
+                let replace = round_candidates
+                    .get(&atom)
+                    .map(|existing| candidate.fact.confidence > existing.fact.confidence)
+                    .unwrap_or(true);
+                if replace {
+                    round_candidates.insert(atom, candidate);
+                }
+                steps = steps.saturating_add(1);
+                if steps >= config.max_steps {
+                    truncated = true;
+                    break;
+                }
+            }
+            if steps >= config.max_steps {
+                break;
+            }
+        }
+
+        if round_candidates.is_empty() {
+            break;
+        }
+        let mut inserted = 0usize;
+        for (atom, candidate) in round_candidates {
+            if known.len() >= config.max_facts {
+                truncated = true;
+                break;
+            }
+            known.insert(atom.clone(), candidate.fact.clone());
+            derived.insert(atom, candidate);
+            inserted += 1;
+        }
+        if inserted == 0 || known.len() >= config.max_facts || steps >= config.max_steps {
+            if known.len() >= config.max_facts || steps >= config.max_steps {
+                truncated = true;
+            }
+            break;
+        }
+    }
+
+    let conflicts = detect_conflicts(known.values(), config.max_evidence_ids);
+    Ok(TheorySnapshot {
+        derived_facts: derived.into_values().collect(),
+        conflicts,
+        inference_steps: steps,
+        truncated,
+    })
+}
+
+/// Build a conservative theory view from the EAB relation graph. Only explicit
+/// transitive relations are admitted; generic causal or thematic edges are not
+/// treated as transitive.
+pub fn construct_from_eab(
+    relations: &[RelationRecord],
+    concepts: &[ConceptRecord],
+) -> Result<CognitiveTheorySnapshot, TheoryError> {
+    let mut facts = Vec::new();
+    for relation in relations {
+        let (predicate, negated) = match relation.relation.as_str() {
+            "is_a" => ("is_a", false),
+            "not_is_a" => ("is_a", true),
+            "part_of" => ("part_of", false),
+            "not_part_of" => ("part_of", true),
+            "depends_on" => ("depends_on", false),
+            "not_depends_on" => ("depends_on", true),
+            "requires" => ("requires", false),
+            "not_requires" => ("requires", true),
+            _ => continue,
+        };
+        facts.push(GroundFact::observed(
+            Atom {
+                predicate: predicate.into(),
+                arguments: vec![
+                    Term::Constant(relation.from.clone()),
+                    Term::Constant(relation.to.clone()),
+                ],
+                negated,
+            },
+            relation.mean_confidence.clamp(0.0, 1.0),
+            relation.evidence_ids.clone(),
+        ));
+        if facts.len() >= MAX_DEFAULT_FACTS {
+            break;
+        }
+    }
+
+    let rules = transitivity_rules();
+    let inference = infer(&facts, &rules, InferenceConfig::default())?;
+    let frame_conflicts = detect_frame_polarity_conflicts(concepts);
+    Ok(CognitiveTheorySnapshot {
+        inference,
+        frame_conflicts,
+    })
+}
+
+pub fn transitivity_rules() -> Vec<HornRule> {
+    ["is_a", "part_of", "depends_on", "requires"]
+        .iter()
+        .map(|predicate| {
+            let variable = |name: &str| Term::Variable(name.into());
+            HornRule {
+                id: format!("{predicate}_transitivity"),
+                premises: vec![
+                    Atom::positive(
+                        *predicate,
+                        vec![variable("x"), variable("y")],
+                    ),
+                    Atom::positive(
+                        *predicate,
+                        vec![variable("y"), variable("z")],
+                    ),
+                ],
+                conclusion: Atom::positive(
+                    *predicate,
+                    vec![variable("x"), variable("z")],
+                ),
+                confidence: 1.0,
+                evidence_ids: Vec::new(),
+            }
+        })
+        .collect()
+}
+
+fn collect_rule_matches(
+    rule: &HornRule,
+    premise_index: usize,
+    facts: &[GroundFact],
+    bindings: BTreeMap<String, String>,
+    selected: Vec<GroundFact>,
+    output: &mut Vec<(BTreeMap<String, String>, Vec<GroundFact>)>,
+    binding_count: &mut usize,
+    max_bindings: usize,
+    steps: &mut usize,
+    max_steps: usize,
+    budget_exhausted: &mut bool,
+) {
+    if *steps >= max_steps || *binding_count >= max_bindings {
+        *budget_exhausted = true;
+        return;
+    }
+    if premise_index == rule.premises.len() {
+        *binding_count += 1;
+        output.push((bindings, selected));
+        return;
+    }
+    let premise = &rule.premises[premise_index];
+    for fact in facts {
+        if *steps >= max_steps || *binding_count >= max_bindings {
+            *budget_exhausted = true;
+            return;
+        }
+        *steps += 1;
+        let mut next_bindings = bindings.clone();
+        if unify(premise, &fact.atom, &mut next_bindings) {
+            let mut next_selected = selected.clone();
+            next_selected.push(fact.clone());
+            collect_rule_matches(
+                rule,
+                premise_index + 1,
+                facts,
+                next_bindings,
+                next_selected,
+                output,
+                binding_count,
+                max_bindings,
+                steps,
+                max_steps,
+                budget_exhausted,
+            );
+        }
+    }
+}
+
+fn unify(pattern: &Atom, ground: &Atom, bindings: &mut BTreeMap<String, String>) -> bool {
+    if pattern.predicate != ground.predicate
+        || pattern.negated != ground.negated
+        || pattern.arguments.len() != ground.arguments.len()
+    {
+        return false;
+    }
+    for (pattern_term, ground_term) in pattern.arguments.iter().zip(&ground.arguments) {
+        let Term::Constant(value) = ground_term else {
+            return false;
+        };
+        match pattern_term {
+            Term::Constant(expected) if expected == value => {}
+            Term::Constant(_) => return false,
+            Term::Variable(name) => {
+                if let Some(existing) = bindings.get(name) {
+                    if existing != value {
+                        return false;
+                    }
+                } else {
+                    bindings.insert(name.clone(), value.clone());
+                }
+            }
+        }
+    }
+    true
+}
+
+fn instantiate(atom: &Atom, bindings: &BTreeMap<String, String>) -> Option<Atom> {
+    let mut arguments = Vec::with_capacity(atom.arguments.len());
+    for term in &atom.arguments {
+        match term {
+            Term::Constant(value) => arguments.push(Term::Constant(value.clone())),
+            Term::Variable(name) => {
+                arguments.push(Term::Constant(bindings.get(name)?.clone()));
+            }
+        }
+    }
+    Some(Atom {
+        predicate: atom.predicate.clone(),
+        arguments,
+        negated: atom.negated,
+    })
+}
+
+fn is_ground(atom: &Atom) -> bool {
+    atom.arguments
+        .iter()
+        .all(|term| matches!(term, Term::Constant(_)))
+}
+
+fn validate_config(config: InferenceConfig) -> Result<(), TheoryError> {
+    if config.max_facts == 0 || config.max_facts > 10_000 {
+        return Err(TheoryError::InvalidConfiguration("max_facts"));
+    }
+    if config.max_rules == 0 || config.max_rules > 256 {
+        return Err(TheoryError::InvalidConfiguration("max_rules"));
+    }
+    if config.max_steps == 0 || config.max_steps > 100_000 {
+        return Err(TheoryError::InvalidConfiguration("max_steps"));
+    }
+    if config.max_depth == 0 || config.max_depth > 8 {
+        return Err(TheoryError::InvalidConfiguration("max_depth"));
+    }
+    if config.max_bindings_per_rule == 0 || config.max_bindings_per_rule > 4_096 {
+        return Err(TheoryError::InvalidConfiguration("max_bindings_per_rule"));
+    }
+    if config.max_evidence_ids == 0 || config.max_evidence_ids > 64 {
+        return Err(TheoryError::InvalidConfiguration("max_evidence_ids"));
+    }
+    Ok(())
+}
+
+fn validate_fact(fact: &GroundFact) -> Result<(), TheoryError> {
+    validate_atom(&fact.atom)?;
+    if !is_ground(&fact.atom) {
+        return Err(TheoryError::InvalidFact("fact_contains_variable"));
+    }
+    if !fact.confidence.is_finite() || !(0.0..=1.0).contains(&fact.confidence) {
+        return Err(TheoryError::InvalidFact("confidence"));
+    }
+    if fact.evidence_ids.len() > 64
+        || fact
+            .evidence_ids
+            .iter()
+            .any(|item| item.is_empty() || item.len() > 256 || item.chars().any(char::is_control))
+    {
+        return Err(TheoryError::InvalidFact("evidence_ids"));
+    }
+    Ok(())
+}
+
+fn validate_rule(rule: &HornRule) -> Result<(), TheoryError> {
+    if rule.id.trim().is_empty() || rule.id.len() > 128 || rule.id.chars().any(char::is_control) {
+        return Err(TheoryError::InvalidRule("id"));
+    }
+    if rule.premises.is_empty() || rule.premises.len() > MAX_RULE_PREMISES {
+        return Err(TheoryError::InvalidRule("premise_count"));
+    }
+    if !rule.confidence.is_finite() || !(0.0..=1.0).contains(&rule.confidence) {
+        return Err(TheoryError::InvalidRule("confidence"));
+    }
+    let mut bound = BTreeSet::new();
+    for premise in &rule.premises {
+        validate_atom(premise)?;
+        for term in &premise.arguments {
+            if let Term::Variable(name) = term {
+                bound.insert(name.clone());
+            }
+        }
+    }
+    validate_atom(&rule.conclusion)?;
+    for term in &rule.conclusion.arguments {
+        if let Term::Variable(name) = term {
+            if !bound.contains(name) {
+                return Err(TheoryError::InvalidRule("unbound_conclusion_variable"));
+            }
+        }
+    }
+    if rule.evidence_ids.len() > 64
+        || rule
+            .evidence_ids
+            .iter()
+            .any(|item| item.is_empty() || item.len() > 256 || item.chars().any(char::is_control))
+    {
+        return Err(TheoryError::InvalidRule("evidence_ids"));
+    }
+    Ok(())
+}
+
+fn validate_atom(atom: &Atom) -> Result<(), TheoryError> {
+    if atom.predicate.trim().is_empty()
+        || atom.predicate.len() > 64
+        || atom.predicate.chars().any(char::is_control)
+        || atom.arguments.len() > MAX_PREDICATE_ARITY
+    {
+        return Err(TheoryError::InvalidRule("atom_shape"));
+    }
+    for term in &atom.arguments {
+        let value = match term {
+            Term::Variable(value) | Term::Constant(value) => value,
+        };
+        if value.trim().is_empty() || value.len() > 128 || value.chars().any(char::is_control) {
+            return Err(TheoryError::InvalidRule("term"));
+        }
+    }
+    Ok(())
+}
+
+fn merge_evidence(target: &mut Vec<String>, source: &[String], capacity: usize) {
+    let mut unique: BTreeSet<String> = target.iter().cloned().collect();
+    for item in source {
+        if unique.insert(item.clone()) && target.len() < capacity {
+            target.push(item.clone());
+        }
+    }
+    target.sort();
+}
+
+fn detect_conflicts<'a>(
+    facts: impl Iterator<Item = &'a GroundFact>,
+    max_evidence: usize,
+) -> Vec<TheoryConflict> {
+    let mut grouped = BTreeMap::<(String, Vec<Term>), (Vec<String>, Vec<String>)>::new();
+    for fact in facts {
+        let key = (fact.atom.predicate.clone(), fact.atom.arguments.clone());
+        let pair = grouped.entry(key).or_default();
+        if fact.atom.negated {
+            merge_evidence(&mut pair.1, &fact.evidence_ids, max_evidence);
+        } else {
+            merge_evidence(&mut pair.0, &fact.evidence_ids, max_evidence);
+        }
+    }
+    grouped
+        .into_iter()
+        .filter_map(|((predicate, arguments), (positive_ids, negative_ids))| {
+            if positive_ids.is_empty() || negative_ids.is_empty() {
+                return None;
+            }
+            Some(TheoryConflict {
+                positive: Atom::positive(predicate.clone(), arguments.clone()),
+                negative: Atom::negative(predicate, arguments),
+                positive_evidence_ids: positive_ids,
+                negative_evidence_ids: negative_ids,
+            })
+        })
+        .collect()
+}
+
+fn detect_frame_polarity_conflicts(concepts: &[ConceptRecord]) -> Vec<FramePolarityConflict> {
+    let mut grouped =
+        BTreeMap::<String, (Vec<String>, Vec<String>)>::new();
+    for concept in concepts {
+        let bytes = concept.name.as_bytes();
+        if bytes.len() != 20
+            || bytes[0] != b'f'
+            || !bytes[1..17].iter().all(u8::is_ascii_hexdigit)
+        {
+            continue;
+        }
+        let identity = concept.name[..17].to_owned();
+        let polarity = bytes[17];
+        let entry = grouped.entry(identity).or_default();
+        if polarity == b'p' {
+            merge_evidence(&mut entry.0, &concept.evidence_ids, MAX_DEFAULT_EVIDENCE_IDS);
+        } else if polarity == b'n' {
+            merge_evidence(&mut entry.1, &concept.evidence_ids, MAX_DEFAULT_EVIDENCE_IDS);
+        }
+    }
+    grouped
+        .into_iter()
+        .filter_map(|(frame_identity, (positive_evidence_ids, negative_evidence_ids))| {
+            if positive_evidence_ids.is_empty() || negative_evidence_ids.is_empty() {
+                return None;
+            }
+            Some(FramePolarityConflict {
+                frame_identity,
+                positive_evidence_ids,
+                negative_evidence_ids,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fact(predicate: &str, from: &str, to: &str, evidence: &str) -> GroundFact {
+        GroundFact::observed(
+            Atom::positive(
+                predicate,
+                vec![
+                    Term::Constant(from.into()),
+                    Term::Constant(to.into()),
+                ],
+            ),
+            0.9,
+            vec![evidence.into()],
+        )
+    }
+
+    #[test]
+    fn transitive_taxonomy_is_derived_with_both_source_evidence_ids() {
+        let facts = vec![fact("is_a", "sparrow", "bird", "e1"), fact("is_a", "bird", "animal", "e2")];
+        let result = infer(&facts, &transitivity_rules(), InferenceConfig::default()).unwrap();
+        let derived = result.derived_facts.iter().find(|item| {
+            item.fact.atom == Atom::positive(
+                "is_a",
+                vec![Term::Constant("sparrow".into()), Term::Constant("animal".into())],
+            )
+        }).unwrap();
+        assert_eq!(derived.fact.depth, 1);
+        assert!(derived.fact.evidence_ids.contains(&"e1".into()));
+        assert!(derived.fact.evidence_ids.contains(&"e2".into()));
+        assert_eq!(derived.rule_id, "is_a_transitivity");
+    }
+
+    #[test]
+    fn multi_hop_inference_reaches_a_bounded_fixed_point() {
+        let facts = vec![
+            fact("is_a", "a", "b", "e1"),
+            fact("is_a", "b", "c", "e2"),
+            fact("is_a", "c", "d", "e3"),
+        ];
+        let result = infer(&facts, &transitivity_rules(), InferenceConfig::default()).unwrap();
+        assert!(result.derived_facts.iter().any(|item| {
+            item.fact.atom == Atom::positive(
+                "is_a",
+                vec![Term::Constant("a".into()), Term::Constant("d".into())],
+            ) && item.fact.depth == 2
+        }));
+    }
+
+    #[test]
+    fn positive_and_negative_premises_are_preserved_as_a_conflict() {
+        let mut negative = fact("is_a", "sparrow", "bird", "negative-source");
+        negative.atom.negated = true;
+        let facts = vec![fact("is_a", "sparrow", "bird", "positive-source"), negative];
+        let result = infer(&facts, &transitivity_rules(), InferenceConfig::default()).unwrap();
+        assert_eq!(result.conflicts.len(), 1);
+        assert_eq!(result.conflicts[0].positive_evidence_ids, vec!["positive-source"]);
+        assert_eq!(result.conflicts[0].negative_evidence_ids, vec!["negative-source"]);
+    }
+
+    #[test]
+    fn unrelated_predicates_are_not_assumed_transitive() {
+        let facts = vec![fact("causes", "smoke", "alarm", "e1"), fact("causes", "alarm", "evacuation", "e2")];
+        let result = infer(&facts, &transitivity_rules(), InferenceConfig::default()).unwrap();
+        assert!(result.derived_facts.is_empty());
+    }
+
+    #[test]
+    fn conclusion_variables_must_be_bound_by_a_premise() {
+        let invalid = HornRule {
+            id: "unsafe_rule".into(),
+            premises: vec![Atom::positive("parent", vec![Term::Variable("x".into()), Term::Variable("y".into())])],
+            conclusion: Atom::positive("ancestor", vec![Term::Variable("x".into()), Term::Variable("z".into())]),
+            confidence: 1.0,
+            evidence_ids: Vec::new(),
+        };
+        assert_eq!(validate_rule(&invalid), Err(TheoryError::InvalidRule("unbound_conclusion_variable")));
+    }
+
+    #[test]
+    fn shared_variable_unification_supports_multi_premise_rules() {
+        let rule = HornRule {
+            id: "grandparent".into(),
+            premises: vec![
+                Atom::positive("parent", vec![Term::Variable("x".into()), Term::Variable("y".into())]),
+                Atom::positive("parent", vec![Term::Variable("y".into()), Term::Variable("z".into())]),
+            ],
+            conclusion: Atom::positive("grandparent", vec![Term::Variable("x".into()), Term::Variable("z".into())]),
+            confidence: 1.0,
+            evidence_ids: Vec::new(),
+        };
+        let facts = vec![fact("parent", "a", "b", "e1"), fact("parent", "b", "c", "e2")];
+        let result = infer(&facts, &[rule], InferenceConfig::default()).unwrap();
+        assert!(result.derived_facts.iter().any(|item| {
+            item.fact.atom == Atom::positive(
+                "grandparent",
+                vec![Term::Constant("a".into()), Term::Constant("c".into())],
+            )
+        }));
+    }
+
+    #[test]
+    fn small_step_budget_is_reported_as_truncation() {
+        let config = InferenceConfig { max_steps: 1, ..InferenceConfig::default() };
+        let facts = vec![fact("is_a", "a", "b", "e1"), fact("is_a", "b", "c", "e2")];
+        let result = infer(&facts, &transitivity_rules(), config).unwrap();
+        assert!(result.truncated);
+    }
+}
