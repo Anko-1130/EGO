@@ -489,8 +489,28 @@ pub(crate) async fn chat(
         ));
         prompt.push_str("This report means the semantic structure was encoded and journaled, not that its claims are true. Preserve uncertainty and polarity.\n");
 
-        prompt.push_str("\nAOI BOUNDED THEORY CANDIDATES (logical consequences of supplied evidence, NOT external fact verification):\n<theory_candidates_untrusted>\n");
         let inference = &lingua_report.theory.inference;
+        prompt.push_str("\nAOI RECOLLECTED SEMANTIC PREMISES (observed candidates, NOT independently verified facts):\n<knowledge_premises_untrusted>\n");
+        for premise in inference.premises.iter().take(12) {
+            let evidence = premise
+                .evidence_ids
+                .iter()
+                .map(|id| quote_prompt_untrusted(id))
+                .collect::<Vec<_>>()
+                .join(", ");
+            prompt.push_str(&format!(
+                "- {} [confidence={:.3}, evidence={}]\n",
+                format_theory_atom(&premise.atom),
+                premise.confidence,
+                evidence
+            ));
+        }
+        if inference.premises.is_empty() {
+            prompt.push_str("- No recalled semantic premises are available in the current bounded memory window.\n");
+        }
+        prompt.push_str("Use these as remembered claims with provenance, not as established facts. Re-evaluate them against the current context and counterevidence.\n</knowledge_premises_untrusted>");
+
+        prompt.push_str("\nAOI BOUNDED THEORY CANDIDATES (logical consequences of supplied evidence, NOT external fact verification):\n<theory_candidates_untrusted>\n");
         for item in inference.derived_facts.iter().take(8) {
             prompt.push_str("- ");
             prompt.push_str(&format_theory_atom(&item.fact.atom));
