@@ -16,6 +16,8 @@ const MAX_FRAMES_PER_OBSERVATION: usize = 3;
 const MAX_ARGUMENTS_PER_FRAME: usize = 3;
 const MAX_CONCEPTS_PER_OBSERVATION: usize = 15;
 const MAX_RELATIONS_PER_OBSERVATION: usize = 13;
+const MAX_AMBIGUITIES_PER_OBSERVATION: usize = 6;
+const MAX_CONTEXT_LINKS_PER_OBSERVATION: usize = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OneShotEncodingMode {
@@ -34,6 +36,7 @@ pub struct OneShotLearningReport {
     pub relations_encoded: usize,
     pub context_links_encoded: usize,
     pub unresolved_references_retained: usize,
+    pub ambiguities_retained: usize,
     pub single_exposure_retained: bool,
     /// True means that the encoding remains a candidate, not independently
     /// verified knowledge. A single statement never receives trusted status.
@@ -210,43 +213,68 @@ pub fn encode(analysis: &LinguaAnalysis, confidence: f32) -> OneShotEncoding {
         }
     }
 
-    for ambiguity in analysis
-        .ambiguities
-        .iter()
-        .filter(|item| item.kind == AmbiguityKind::Coreference)
-        .take(4)
+    let mut ambiguity_items: Vec<_> = analysis.ambiguities.iter().collect();
+    ambiguity_items.sort_by_key(|item| match item.kind {
+        AmbiguityKind::Coreference => 0,
+        AmbiguityKind::CaseAttachment => 1,
+        AmbiguityKind::Scope => 2,
+        AmbiguityKind::PredicateAttachment => 3,
+        AmbiguityKind::Coordination => 4,
+    });
+    let mut ambiguities_retained = 0usize;
+    for ambiguity in ambiguity_items
+        .into_iter()
+        .take(MAX_AMBIGUITIES_PER_OBSERVATION)
     {
-        let Some(expression) = clean_label(&ambiguity.expression) else {
-            continue;
-        };
+        if context_edges.len() >= MAX_CONTEXT_LINKS_PER_OBSERVATION {
+            break;
+        }
+        let expression = ambiguity_label(&ambiguity.expression);
         if !push_concept(
             &mut concepts,
             &mut concept_names,
             expression.clone(),
             confidence * 0.3,
-        ) {
+        ) && !concept_names.contains(&expression)
+        {
             continue;
         }
+
+        let (relation, confidence_scale) = match ambiguity.kind {
+            AmbiguityKind::Coreference => ("possible_refers_to", 0.25),
+            AmbiguityKind::CaseAttachment => ("possible_role", 0.22),
+            AmbiguityKind::Scope => ("possible_scope", 0.2),
+            AmbiguityKind::PredicateAttachment => ("possible_attachment", 0.2),
+            AmbiguityKind::Coordination => ("possible_coordination", 0.2),
+        };
+        let mut retained_any = false;
         for alternative in ambiguity.alternatives.iter().take(2) {
             let Some(candidate) = clean_label(alternative) else {
                 continue;
             };
             if candidate == expression
-                || !push_concept(
+                || (!push_concept(
                     &mut concepts,
                     &mut concept_names,
                     candidate.clone(),
-                    confidence * 0.25,
-                )
+                    confidence * confidence_scale,
+                ) && !concept_names.contains(&candidate))
             {
                 continue;
+            }
+            if context_edges.len() >= MAX_CONTEXT_LINKS_PER_OBSERVATION {
+                break;
             }
             context_edges.push((
                 expression.clone(),
                 candidate,
-                "possible_refers_to".into(),
-                confidence * 0.25,
+                relation.into(),
+                confidence * confidence_scale,
             ));
+            retained_any = true;
+        }
+        if retained_any {
+            ambiguities_retained += 1;
         }
     }
 
@@ -350,6 +378,7 @@ pub fn encode(analysis: &LinguaAnalysis, confidence: f32) -> OneShotEncoding {
             relations_encoded: relations.len(),
             context_links_encoded,
             unresolved_references_retained,
+            ambiguities_retained,
             single_exposure_retained: !concepts.is_empty() || !relations.is_empty(),
             independent_verification_required: true,
             evidence_confidence: confidence,
@@ -390,6 +419,19 @@ fn push_concept(
         confidence: confidence.clamp(0.0, 1.0),
     });
     true
+}
+
+fn ambiguity_label(value: &str) -> String {
+    if let Some(label) = clean_label(value) {
+        return label;
+    }
+    let excerpt: String = value.chars().take(24).collect();
+    let excerpt = excerpt.trim().to_lowercase();
+    let hash = fnv1a64(value.as_bytes()) as u32;
+    let suffix = format!("~{hash:08x}");
+    let maximum = 48usize.saturating_sub(suffix.len());
+    let excerpt: String = excerpt.chars().take(maximum).collect();
+    format!("{excerpt}{suffix}")
 }
 
 fn clean_label(value: &str) -> Option<String> {
@@ -642,6 +684,36 @@ mod tests {
             relation.relation == "corefers_to" && relation.from == "it" && relation.to == "aoi"
         }));
         assert!(encoded.report.context_links_encoded > 0);
+    }
+
+    #[test]
+    fn one_exposure_retains_non_coreference_ambiguity_candidates() {
+        let analysis = analyze("研究者は実験室で装置を使う。", &[]);
+        assert!(analysis
+            .ambiguities
+            .iter()
+            .any(|item| item.kind == AmbiguityKind::CaseAttachment));
+
+        let encoded = encode(&analysis, 0.9);
+        assert!(encoded.report.ambiguities_retained > 0);
+        assert!(encoded.relations.iter().any(|relation| {
+            relation.relation == "possible_role"
+                && relation.from.contains("実験室")
+        }));
+        assert!(encoded.concepts.len() <= MAX_CONCEPTS_PER_OBSERVATION);
+        assert!(encoded.relations.len() <= MAX_RELATIONS_PER_OBSERVATION);
+    }
+
+    #[test]
+    fn ambiguity_links_are_bounded_and_do_not_exceed_peCP_semantic_budget() {
+        let analysis = analyze(
+            "研究者は実験室で装置を使う。考えながら実装する。AまたはBを選択する。",
+            &[],
+        );
+        let encoded = encode(&analysis, 0.9);
+        assert!(encoded.report.ambiguities_retained <= MAX_AMBIGUITIES_PER_OBSERVATION);
+        assert!(encoded.report.context_links_encoded <= MAX_CONTEXT_LINKS_PER_OBSERVATION);
+        assert!(encoded.concepts.len() + encoded.relations.len() <= 28);
     }
 
     #[test]
