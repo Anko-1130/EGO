@@ -162,7 +162,36 @@ pub struct FramePolarityConflict {
 pub struct CognitiveTheorySnapshot {
     pub inference: TheorySnapshot,
     pub frame_conflicts: Vec<FramePolarityConflict>,
+    /// Induced rule candidates are hypotheses only; they are never auto-applied.
+    pub rule_hypotheses: Vec<RuleTheoryCandidate>,
+    pub rule_hypotheses_truncated: bool,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleHypothesisStatus {
+    Candidate,
+    Disputed,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuleTheoryCandidate {
+    pub relation: String,
+    pub rule_id: String,
+    /// Example form: R(x, y) AND R(y, z) => R(x, z).
+    pub formula: String,
+    pub status: RuleHypothesisStatus,
+    pub supporting_examples: usize,
+    pub independent_supports: usize,
+    pub supporting_confidence: f32,
+    pub support_evidence_ids: Vec<String>,
+    pub counterexamples: usize,
+    pub counterexample_evidence_ids: Vec<String>,
+}
+
+pub const MAX_RULE_INDUCTION_RELATIONS: usize = 2_048;
+pub const MAX_RULE_INDUCTION_STEPS: usize = 20_000;
+pub const MAX_RULE_HYPOTHESES: usize = 16;
+pub const MAX_RULE_HYPOTHESIS_EVIDENCE: usize = 16;
 
 pub fn infer(
     observed_facts: &[GroundFact],
@@ -379,10 +408,198 @@ pub fn construct_from_eab(
     let mut inference = infer(&facts, &rules, InferenceConfig::default())?;
     inference.truncated |= source_truncated;
     let frame_conflicts = detect_frame_polarity_conflicts(concepts);
+    let induction = hypothesize_transitive_rules(relations);
     Ok(CognitiveTheorySnapshot {
         inference,
         frame_conflicts,
+        rule_hypotheses: induction.candidates,
+        rule_hypotheses_truncated: induction.truncated,
     })
+}
+
+
+#[derive(Debug, Clone, PartialEq)]
+struct RuleInductionReport {
+    candidates: Vec<RuleTheoryCandidate>,
+    truncated: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct RulePatternEvidence {
+    support_examples: Vec<BTreeSet<String>>,
+    support_confidences: Vec<f32>,
+    counterexample_ids: BTreeSet<String>,
+    counterexamples: usize,
+}
+
+/// Propose (but never execute) transitivity rules from repeated, independent
+/// relation-chain evidence. A candidate needs two disjoint evidence sets;
+/// a single utterance cannot establish a general rule. Any observed negative
+/// closure marks the rule disputed, even if multiple positive examples exist.
+fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionReport {
+    let mut outgoing =
+        BTreeMap::<(String, String), Vec<(String, Vec<String>, f32)>>::new();
+    let mut positive_closures = BTreeSet::<(String, String, String)>::new();
+    let mut negative_closures = BTreeSet::<(String, String, String)>::new();
+    let mut truncated = relations.len() > MAX_RULE_INDUCTION_RELATIONS;
+    let mut considered = 0usize;
+
+    for relation in relations.iter().take(MAX_RULE_INDUCTION_RELATIONS) {
+        let (name, negative) = if let Some(name) = relation.relation.strip_prefix("not_") {
+            (name, true)
+        } else {
+            (relation.relation.as_str(), false)
+        };
+        if name.is_empty() || name.len() > 24 || name.chars().any(char::is_control) {
+            continue;
+        }
+        if matches!(name, "is_a" | "part_of" | "depends_on" | "requires") {
+            continue;
+        }
+        if negative {
+            negative_closures.insert((
+                name.to_owned(),
+                relation.from.clone(),
+                relation.to.clone(),
+            ));
+        } else {
+            positive_closures.insert((
+                name.to_owned(),
+                relation.from.clone(),
+                relation.to.clone(),
+            ));
+            outgoing
+                .entry((name.to_owned(), relation.from.clone()))
+                .or_default()
+                .push((
+                    relation.to.clone(),
+                    relation.evidence_ids.clone(),
+                    relation.mean_confidence.clamp(0.0, 1.0),
+                ));
+        }
+        considered += 1;
+        if considered >= MAX_RULE_INDUCTION_RELATIONS {
+            truncated |= relations.len() > considered;
+            break;
+        }
+    }
+
+    for edges in outgoing.values_mut() {
+        edges.sort_by(|left, right| left.0.cmp(&right.0));
+    }
+
+    let mut patterns = BTreeMap::<String, RulePatternEvidence>::new();
+    let mut steps = 0usize;
+    'outer: for ((relation, origin), first_edges) in &outgoing {
+        for (middle, first_evidence, first_confidence) in first_edges {
+            let Some(second_edges) = outgoing.get(&(relation.clone(), middle.clone())) else {
+                continue;
+            };
+            for (destination, second_evidence, second_confidence) in second_edges {
+                steps = steps.saturating_add(1);
+                if steps > MAX_RULE_INDUCTION_STEPS {
+                    truncated = true;
+                    break 'outer;
+                }
+                let positive_key = (relation.clone(), origin.clone(), destination.clone());
+                let negative_key = positive_key.clone();
+                let pattern = patterns.entry(relation.clone()).or_default();
+                if positive_closures.contains(&positive_key) {
+                    let mut evidence = BTreeSet::new();
+                    evidence.extend(first_evidence.iter().cloned());
+                    evidence.extend(second_evidence.iter().cloned());
+                    if let Some(direct) = outgoing
+                        .get(&(relation.clone(), origin.clone()))
+                        .and_then(|edges| edges.iter().find(|edge| edge.0 == *destination))
+                    {
+                        evidence.extend(direct.1.iter().cloned());
+                        if evidence.len() >= 2 {
+                            pattern.support_examples.push(evidence);
+                            pattern.support_confidences.push(
+                                first_confidence
+                                    .min(*second_confidence)
+                                    .min(direct.2),
+                            );
+                        }
+                    }
+                }
+                if negative_closures.contains(&negative_key) {
+                    pattern.counterexamples = pattern.counterexamples.saturating_add(1);
+                    for id in first_evidence
+                        .iter()
+                        .chain(second_evidence.iter())
+                    {
+                        pattern.counterexample_ids.insert(id.clone());
+                    }
+                    if let Some(negative_record) = relations.iter().find(|record| {
+                        record.relation == format!("not_{relation}")
+                            && record.from == *origin
+                            && record.to == *destination
+                    }) {
+                        pattern
+                            .counterexample_ids
+                            .extend(negative_record.evidence_ids.iter().cloned());
+                    }
+                }
+            }
+        }
+    }
+
+    let mut candidates = Vec::new();
+    for (relation, pattern) in patterns {
+        let mut seen = BTreeSet::new();
+        let mut independent_supports = 0usize;
+        let mut union_evidence = BTreeSet::new();
+        for sample in &pattern.support_examples {
+            if sample.is_empty() || sample.iter().any(|id| seen.contains(id)) {
+                continue;
+            }
+            independent_supports += 1;
+            seen.extend(sample.iter().cloned());
+            union_evidence.extend(sample.iter().cloned());
+        }
+        if independent_supports < 2 && pattern.counterexamples == 0 {
+            continue;
+        }
+        let mean_confidence = if pattern.support_confidences.is_empty() {
+            0.0
+        } else {
+            pattern.support_confidences.iter().sum::<f32>()
+                / pattern.support_confidences.len() as f32
+        };
+        let mut support_evidence_ids: Vec<String> = union_evidence.into_iter().collect();
+        support_evidence_ids.truncate(MAX_RULE_HYPOTHESIS_EVIDENCE);
+        let mut counterexample_evidence_ids: Vec<String> =
+            pattern.counterexample_ids.into_iter().collect();
+        counterexample_evidence_ids.truncate(MAX_RULE_HYPOTHESIS_EVIDENCE);
+        candidates.push(RuleTheoryCandidate {
+            relation: relation.clone(),
+            rule_id: format!("{relation}_transitivity_candidate"),
+            formula: format!(
+                "{relation}(x, y) AND {relation}(y, z) => {relation}(x, z)"
+            ),
+            status: if pattern.counterexamples > 0 {
+                RuleHypothesisStatus::Disputed
+            } else {
+                RuleHypothesisStatus::Candidate
+            },
+            supporting_examples: pattern.support_examples.len(),
+            independent_supports,
+            supporting_confidence: mean_confidence,
+            support_evidence_ids,
+            counterexamples: pattern.counterexamples,
+            counterexample_evidence_ids,
+        });
+        if candidates.len() > MAX_RULE_HYPOTHESES {
+            candidates.pop();
+            truncated = true;
+            break;
+        }
+    }
+    RuleInductionReport {
+        candidates,
+        truncated,
+    }
 }
 
 pub fn transitivity_rules() -> Vec<HornRule> {
