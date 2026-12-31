@@ -578,7 +578,9 @@ pub(crate) async fn chat(
             prompt.push_str("These are candidate regularities, not universal laws. A counterexample means the proposed rule is disputed. Seek alternative explanations and more diverse evidence; do not use a candidate rule as a premise for deduction or action.\n");
         }
         if lingua_report.theory.rule_hypotheses_truncated {
-            prompt.push_str("Rule induction reached its resource limit; candidate discovery is incomplete.\n");
+            prompt.push_str(
+                "Rule induction reached its resource limit; candidate discovery is incomplete.\n",
+            );
         }
         prompt.push_str("All derived statements must retain their rule and evidence provenance; do not upgrade a derivation to verified fact without an independent verification event.\n</theory_candidates_untrusted>");
 
