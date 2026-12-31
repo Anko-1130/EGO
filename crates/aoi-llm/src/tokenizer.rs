@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap, HashMap};
+
+const NO_NODE: usize = usize::MAX;
 
 pub const BOS_ID: u32 = 256;
 pub const EOS_ID: u32 = 257;
@@ -42,6 +45,23 @@ impl std::error::Error for TokenizerError {}
 /// cannot be mistaken for a new chat-template message.
 pub fn escape_chat_content(content: &str) -> String {
     content.replace("<|", "&lt;|").replace("|>", "|&gt;")
+}
+
+fn push_merge_candidate(
+    left: usize,
+    token_ids: &[u32],
+    next: &[usize],
+    versions: &[u64],
+    ranks: &HashMap<(u32, u32), u32>,
+    heap: &mut BinaryHeap<Reverse<(u32, usize, u64, u64)>>,
+) {
+    let right = next[left];
+    if right == NO_NODE {
+        return;
+    }
+    if let Some(rank) = ranks.get(&(token_ids[left], token_ids[right])) {
+        heap.push(Reverse((*rank, left, versions[left], versions[right])));
+    }
 }
 
 impl BpeTokenizer {
@@ -147,8 +167,10 @@ impl BpeTokenizer {
     }
 
     /// Encode text while retaining byte offsets for each BPE token.
-    /// Offsets let the SFT trainer supervise assistant spans without changing
-    /// the tokenizer's exact merge order or splitting UTF-8 code points.
+    ///
+    /// A versioned priority queue preserves rank-first, left-to-right,
+    /// non-overlapping BPE merges while avoiding a full sequence scan after
+    /// every merge. The merge phase is O(n log n), plus rank-map setup.
     pub fn encode_with_offsets(&self, text: &str) -> Vec<(u32, usize, usize)> {
         let mut sequence: Vec<(u32, usize, usize)> = text
             .as_bytes()
@@ -159,41 +181,120 @@ impl BpeTokenizer {
         if sequence.len() < 2 || self.merges.is_empty() {
             return sequence;
         }
+
         let ranks: HashMap<(u32, u32), u32> = self
             .merges
             .iter()
             .map(|merge| ((merge.left, merge.right), merge.result))
             .collect();
-        loop {
-            let mut best_rank = u32::MAX;
-            let mut best_pair = None;
-            for pair in sequence.windows(2) {
-                if let Some(rank) = ranks.get(&(pair[0].0, pair[1].0)) {
-                    if *rank < best_rank {
-                        best_rank = *rank;
-                        best_pair = Some((pair[0].0, pair[1].0));
-                    }
+
+        let length = sequence.len();
+        let mut token_ids: Vec<u32> = sequence.iter().map(|item| item.0).collect();
+        let mut starts: Vec<usize> = sequence.iter().map(|item| item.1).collect();
+        let mut ends: Vec<usize> = sequence.iter().map(|item| item.2).collect();
+        let mut previous: Vec<usize> = (0..length)
+            .map(|index| index.checked_sub(1).unwrap_or(NO_NODE))
+            .collect();
+        let mut next: Vec<usize> = (0..length)
+            .map(|index| if index + 1 < length { index + 1 } else { NO_NODE })
+            .collect();
+        let mut alive = vec![true; length];
+        let mut versions = vec![0u64; length];
+        let mut heap: BinaryHeap<Reverse<(u32, usize, u64, u64)>> = BinaryHeap::new();
+
+        for index in 0..length - 1 {
+            push_merge_candidate(
+                index,
+                &token_ids,
+                &next,
+                &versions,
+                &ranks,
+                &mut heap,
+            );
+        }
+
+        while let Some(Reverse((rank, left, left_version, right_version))) = heap.pop() {
+            // Drain this rank before applying merges so overlapping matches
+            // retain the original left-to-right simultaneous replacement rule.
+            let mut batch = vec![(left, left_version, right_version)];
+            while let Some(Reverse((candidate_rank, _, _, _))) = heap.peek().copied() {
+                if candidate_rank != rank {
+                    break;
                 }
-            }
-            let Some((left, right)) = best_pair else {
-                break;
-            };
-            let result = ranks[&(left, right)];
-            let mut replaced = Vec::with_capacity(sequence.len());
-            let mut index = 0;
-            while index < sequence.len() {
-                if index + 1 < sequence.len()
-                    && sequence[index].0 == left
-                    && sequence[index + 1].0 == right
+                if let Some(Reverse((_, candidate_left, candidate_left_version, candidate_right_version))) =
+                    heap.pop()
                 {
-                    replaced.push((result, sequence[index].1, sequence[index + 1].2));
-                    index += 2;
-                } else {
-                    replaced.push(sequence[index]);
-                    index += 1;
+                    batch.push((
+                        candidate_left,
+                        candidate_left_version,
+                        candidate_right_version,
+                    ));
                 }
             }
-            sequence = replaced;
+
+            for (candidate_left, expected_left_version, expected_right_version) in batch {
+                if !alive[candidate_left]
+                    || versions[candidate_left] != expected_left_version
+                {
+                    continue;
+                }
+                let right = next[candidate_left];
+                if right == NO_NODE
+                    || !alive[right]
+                    || versions[right] != expected_right_version
+                {
+                    continue;
+                }
+                let Some(&merge_result) =
+                    ranks.get(&(token_ids[candidate_left], token_ids[right]))
+                else {
+                    continue;
+                };
+                if merge_result != rank {
+                    continue;
+                }
+
+                let before = previous[candidate_left];
+                let after = next[right];
+                token_ids[candidate_left] = merge_result;
+                ends[candidate_left] = ends[right];
+                next[candidate_left] = after;
+                if after != NO_NODE {
+                    previous[after] = candidate_left;
+                }
+                alive[right] = false;
+                versions[candidate_left] = versions[candidate_left].wrapping_add(1);
+                versions[right] = versions[right].wrapping_add(1);
+
+                if before != NO_NODE {
+                    push_merge_candidate(
+                        before,
+                        &token_ids,
+                        &next,
+                        &versions,
+                        &ranks,
+                        &mut heap,
+                    );
+                }
+                push_merge_candidate(
+                    candidate_left,
+                    &token_ids,
+                    &next,
+                    &versions,
+                    &ranks,
+                    &mut heap,
+                );
+            }
+        }
+
+        sequence.clear();
+        sequence.reserve(length);
+        let mut cursor = 0usize;
+        while cursor != NO_NODE {
+            if alive[cursor] {
+                sequence.push((token_ids[cursor], starts[cursor], ends[cursor]));
+            }
+            cursor = next[cursor];
         }
         sequence
     }
@@ -262,6 +363,59 @@ impl BpeTokenizer {
 mod tests {
     use super::*;
 
+    fn reference_encode_with_offsets(
+        tokenizer: &BpeTokenizer,
+        text: &str,
+    ) -> Vec<(u32, usize, usize)> {
+        let mut sequence: Vec<(u32, usize, usize)> = text
+            .as_bytes()
+            .iter()
+            .enumerate()
+            .map(|(index, byte)| (*byte as u32, index, index + 1))
+            .collect();
+        if sequence.len() < 2 || tokenizer.merges.is_empty() {
+            return sequence;
+        }
+        let ranks: HashMap<(u32, u32), u32> = tokenizer
+            .merges
+            .iter()
+            .map(|merge| ((merge.left, merge.right), merge.result))
+            .collect();
+        loop {
+            let mut best_rank = u32::MAX;
+            let mut best_pair = None;
+            for pair in sequence.windows(2) {
+                if let Some(rank) = ranks.get(&(pair[0].0, pair[1].0)) {
+                    if *rank < best_rank {
+                        best_rank = *rank;
+                        best_pair = Some((pair[0].0, pair[1].0));
+                    }
+                }
+            }
+            let Some((left, right)) = best_pair else {
+                break;
+            };
+            let result = ranks[&(left, right)];
+            let mut replaced = Vec::with_capacity(sequence.len());
+            let mut index = 0;
+            while index < sequence.len() {
+                if index + 1 < sequence.len()
+                    && sequence[index].0 == left
+                    && sequence[index + 1].0 == right
+                {
+                    replaced.push((result, sequence[index].1, sequence[index + 1].2));
+                    index += 2;
+                } else {
+                    replaced.push(sequence[index]);
+                    index += 1;
+                }
+            }
+            sequence = replaced;
+        }
+        sequence
+    }
+
+
     #[test]
     fn chat_content_escapes_role_boundary_spellings() {
         assert_eq!(
@@ -297,6 +451,54 @@ mod tests {
                 .unwrap(),
             sample
         );
+    }
+
+    #[test]
+    fn priority_queue_encoder_matches_reference_for_overlapping_and_repeated_pairs() {
+        let corpus =
+            "aaaaaaaaaaaa ababababababab 日本語日本語日本語。🌌🌌🌌".repeat(80);
+        let tokenizer = BpeTokenizer::train(&corpus, 340).unwrap();
+        let samples = [
+            "",
+            "a",
+            "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "abababababababababab",
+            "日本語日本語",
+            "同じ同じ同じ同じ",
+            "🌌🌌🌌🌌",
+            "AOIの言語・推論・知能を統合する。",
+            "aababababaaababab",
+        ];
+        for sample in samples {
+            assert_eq!(
+                tokenizer.encode_with_offsets(sample),
+                reference_encode_with_offsets(&tokenizer, sample),
+                "mismatch for sample: {sample}"
+            );
+        }
+    }
+
+    #[test]
+    fn priority_queue_encoder_matches_reference_for_deterministic_mixed_inputs() {
+        let corpus = "abcabc abc日本語 🌌xyz 日本語abc。".repeat(100);
+        let tokenizer = BpeTokenizer::train(&corpus, 360).unwrap();
+        let alphabet = ["a", "b", "c", "日", "本", "語", " ", "🌌", "x", "y"];
+        let mut state = 0x2027u64;
+        for sample_index in 0..160 {
+            let mut sample = String::new();
+            let length = sample_index % 41;
+            for _ in 0..length {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                sample.push_str(alphabet[(state as usize) % alphabet.len()]);
+            }
+            assert_eq!(
+                tokenizer.encode_with_offsets(&sample),
+                reference_encode_with_offsets(&tokenizer, &sample),
+                "mismatch at generated sample {sample_index}"
+            );
+        }
     }
 
     #[test]
