@@ -598,7 +598,7 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
             relation: relation.clone(),
             rule_id: format!("{relation}_transitivity_candidate"),
             formula: format!("{relation}(x, y) AND {relation}(y, z) => {relation}(x, z)"),
-            status: if pattern.counterexamples > 0 {
+            status: if counterexamples > 0 {
                 RuleHypothesisStatus::Disputed
             } else {
                 RuleHypothesisStatus::Candidate
