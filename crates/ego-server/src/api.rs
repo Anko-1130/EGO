@@ -542,9 +542,9 @@ pub(crate) async fn chat(
         ));
         for hypothesis in knowledge.hypotheses.iter().take(8) {
             prompt.push_str(&format!(
-                "- status={:?}; domain={:?}; direction={:?}; confidence={:.3}; discovery_samples={}; verification_samples={}; support={:.3}; contradiction={:.3}; mean_absolute_error={:.3}; statement={:?}\n",
+                "- status={:?}; domain={}; direction={:?}; confidence={:.3}; discovery_samples={}; verification_samples={}; support={:.3}; contradiction={:.3}; mean_absolute_error={:.3}; statement={}\\n",
                 hypothesis.status,
-                hypothesis.domain_tag,
+                quote_prompt_untrusted(&hypothesis.domain_tag),
                 hypothesis.direction,
                 hypothesis.confidence,
                 hypothesis.discovery_samples,
@@ -552,25 +552,31 @@ pub(crate) async fn chat(
                 hypothesis.supporting_weight,
                 hypothesis.contradicting_weight,
                 hypothesis.mean_absolute_error,
-                hypothesis.statement
+                quote_prompt_untrusted(&hypothesis.statement)
             ));
         }
         for unresolved in knowledge.unresolved.iter().take(4) {
+            let domains = unresolved
+                .domain_tags
+                .iter()
+                .map(|domain| quote_prompt_untrusted(domain))
+                .collect::<Vec<_>>()
+                .join(", ");
             prompt.push_str(&format!(
-                "- unresolved event={:?}; domains={:?}; absolute_prediction_error={:.3}; evidence_weight={:.3}\n",
-                unresolved.event_id,
-                unresolved.domain_tags,
+                "- unresolved event={}; domains=[{}]; absolute_prediction_error={:.3}; evidence_weight={:.3}\\n",
+                quote_prompt_untrusted(&unresolved.event_id),
+                domains,
                 unresolved.absolute_error,
                 unresolved.evidence_weight
             ));
         }
         for recommendation in knowledge.recommendations.iter().take(4) {
             prompt.push_str(&format!(
-                "- epistemic_drive={:?}; priority={:.3}; confidence={:.3}; rationale={:?}\n",
+                "- epistemic_drive={:?}; priority={:.3}; confidence={:.3}; rationale={}\\n",
                 recommendation.drive,
                 recommendation.priority,
                 recommendation.confidence,
-                recommendation.rationale
+                quote_prompt_untrusted(&recommendation.rationale)
             ));
         }
         prompt.push_str("Treat candidate hypotheses as falsifiable correlations, not causal laws. Prefer testing, separating confounded variables, and preserving counterevidence over prematurely promoting a theory.\n</knowledge_index_untrusted>");
@@ -743,8 +749,14 @@ pub(crate) async fn update_memory_consent(
     }))
 }
 
+fn quote_prompt_untrusted(value: &str) -> String {
+    format!("{value:?}")
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+}
+
 fn format_theory_atom(atom: &Atom) -> String {
-    let predicate = format!("{:?}", atom.predicate);
+    let predicate = quote_prompt_untrusted(&atom.predicate);
     let arguments = atom
         .arguments
         .iter()
@@ -753,7 +765,7 @@ fn format_theory_atom(atom: &Atom) -> String {
                 Term::Constant(value) => value.clone(),
                 Term::Variable(value) => format!("?{value}"),
             };
-            format!("{value:?}")
+            quote_prompt_untrusted(&value)
         })
         .collect::<Vec<_>>()
         .join(", ");
