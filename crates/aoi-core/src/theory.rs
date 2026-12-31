@@ -317,18 +317,26 @@ pub fn construct_from_eab(
     concepts: &[ConceptRecord],
 ) -> Result<CognitiveTheorySnapshot, TheoryError> {
     let mut facts = Vec::new();
+    let mut source_truncated = false;
     for relation in relations {
-        let (predicate, negated) = match relation.relation.as_str() {
-            "is_a" => ("is_a", false),
-            "not_is_a" => ("is_a", true),
-            "part_of" => ("part_of", false),
-            "not_part_of" => ("part_of", true),
-            "depends_on" => ("depends_on", false),
-            "not_depends_on" => ("depends_on", true),
-            "requires" => ("requires", false),
-            "not_requires" => ("requires", true),
-            _ => continue,
+        let mapped = match relation.relation.as_str() {
+            "is_a" => Some(("is_a", false)),
+            "not_is_a" => Some(("is_a", true)),
+            "part_of" => Some(("part_of", false)),
+            "not_part_of" => Some(("part_of", true)),
+            "depends_on" => Some(("depends_on", false)),
+            "not_depends_on" => Some(("depends_on", true)),
+            "requires" => Some(("requires", false)),
+            "not_requires" => Some(("requires", true)),
+            _ => None,
         };
+        let Some((predicate, negated)) = mapped else {
+            continue;
+        };
+        if facts.len() >= MAX_DEFAULT_FACTS {
+            source_truncated = true;
+            break;
+        }
         facts.push(GroundFact::observed(
             Atom {
                 predicate: predicate.into(),
@@ -341,13 +349,11 @@ pub fn construct_from_eab(
             relation.mean_confidence.clamp(0.0, 1.0),
             relation.evidence_ids.clone(),
         ));
-        if facts.len() >= MAX_DEFAULT_FACTS {
-            break;
-        }
     }
 
     let rules = transitivity_rules();
-    let inference = infer(&facts, &rules, InferenceConfig::default())?;
+    let mut inference = infer(&facts, &rules, InferenceConfig::default())?;
+    inference.truncated |= source_truncated;
     let frame_conflicts = detect_frame_polarity_conflicts(concepts);
     Ok(CognitiveTheorySnapshot {
         inference,
