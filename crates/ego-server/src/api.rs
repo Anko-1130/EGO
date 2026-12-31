@@ -478,7 +478,7 @@ pub(crate) async fn chat(
         // verified. The theory view exposes only explicitly admitted rules.
         prompt.push_str("\n\nAOI ONE-SHOT LEARNING REPORT (untrusted candidate encoding):\n");
         prompt.push_str(&format!(
-            "mode={:?}; retained_frames={}; deferred_frames={}; concepts={}; relations={}; context_links={}; unresolved_references={}; retained_after_one_exposure={}; independent_verification_required={}\n",
+            "mode={:?}; retained_frames={}; deferred_frames={}; concepts={}; relations={}; context_links={}; unresolved_references={}; ambiguities_retained={}; retained_after_one_exposure={}; independent_verification_required={}\n",
             lingua_report.one_shot.mode,
             lingua_report.one_shot.retained_frames,
             lingua_report.one_shot.deferred_frames,
@@ -486,6 +486,7 @@ pub(crate) async fn chat(
             lingua_report.one_shot.relations_encoded,
             lingua_report.one_shot.context_links_encoded,
             lingua_report.one_shot.unresolved_references_retained,
+            lingua_report.one_shot.ambiguities_retained,
             lingua_report.one_shot.single_exposure_retained,
             lingua_report.one_shot.independent_verification_required
         ));
