@@ -1,9 +1,9 @@
 use aoi_llm::{
     analysis_prompt as native_analysis_prompt, assess_task, check_entailment,
-    planning_prompt as native_planning_prompt, synthesis_prompt as native_synthesis_prompt,
-    prove_polynomial_identity, solve_finite_constraints, solve_linear_equation, verify_proof,
-    EntailmentStatus, FiniteExpr, FiniteValue, ProofFormula, ProofNode, Proposition,
-    ReasoningMode as NativeReasoningMode, LinearEquationStatus, MAX_FINITE_SEARCH_STATES,
+    planning_prompt as native_planning_prompt, prove_polynomial_identity, solve_finite_constraints,
+    solve_linear_equation, synthesis_prompt as native_synthesis_prompt, verify_proof,
+    EntailmentStatus, FiniteExpr, FiniteValue, LinearEquationStatus, ProofFormula, ProofNode,
+    Proposition, ReasoningMode as NativeReasoningMode, MAX_FINITE_SEARCH_STATES,
     MAX_LOGIC_PREMISES, MAX_PROOF_ASSUMPTIONS,
 };
 use serde::{Deserialize, Serialize};
@@ -269,7 +269,8 @@ pub async fn generate(
         .filter(|result| result.status != "rejected")
         .count()
         .min(u8::MAX as usize) as u8;
-    let formal_operations_rejected = formal_operation_count.saturating_sub(formal_operations_succeeded);
+    let formal_operations_rejected =
+        formal_operation_count.saturating_sub(formal_operations_succeeded);
     let plan_json = serde_json::to_string(&plan).unwrap_or_else(|_| "{}".into());
 
     let primary_prompt = format!(
@@ -758,7 +759,12 @@ fn parse_plan(raw: &str) -> Option<TaskPlan> {
                         serde_json::to_value(result).ok(),
                         None,
                     ),
-                    Err(error) => ("polynomial_identity", "rejected", None, Some(error.to_string())),
+                    Err(error) => (
+                        "polynomial_identity",
+                        "rejected",
+                        None,
+                        Some(error.to_string()),
+                    ),
                 }
             }
             FormalOperation::LinearEquation { equation, .. } => {
@@ -769,19 +775,47 @@ fn parse_plan(raw: &str) -> Option<TaskPlan> {
                             LinearEquationStatus::Identity => "identity",
                             LinearEquationStatus::NoSolution => "no_solution",
                         };
-                        ("linear_equation", status, serde_json::to_value(result).ok(), None)
+                        (
+                            "linear_equation",
+                            status,
+                            serde_json::to_value(result).ok(),
+                            None,
+                        )
                     }
-                    Err(error) => ("linear_equation", "rejected", None, Some(error.to_string())),
+                    Err(error) => (
+                        "linear_equation",
+                        "rejected",
+                        None,
+                        Some(error.to_string()),
+                    ),
                 }
             }
-            FormalOperation::FiniteConstraints { domains, constraints, .. } => {
+            FormalOperation::FiniteConstraints {
+                domains,
+                constraints,
+                ..
+            } => {
                 let budget = MAX_FINITE_SEARCH_STATES.min(100_000);
                 match solve_finite_constraints(domains, constraints, budget) {
                     Ok(result) => {
-                        let status = if result.solution_count == 0 { "no_solution" } else { "solved" };
-                        ("finite_constraints", status, serde_json::to_value(result).ok(), None)
+                        let status = if result.solution_count == 0 {
+                            "no_solution"
+                        } else {
+                            "solved"
+                        };
+                        (
+                            "finite_constraints",
+                            status,
+                            serde_json::to_value(result).ok(),
+                            None,
+                        )
                     }
-                    Err(error) => ("finite_constraints", "rejected", None, Some(error.to_string())),
+                    Err(error) => (
+                        "finite_constraints",
+                        "rejected",
+                        None,
+                        Some(error.to_string()),
+                    ),
                 }
             }
         };
@@ -1186,5 +1220,4 @@ mod tests {
         assert_eq!(plan.formal_operation_results[0].status, "rejected");
         assert_eq!(plan.formal_operation_results[1].status, "rejected");
     }
-
 }
