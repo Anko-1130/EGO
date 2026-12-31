@@ -3,6 +3,7 @@
 //! causal Transformer decoder, AdamW trainer, checkpoint format and reasoning helpers.
 
 mod checkpoint;
+mod formal;
 mod logic;
 mod model;
 mod reasoning;
@@ -15,6 +16,12 @@ pub use aoi_quantum::{AnnealingConfig, IsingModel, QuboError, QuboModel, QuboSol
 pub use checkpoint::{
     load_checkpoint, load_compact_checkpoint, load_inference_checkpoint, load_quantized_checkpoint,
     save_checkpoint, save_compact_checkpoint, save_quantized_checkpoint, CheckpointError,
+};
+pub use formal::{
+    prove_polynomial_identity, solve_finite_constraints, solve_linear_equation, verify_proof,
+    FiniteConstraintResult, FiniteExpr, FiniteValue, FormalError, LinearEquationResult,
+    LinearEquationStatus, PolynomialIdentityResult, ProofFormula, ProofNode, ProofTraceEntry,
+    ProofVerification, QuantifierDomain,
 };
 pub use logic::{
     check_entailment, check_tautology, EntailmentResult, EntailmentStatus, LogicError, Proposition,
