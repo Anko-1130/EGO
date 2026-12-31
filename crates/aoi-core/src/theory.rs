@@ -426,145 +426,182 @@ struct RulePatternEvidence {
     counterexample_keys: BTreeSet<(String, String)>,
 }
 
-/// Propose (but never execute) transitivity rules from repeated, independent
-/// relation-chain evidence. A candidate needs two disjoint evidence sets;
-/// a single utterance cannot establish a general rule. Any observed negative
-/// closure marks the rule disputed, even if multiple positive examples exist.
+/// Propose (but never execute) relation-composition rules from repeated,
+/// independently evidenced paths. A pattern may combine different predicates:
+///
+/// `R1(x, y) AND R2(y, z) => R3(x, z)`.
+///
+/// Every edge in a supporting path must have non-empty, pairwise-disjoint
+/// PECP event IDs. Two complete examples must also be disjoint. This is a
+/// provenance-based independence proxy, not a statistical independence proof.
+/// Observed counterexamples dispute a candidate but never become executable
+/// rules. An induction budget bounds path and closure enumeration.
 fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionReport {
-    let mut outgoing = BTreeMap::<(String, String), Vec<(String, Vec<String>, f32)>>::new();
-    let mut positive_closures = BTreeSet::<(String, String, String)>::new();
-    let mut negative_closures = BTreeMap::<(String, String, String), BTreeSet<String>>::new();
+    type Edge = (String, Vec<String>, f32);
+    type ClosingEdge = (String, bool, Vec<String>, f32);
+
+    const INTERNAL_RELATIONS: &[&str] = &[
+        "pr", "tp", "ag", "th", "go", "sr", "lc", "in", "at", "ot",
+    ];
+
+    let mut outgoing = BTreeMap::<(String, String), Vec<Edge>>::new();
+    let mut outgoing_by_source =
+        BTreeMap::<String, Vec<(String, String, Vec<String>, f32)>>::new();
+    let mut closing_by_pair = BTreeMap::<(String, String), Vec<ClosingEdge>>::new();
     let mut truncated = relations.len() > MAX_RULE_INDUCTION_RELATIONS;
-    let mut considered = 0usize;
 
     for relation in relations.iter().take(MAX_RULE_INDUCTION_RELATIONS) {
-        let (name, negative) = if let Some(name) = relation.relation.strip_prefix("not_") {
-            (name, true)
-        } else {
-            (relation.relation.as_str(), false)
-        };
-        if name.is_empty() || name.len() > 24 || name.chars().any(char::is_control) {
+        let (name, negative) = relation
+            .relation
+            .strip_prefix("not_")
+            .map_or((relation.relation.as_str(), false), |name| (name, true));
+        if name.is_empty()
+            || name.len() > 24
+            || name.chars().any(char::is_control)
+            || INTERNAL_RELATIONS.contains(&name)
+        {
             continue;
         }
-        if matches!(
-            name,
-            "is_a"
-                | "part_of"
-                | "depends_on"
-                | "requires"
-                | "pr"
-                | "tp"
-                | "ag"
-                | "th"
-                | "go"
-                | "sr"
-                | "lc"
-                | "in"
-                | "at"
-                | "ot"
-        ) {
-            continue;
-        }
-        if negative {
-            negative_closures
-                .entry((name.to_owned(), relation.from.clone(), relation.to.clone()))
-                .or_default()
-                .extend(relation.evidence_ids.iter().cloned());
-        } else {
-            positive_closures.insert((name.to_owned(), relation.from.clone(), relation.to.clone()));
+
+        let confidence = relation.mean_confidence.clamp(0.0, 1.0);
+        closing_by_pair
+            .entry((relation.from.clone(), relation.to.clone()))
+            .or_default()
+            .push((name.to_owned(), negative, relation.evidence_ids.clone(), confidence));
+
+        if !negative {
             outgoing
                 .entry((name.to_owned(), relation.from.clone()))
                 .or_default()
                 .push((
                     relation.to.clone(),
                     relation.evidence_ids.clone(),
-                    relation.mean_confidence.clamp(0.0, 1.0),
+                    confidence,
                 ));
-        }
-        considered += 1;
-        if considered >= MAX_RULE_INDUCTION_RELATIONS {
-            truncated |= relations.len() > considered;
-            break;
+            outgoing_by_source
+                .entry(relation.from.clone())
+                .or_default()
+                .push((
+                    name.to_owned(),
+                    relation.to.clone(),
+                    relation.evidence_ids.clone(),
+                    confidence,
+                ));
         }
     }
 
     for edges in outgoing.values_mut() {
         edges.sort_by(|left, right| left.0.cmp(&right.0));
     }
+    for edges in outgoing_by_source.values_mut() {
+        edges.sort_by(|left, right| {
+            left.0
+                .cmp(&right.0)
+                .then_with(|| left.1.cmp(&right.1))
+        });
+    }
+    for edges in closing_by_pair.values_mut() {
+        edges.sort_by(|left, right| {
+            left.0
+                .cmp(&right.0)
+                .then_with(|| left.1.cmp(&right.1))
+        });
+    }
 
-    let mut patterns = BTreeMap::<String, RulePatternEvidence>::new();
+    let mut patterns =
+        BTreeMap::<(String, String, String), RulePatternEvidence>::new();
     let mut steps = 0usize;
-    'outer: for ((relation, origin), first_edges) in &outgoing {
+    'outer: for ((first_relation, origin), first_edges) in &outgoing {
         for (middle, first_evidence, first_confidence) in first_edges {
-            let Some(second_edges) = outgoing.get(&(relation.clone(), middle.clone())) else {
+            let Some(second_edges) = outgoing_by_source.get(middle) else {
                 continue;
             };
-            for (destination, second_evidence, second_confidence) in second_edges {
-                steps = steps.saturating_add(1);
-                if steps > MAX_RULE_INDUCTION_STEPS {
-                    truncated = true;
-                    break 'outer;
-                }
-                let positive_key = (relation.clone(), origin.clone(), destination.clone());
-                let negative_key = positive_key.clone();
-                let pattern = patterns.entry(relation.clone()).or_default();
-                if positive_closures.contains(&positive_key) {
+            for (second_relation, destination, second_evidence, second_confidence) in second_edges {
+                let Some(closing_edges) =
+                    closing_by_pair.get(&(origin.clone(), destination.clone()))
+                else {
+                    continue;
+                };
+
+                for (conclusion_relation, negative, closing_evidence, closing_confidence) in
+                    closing_edges
+                {
+                    steps = steps.saturating_add(1);
+                    if steps > MAX_RULE_INDUCTION_STEPS {
+                        truncated = true;
+                        break 'outer;
+                    }
+
+                    // Known transitivity is already explicitly represented by
+                    // the executable rule set; do not rediscover it as novel.
+                    if first_relation == second_relation
+                        && second_relation == conclusion_relation
+                        && matches!(
+                            first_relation.as_str(),
+                            "is_a" | "part_of" | "depends_on" | "requires"
+                        )
+                    {
+                        continue;
+                    }
+
+                    let key = (
+                        first_relation.clone(),
+                        second_relation.clone(),
+                        conclusion_relation.clone(),
+                    );
+                    let pattern = patterns.entry(key).or_default();
+                    if *negative {
+                        pattern
+                            .counterexample_keys
+                            .insert((origin.clone(), destination.clone()));
+                        pattern
+                            .counterexample_ids
+                            .extend(first_evidence.iter().cloned());
+                        pattern
+                            .counterexample_ids
+                            .extend(second_evidence.iter().cloned());
+                        pattern
+                            .counterexample_ids
+                            .extend(closing_evidence.iter().cloned());
+                        continue;
+                    }
+
+                    // The same event can describe several edges in one
+                    // sentence. Such a path is one observation, not independent
+                    // support for a general rule.
+                    let first_ids: BTreeSet<&str> =
+                        first_evidence.iter().map(String::as_str).collect();
+                    let second_ids: BTreeSet<&str> =
+                        second_evidence.iter().map(String::as_str).collect();
+                    let closing_ids: BTreeSet<&str> =
+                        closing_evidence.iter().map(String::as_str).collect();
+                    let independent_edges = !first_ids.is_empty()
+                        && !second_ids.is_empty()
+                        && !closing_ids.is_empty()
+                        && first_ids.is_disjoint(&second_ids)
+                        && first_ids.is_disjoint(&closing_ids)
+                        && second_ids.is_disjoint(&closing_ids);
+                    if !independent_edges {
+                        continue;
+                    }
+
                     let mut evidence = BTreeSet::new();
                     evidence.extend(first_evidence.iter().cloned());
                     evidence.extend(second_evidence.iter().cloned());
-                    if let Some(direct) = outgoing
-                        .get(&(relation.clone(), origin.clone()))
-                        .and_then(|edges| {
-                            edges
-                                .iter()
-                                .find(|edge| edge.0.as_str() == destination.as_str())
-                        })
-                    {
-                        // Each edge must have its own event provenance. If the
-                        // same PECP event supplied multiple edges, this is one
-                        // observation, not independent replication.
-                        let direct_evidence = &direct.1;
-                        let first_ids: BTreeSet<&str> =
-                            first_evidence.iter().map(String::as_str).collect();
-                        let second_ids: BTreeSet<&str> =
-                            second_evidence.iter().map(String::as_str).collect();
-                        let direct_ids: BTreeSet<&str> =
-                            direct_evidence.iter().map(String::as_str).collect();
-                        let disjoint_edges = !first_ids.is_empty()
-                            && !second_ids.is_empty()
-                            && !direct_ids.is_empty()
-                            && first_ids.is_disjoint(&second_ids)
-                            && first_ids.is_disjoint(&direct_ids)
-                            && second_ids.is_disjoint(&direct_ids);
-                        if disjoint_edges {
-                            evidence.extend(direct_evidence.iter().cloned());
-                            pattern.support_examples.push(evidence);
-                            pattern
-                                .support_confidences
-                                .push(first_confidence.min(*second_confidence).min(direct.2));
-                        }
-                    }
-                }
-                if let Some(negative_evidence) = negative_closures.get(&negative_key) {
-                    pattern
-                        .counterexample_keys
-                        .insert((origin.clone(), destination.clone()));
-                    pattern
-                        .counterexample_ids
-                        .extend(first_evidence.iter().cloned());
-                    pattern
-                        .counterexample_ids
-                        .extend(second_evidence.iter().cloned());
-                    pattern
-                        .counterexample_ids
-                        .extend(negative_evidence.iter().cloned());
+                    evidence.extend(closing_evidence.iter().cloned());
+                    pattern.support_examples.push(evidence);
+                    pattern.support_confidences.push(
+                        first_confidence
+                            .min(*second_confidence)
+                            .min(*closing_confidence),
+                    );
                 }
             }
         }
     }
 
     let mut candidates = Vec::new();
-    for (relation, pattern) in patterns {
+    for ((first_relation, second_relation, conclusion_relation), pattern) in patterns {
         let mut seen = BTreeSet::new();
         let mut independent_supports = 0usize;
         let mut independent_confidences = Vec::new();
@@ -580,12 +617,21 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
                 independent_confidences.push(*confidence);
             }
         }
+
         let counterexamples = pattern.counterexample_keys.len();
-        // A negative closure can dispute an observed candidate, but cannot
-        // invent a candidate by itself when no positive chain example exists.
+        // A negative closure may dispute an observed composition, but cannot
+        // create a candidate without at least one positive supporting path.
         if independent_supports == 0 || (independent_supports < 2 && counterexamples == 0) {
             continue;
         }
+
+        let relation_label = if first_relation == second_relation
+            && second_relation == conclusion_relation
+        {
+            first_relation.clone()
+        } else {
+            format!("{first_relation} + {second_relation} => {conclusion_relation}")
+        };
         let mean_confidence = if independent_confidences.is_empty() {
             0.0
         } else {
@@ -596,10 +642,15 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
         let mut counterexample_evidence_ids: Vec<String> =
             pattern.counterexample_ids.into_iter().collect();
         counterexample_evidence_ids.truncate(MAX_RULE_HYPOTHESIS_EVIDENCE);
+
         candidates.push(RuleTheoryCandidate {
-            relation: relation.clone(),
-            rule_id: format!("{relation}_transitivity_candidate"),
-            formula: format!("{relation}(x, y) AND {relation}(y, z) => {relation}(x, z)"),
+            relation: relation_label,
+            rule_id: format!(
+                "{first_relation}_then_{second_relation}_implies_{conclusion_relation}_candidate"
+            ),
+            formula: format!(
+                "{first_relation}(x, y) AND {second_relation}(y, z) => {conclusion_relation}(x, z)"
+            ),
             status: if counterexamples > 0 {
                 RuleHypothesisStatus::Disputed
             } else {
@@ -618,6 +669,7 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
             break;
         }
     }
+
     RuleInductionReport {
         candidates,
         truncated,
