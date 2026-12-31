@@ -8,13 +8,14 @@ use std::collections::BTreeSet;
 
 use crate::eab::{ConceptEvidence, RelationEvidence};
 use crate::lingua::{
-    LinguaAnalysis, Modality, PartOfSpeech, Polarity, RoleArgument, SemanticFrame, SemanticRole,
+    AmbiguityKind, LinguaAnalysis, Modality, PartOfSpeech, Polarity, RoleArgument, SemanticFrame,
+    SemanticRole,
 };
 
-const MAX_FRAMES_PER_OBSERVATION: usize = 2;
-const MAX_ARGUMENTS_PER_FRAME: usize = 2;
-const MAX_CONCEPTS_PER_OBSERVATION: usize = 10;
-const MAX_RELATIONS_PER_OBSERVATION: usize = 10;
+const MAX_FRAMES_PER_OBSERVATION: usize = 3;
+const MAX_ARGUMENTS_PER_FRAME: usize = 3;
+const MAX_CONCEPTS_PER_OBSERVATION: usize = 15;
+const MAX_RELATIONS_PER_OBSERVATION: usize = 14;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OneShotEncodingMode {
@@ -31,6 +32,8 @@ pub struct OneShotLearningReport {
     pub deferred_frames: usize,
     pub concepts_encoded: usize,
     pub relations_encoded: usize,
+    pub context_links_encoded: usize,
+    pub unresolved_references_retained: usize,
     pub single_exposure_retained: bool,
     /// True means that the encoding remains a candidate, not independently
     /// verified knowledge. A single statement never receives trusted status.
@@ -57,6 +60,8 @@ pub fn encode(analysis: &LinguaAnalysis, confidence: f32) -> OneShotEncoding {
     let mut concepts = Vec::with_capacity(MAX_CONCEPTS_PER_OBSERVATION);
     let mut concept_names = BTreeSet::new();
     let mut frame_edges: Vec<(String, String, String, f32)> = Vec::new();
+    let mut frame_ids = Vec::new();
+    let mut context_edges: Vec<(String, String, String, f32)> = Vec::new();
     let mut semantic_frames = 0usize;
     let mut taxonomy_claims: Vec<(String, String, String, f32)> = Vec::new();
 
@@ -66,6 +71,7 @@ pub fn encode(analysis: &LinguaAnalysis, confidence: f32) -> OneShotEncoding {
         };
         let frame_id = frame_anchor(frame);
         let frame_confidence = frame_confidence(frame, confidence);
+        frame_ids.push(frame_id.clone());
 
         if !push_concept(
             &mut concepts,
@@ -167,6 +173,92 @@ pub fn encode(analysis: &LinguaAnalysis, confidence: f32) -> OneShotEncoding {
         semantic_frames += 1;
     }
 
+    // Preserve resolved discourse links as evidence, while retaining unresolved
+    // coreference alternatives as low-confidence candidates instead of guesses.
+    let mut unresolved_references_retained = 0usize;
+    for reference in &analysis.references {
+        if !reference.resolved {
+            unresolved_references_retained += 1;
+            continue;
+        }
+        let (Some(expression), Some(antecedent)) = (
+            clean_label(&reference.expression),
+            clean_label(&reference.antecedent),
+        ) else {
+            continue;
+        };
+        if expression == antecedent {
+            continue;
+        }
+        if push_concept(
+            &mut concepts,
+            &mut concept_names,
+            expression.clone(),
+            confidence * 0.55,
+        ) && push_concept(
+            &mut concepts,
+            &mut concept_names,
+            antecedent.clone(),
+            confidence * 0.7,
+        ) {
+            context_edges.push((
+                expression,
+                antecedent,
+                "corefers_to".into(),
+                confidence * 0.65,
+            ));
+        }
+    }
+
+    for ambiguity in analysis
+        .ambiguities
+        .iter()
+        .filter(|item| item.kind == AmbiguityKind::Coreference)
+        .take(4)
+    {
+        let Some(expression) = clean_label(&ambiguity.expression) else {
+            continue;
+        };
+        if !push_concept(
+            &mut concepts,
+            &mut concept_names,
+            expression.clone(),
+            confidence * 0.3,
+        ) {
+            continue;
+        }
+        for alternative in ambiguity.alternatives.iter().take(2) {
+            let Some(candidate) = clean_label(alternative) else {
+                continue;
+            };
+            if candidate == expression
+                || !push_concept(
+                    &mut concepts,
+                    &mut concept_names,
+                    candidate.clone(),
+                    confidence * 0.25,
+                )
+            {
+                continue;
+            }
+            context_edges.push((
+                expression.clone(),
+                candidate,
+                "possible_refers_to".into(),
+                confidence * 0.25,
+            ));
+        }
+    }
+
+    for pair in frame_ids.windows(2) {
+        context_edges.push((
+            pair[0].clone(),
+            pair[1].clone(),
+            "next_clause".into(),
+            confidence * 0.5,
+        ));
+    }
+
     // Keep useful lexical material even when parsing produced no complete
     // frame. It is still a remembered observation, but it is not a proposition.
     if concepts.len() < MAX_CONCEPTS_PER_OBSERVATION {
@@ -201,7 +293,7 @@ pub fn encode(analysis: &LinguaAnalysis, confidence: f32) -> OneShotEncoding {
 
     let mut relations = Vec::with_capacity(MAX_RELATIONS_PER_OBSERVATION);
     let mut seen_relations = BTreeSet::new();
-    let mut add_relation = |from: String, to: String, relation: String, weight: f32| {
+    let mut add_relation = |from: String, to: String, relation: String, weight: f32| -> bool {
         if relations.len() >= MAX_RELATIONS_PER_OBSERVATION
             || 17usize
                 .saturating_add(from.len())
@@ -212,7 +304,7 @@ pub fn encode(analysis: &LinguaAnalysis, confidence: f32) -> OneShotEncoding {
             || !concept_names.contains(&to)
             || !seen_relations.insert((from.clone(), relation.clone(), to.clone()))
         {
-            return;
+            return false;
         }
         relations.push(RelationEvidence {
             from,
@@ -220,6 +312,7 @@ pub fn encode(analysis: &LinguaAnalysis, confidence: f32) -> OneShotEncoding {
             to,
             confidence: weight.clamp(0.0, 1.0),
         });
+        true
     };
 
     for (frame, predicate, relation, weight) in frame_edges {
@@ -227,6 +320,12 @@ pub fn encode(analysis: &LinguaAnalysis, confidence: f32) -> OneShotEncoding {
     }
     for (subject, class, relation, weight) in taxonomy_claims {
         add_relation(subject, class, relation, weight);
+    }
+    let mut context_links_encoded = 0usize;
+    for (from, to, relation, weight) in context_edges {
+        if add_relation(from, to, relation, weight) {
+            context_links_encoded += 1;
+        }
     }
 
     let mode = if semantic_frames > 0 {
@@ -246,6 +345,8 @@ pub fn encode(analysis: &LinguaAnalysis, confidence: f32) -> OneShotEncoding {
             deferred_frames,
             concepts_encoded: concepts.len(),
             relations_encoded: relations.len(),
+            context_links_encoded,
+            unresolved_references_retained,
             single_exposure_retained: !concepts.is_empty() || !relations.is_empty(),
             independent_verification_required: true,
             evidence_confidence: confidence,
@@ -261,8 +362,7 @@ fn push_concept(
     name: String,
     confidence: f32,
 ) -> bool {
-    if concepts.len() >= MAX_CONCEPTS_PER_OBSERVATION
-        || name.is_empty()
+    if name.is_empty()
         || name.len() > 48
         || name.chars().any(char::is_control)
         || name
@@ -272,12 +372,16 @@ fn push_concept(
     {
         return false;
     }
-    if !names.insert(name.clone()) {
+    if names.contains(&name) {
         if let Some(existing) = concepts.iter_mut().find(|item| item.name == name) {
             existing.confidence = existing.confidence.max(confidence.clamp(0.0, 1.0));
         }
         return true;
     }
+    if concepts.len() >= MAX_CONCEPTS_PER_OBSERVATION {
+        return false;
+    }
+    names.insert(name.clone());
     concepts.push(ConceptEvidence {
         name,
         confidence: confidence.clamp(0.0, 1.0),
@@ -505,6 +609,38 @@ mod tests {
         assert_eq!(encoded.report.mode, OneShotEncodingMode::LexicalFallback);
         assert_eq!(encoded.concepts[0].name, "novelterm");
         assert!(encoded.report.independent_verification_required);
+    }
+
+    #[test]
+    fn one_exposure_retains_multiple_semantic_frames_within_the_journal_budget() {
+        let analysis = analyze(
+            "A parser is a type of language component. A parser learns grammar. A parser produces syntax trees.",
+            &[],
+        );
+        let encoded = encode(&analysis, 0.9);
+
+        assert_eq!(encoded.report.retained_frames, 3);
+        assert!(encoded.report.single_exposure_retained);
+        assert!(encoded.concepts.len() <= MAX_CONCEPTS_PER_OBSERVATION);
+        assert!(encoded.relations.len() <= MAX_RELATIONS_PER_OBSERVATION);
+        assert!(encoded.concepts.len() + encoded.relations.len() <= 29);
+    }
+
+    #[test]
+    fn resolved_coreference_is_retained_as_a_provenance_link() {
+        let history = vec!["user: AOI is a system.".to_owned()];
+        let analysis = analyze("It learns grammar.", &history);
+        assert!(analysis.references.iter().any(|reference| {
+            reference.resolved && reference.expression.eq_ignore_ascii_case("It")
+        }));
+
+        let encoded = encode(&analysis, 0.9);
+        assert!(encoded.relations.iter().any(|relation| {
+            relation.relation == "corefers_to"
+                && relation.from == "it"
+                && relation.to == "aoi"
+        }));
+        assert!(encoded.report.context_links_encoded > 0);
     }
 
     #[test]
