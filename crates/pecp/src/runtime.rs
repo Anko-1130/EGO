@@ -156,6 +156,14 @@ where
         plan.validate()
             .map_err(|_| GateError::InvalidRequestEncoding)?;
 
+        // The gateway's in-memory replay set protects one process lifetime.
+        // Consult the durable PECP journal too, so a new runtime/gateway cannot
+        // repeat an operation whose execution experience was already committed.
+        let journal_event_id = format!("execution/{}", request.operation_id);
+        if self.cognitive.contains_event_id(&journal_event_id) {
+            return Err(GateError::DuplicateOperation);
+        }
+
         // The gate is the only route to the executor. A denial means no
         // execution has happened and therefore no execution memory is written.
         let execution = self.execution.execute(request)?;
@@ -399,6 +407,101 @@ mod tests {
         ));
         assert_eq!(runtime.record_count(), 1);
         assert!(runtime.verify_memory().is_ok());
+    }
+
+    #[test]
+    fn persisted_operation_id_is_rejected_before_executor_after_runtime_restart() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        struct CountingExecutor(Arc<AtomicUsize>);
+
+        impl Executor for CountingExecutor {
+            type Output = &'static str;
+
+            fn execute(
+                &mut self,
+                _operation: crate::executor::AuthorizedOperation,
+            ) -> Result<ExecutionReport<Self::Output>, crate::executor::ExecutorError> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(ExecutionReport {
+                    output: "result",
+                    feedback: ExecutionFeedback {
+                        actual_outcome_valence: 0.8,
+                        actual_risk: 0.05,
+                        novelty: 0.8,
+                        information_gain: 0.9,
+                        progress: 0.8,
+                        obstruction: 0.1,
+                        uncertainty: 0.2,
+                        repeated_failure: 0.0,
+                        outcome_confidence: 0.95,
+                        verified: true,
+                        continued_after_obstruction: false,
+                        replanned: false,
+                    },
+                })
+            }
+        }
+
+        let path = std::env::temp_dir().join(format!(
+            "pecp-operation-replay-{}-{}.jsonl",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let request = ExecutionRequest {
+            operation_id: "op-persisted-replay".into(),
+            resource_id: "public-doc".into(),
+            action: OperationAction::Read,
+            reversible: true,
+            initiator: ExecutionInitiator::AutonomousDrive(pathos::DriveKind::Explore),
+        };
+
+        {
+            let core = PecpCore::open_file(&path, 100).unwrap();
+            let mut runtime = PecpRuntime::new(
+                core,
+                TestAuthority {
+                    approved: true,
+                    scope: ResourceScope::Public,
+                },
+                TestExecutor,
+                FixedClock(10),
+                100,
+            )
+            .unwrap();
+            let result = runtime.execute_and_learn(request.clone(), plan()).unwrap();
+            assert!(matches!(
+                result.learning,
+                Ok(ExperienceProcessResult::Applied { .. })
+            ));
+            assert_eq!(runtime.record_count(), 1);
+        }
+
+        let core = PecpCore::open_file(&path, 100).unwrap();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let mut runtime = PecpRuntime::new(
+            core,
+            TestAuthority {
+                approved: true,
+                scope: ResourceScope::Public,
+            },
+            CountingExecutor(Arc::clone(&attempts)),
+            FixedClock(11),
+            100,
+        )
+        .unwrap();
+        let error = runtime.execute_and_learn(request, plan()).err();
+
+        assert_eq!(error, Some(GateError::DuplicateOperation));
+        assert_eq!(attempts.load(Ordering::Relaxed), 0);
+        assert_eq!(runtime.record_count(), 1);
+        assert!(runtime.verify_memory().is_ok());
+        drop(runtime);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

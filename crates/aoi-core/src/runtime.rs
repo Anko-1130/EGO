@@ -584,6 +584,13 @@ impl AoiRuntime {
         {
             return Err(GateError::InvalidRequestEncoding);
         }
+        // The gateway's in-memory replay set protects one process lifetime.
+        // Also consult PECP's durable journal so a successfully recorded
+        // operation cannot be replayed after AOI restarts with a fresh gateway.
+        let journal_event_id = format!("execution/{}", request.operation_id);
+        if self.pecp.contains_event_id(&journal_event_id) {
+            return Err(GateError::DuplicateOperation);
+        }
         let execution = gateway.execute(request)?;
         let feedback = &execution.feedback;
         let mut event = plan.event_template;
@@ -1098,6 +1105,105 @@ mod tests {
         );
         assert_eq!(runtime.pecp().record_count(), 0);
         assert_eq!(runtime.eab().concept_count(), 0);
+    }
+
+    #[test]
+    fn persisted_execution_id_is_rejected_before_executor_after_restart() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        struct CountingExecutor(Arc<AtomicUsize>);
+
+        impl Executor for CountingExecutor {
+            type Output = &'static str;
+
+            fn execute(
+                &mut self,
+                _operation: pecp::AuthorizedOperation,
+            ) -> Result<pecp::ExecutionReport<Self::Output>, pecp::ExecutorError> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(pecp::ExecutionReport {
+                    output: "read-result",
+                    feedback: pecp::ExecutionFeedback {
+                        actual_outcome_valence: 0.7,
+                        actual_risk: 0.0,
+                        novelty: 0.3,
+                        information_gain: 0.7,
+                        progress: 0.8,
+                        obstruction: 0.0,
+                        uncertainty: 0.1,
+                        repeated_failure: 0.0,
+                        outcome_confidence: 0.9,
+                        verified: true,
+                        continued_after_obstruction: false,
+                        replanned: false,
+                    },
+                })
+            }
+        }
+
+        let path = std::env::temp_dir().join(format!(
+            "aoi-operation-replay-{}-{}.jsonl",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let request = ExecutionRequest {
+            operation_id: "persisted-operation-1".into(),
+            resource_id: "public-resource".into(),
+            action: pecp::OperationAction::Read,
+            reversible: true,
+            initiator: pecp::ExecutionInitiator::AutonomousDrive(DriveKind::Explore),
+        };
+        let plan = || ExecutionExperiencePlan {
+            event_template: experience("execution-template-replay", 99).event,
+            appraisal_context: AppraisalContext {
+                expected_outcome_valence: 0.4,
+                forecast_confidence: 0.8,
+                temporal_proximity: 0.1,
+                learnability: 0.8,
+                information_gap: 0.5,
+                learning_progress: 0.1,
+                task_value: 0.8,
+            },
+            domain_tags: vec!["execution-test".into()],
+            predicted_risk: 0.1,
+            explored: true,
+        };
+
+        {
+            let mut runtime = AoiRuntime::open_file(&path, 100).unwrap();
+            let mut gateway =
+                ExecutionGateway::new(PublicReadAuthority, ReadExecutor, TestClock(100), 32)
+                    .unwrap();
+            let first = runtime
+                .execute_via_pecp(&mut gateway, request.clone(), plan())
+                .unwrap();
+            assert!(matches!(first.learning, Ok(AoiCycleResult::Applied(_))));
+            assert_eq!(runtime.pecp().record_count(), 1);
+        }
+
+        let mut runtime = AoiRuntime::open_file(&path, 100).unwrap();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let mut gateway = ExecutionGateway::new(
+            PublicReadAuthority,
+            CountingExecutor(Arc::clone(&attempts)),
+            TestClock(101),
+            32,
+        )
+        .unwrap();
+        let error = runtime
+            .execute_via_pecp(&mut gateway, request, plan())
+            .err();
+
+        assert_eq!(error, Some(GateError::DuplicateOperation));
+        assert_eq!(attempts.load(Ordering::Relaxed), 0);
+        assert_eq!(runtime.pecp().record_count(), 1);
+        assert!(runtime.verify_memory().is_ok());
+        drop(runtime);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
