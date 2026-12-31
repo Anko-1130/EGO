@@ -345,6 +345,8 @@ fn frame_confidence(frame: &SemanticFrame, base: f32) -> f32 {
 
 fn frame_anchor(frame: &SemanticFrame) -> String {
     let mut signature = frame.predicate.to_lowercase();
+    signature.push_str("|tense:");
+    signature.push_str(&frame.tense.to_lowercase());
     let mut args: Vec<_> = frame
         .arguments
         .iter()
