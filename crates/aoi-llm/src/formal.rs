@@ -1925,10 +1925,10 @@ mod tests {
             equivalence: Box::new(ProofNode::Assumption {
                 formula: equivalence.clone(),
             }),
-            argument: Box::new(ProofNode::Assumption { formula: q }),
+            argument: Box::new(ProofNode::Assumption { formula: q.clone() }),
         };
         assert_eq!(
-            verify_proof(&wrong_side, &[equivalence]),
+            verify_proof(&wrong_side, &[equivalence, q]),
             Err(FormalError::ProofRuleMismatch)
         );
     }
