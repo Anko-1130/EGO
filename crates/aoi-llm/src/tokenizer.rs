@@ -196,21 +196,20 @@ impl BpeTokenizer {
             .map(|index| index.checked_sub(1).unwrap_or(NO_NODE))
             .collect();
         let mut next: Vec<usize> = (0..length)
-            .map(|index| if index + 1 < length { index + 1 } else { NO_NODE })
+            .map(|index| {
+                if index + 1 < length {
+                    index + 1
+                } else {
+                    NO_NODE
+                }
+            })
             .collect();
         let mut alive = vec![true; length];
         let mut versions = vec![0u64; length];
         let mut heap: BinaryHeap<Reverse<(u32, usize, u64, u64)>> = BinaryHeap::new();
 
         for index in 0..length - 1 {
-            push_merge_candidate(
-                index,
-                &token_ids,
-                &next,
-                &versions,
-                &ranks,
-                &mut heap,
-            );
+            push_merge_candidate(index, &token_ids, &next, &versions, &ranks, &mut heap);
         }
 
         while let Some(Reverse((rank, left, left_version, right_version))) = heap.pop() {
@@ -221,8 +220,12 @@ impl BpeTokenizer {
                 if candidate_rank != rank {
                     break;
                 }
-                if let Some(Reverse((_, candidate_left, candidate_left_version, candidate_right_version))) =
-                    heap.pop()
+                if let Some(Reverse((
+                    _,
+                    candidate_left,
+                    candidate_left_version,
+                    candidate_right_version,
+                ))) = heap.pop()
                 {
                     batch.push((
                         candidate_left,
@@ -233,20 +236,14 @@ impl BpeTokenizer {
             }
 
             for (candidate_left, expected_left_version, expected_right_version) in batch {
-                if !alive[candidate_left]
-                    || versions[candidate_left] != expected_left_version
-                {
+                if !alive[candidate_left] || versions[candidate_left] != expected_left_version {
                     continue;
                 }
                 let right = next[candidate_left];
-                if right == NO_NODE
-                    || !alive[right]
-                    || versions[right] != expected_right_version
-                {
+                if right == NO_NODE || !alive[right] || versions[right] != expected_right_version {
                     continue;
                 }
-                let Some(&merge_result) =
-                    ranks.get(&(token_ids[candidate_left], token_ids[right]))
+                let Some(&merge_result) = ranks.get(&(token_ids[candidate_left], token_ids[right]))
                 else {
                     continue;
                 };
@@ -267,14 +264,7 @@ impl BpeTokenizer {
                 versions[right] = versions[right].wrapping_add(1);
 
                 if before != NO_NODE {
-                    push_merge_candidate(
-                        before,
-                        &token_ids,
-                        &next,
-                        &versions,
-                        &ranks,
-                        &mut heap,
-                    );
+                    push_merge_candidate(before, &token_ids, &next, &versions, &ranks, &mut heap);
                 }
                 push_merge_candidate(
                     candidate_left,
@@ -415,7 +405,6 @@ mod tests {
         sequence
     }
 
-
     #[test]
     fn chat_content_escapes_role_boundary_spellings() {
         assert_eq!(
@@ -455,8 +444,7 @@ mod tests {
 
     #[test]
     fn priority_queue_encoder_matches_reference_for_overlapping_and_repeated_pairs() {
-        let corpus =
-            "aaaaaaaaaaaa ababababababab 日本語日本語日本語。🌌🌌🌌".repeat(80);
+        let corpus = "aaaaaaaaaaaa ababababababab 日本語日本語日本語。🌌🌌🌌".repeat(80);
         let tokenizer = BpeTokenizer::train(&corpus, 340).unwrap();
         let samples = [
             "",
