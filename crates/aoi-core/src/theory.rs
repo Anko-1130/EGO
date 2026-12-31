@@ -454,7 +454,23 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
         if name.is_empty() || name.len() > 24 || name.chars().any(char::is_control) {
             continue;
         }
-        if matches!(name, "is_a" | "part_of" | "depends_on" | "requires") {
+        if matches!(
+            name,
+            "is_a"
+                | "part_of"
+                | "depends_on"
+                | "requires"
+                | "pr"
+                | "tp"
+                | "ag"
+                | "th"
+                | "go"
+                | "sr"
+                | "lc"
+                | "in"
+                | "at"
+                | "ot"
+        ) {
             continue;
         }
         if negative {
@@ -547,23 +563,27 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
     for (relation, pattern) in patterns {
         let mut seen = BTreeSet::new();
         let mut independent_supports = 0usize;
+        let mut independent_confidences = Vec::new();
         let mut union_evidence = BTreeSet::new();
-        for sample in &pattern.support_examples {
+        for (index, sample) in pattern.support_examples.iter().enumerate() {
             if sample.is_empty() || sample.iter().any(|id| seen.contains(id)) {
                 continue;
             }
             independent_supports += 1;
             seen.extend(sample.iter().cloned());
             union_evidence.extend(sample.iter().cloned());
+            if let Some(confidence) = pattern.support_confidences.get(index) {
+                independent_confidences.push(*confidence);
+            }
         }
         if independent_supports < 2 && pattern.counterexamples == 0 {
             continue;
         }
-        let mean_confidence = if pattern.support_confidences.is_empty() {
+        let mean_confidence = if independent_confidences.is_empty() {
             0.0
         } else {
-            pattern.support_confidences.iter().sum::<f32>()
-                / pattern.support_confidences.len() as f32
+            independent_confidences.iter().sum::<f32>()
+                / independent_confidences.len() as f32
         };
         let mut support_evidence_ids: Vec<String> = union_evidence.into_iter().collect();
         support_evidence_ids.truncate(MAX_RULE_HYPOTHESIS_EVIDENCE);
