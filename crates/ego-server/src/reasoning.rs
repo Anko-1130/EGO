@@ -1,7 +1,10 @@
 use aoi_llm::{
     analysis_prompt as native_analysis_prompt, assess_task, check_entailment,
-    planning_prompt as native_planning_prompt, synthesis_prompt as native_synthesis_prompt,
-    EntailmentStatus, Proposition, ReasoningMode as NativeReasoningMode, MAX_LOGIC_PREMISES,
+    planning_prompt as native_planning_prompt, prove_polynomial_identity, solve_finite_constraints,
+    solve_linear_equation, synthesis_prompt as native_synthesis_prompt, verify_proof,
+    EntailmentStatus, FiniteExpr, FiniteValue, LinearEquationStatus, ProofFormula, ProofNode,
+    Proposition, ReasoningMode as NativeReasoningMode, MAX_FINITE_SEARCH_STATES,
+    MAX_LOGIC_PREMISES, MAX_PROOF_ASSUMPTIONS,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -10,7 +13,7 @@ use crate::cognition::ReasoningControl;
 use crate::inference::{InferenceError, LocalLanguageModel};
 use crate::sessions::StoredMessage;
 
-const PLAN_TOKENS: u32 = 768;
+const PLAN_TOKENS: u32 = 2048;
 const ANALYSIS_TOKENS: u32 = 1280;
 const ANSWER_TOKENS: u32 = 3584;
 const REVIEW_TOKENS: u32 = 1024;
@@ -67,6 +70,13 @@ pub struct ReasoningTelemetry {
     pub calibration_brier_score: f32,
     pub expected_calibration_error: f32,
     pub plan_valid: bool,
+    pub formal_check_count: u8,
+    pub formal_proof_count: u8,
+    pub formal_proofs_verified: u8,
+    pub formal_proofs_rejected: u8,
+    pub formal_operation_count: u8,
+    pub formal_operations_succeeded: u8,
+    pub formal_operations_rejected: u8,
     pub parallel_analysis: bool,
     pub analysis_tracks: u8,
     pub review_rounds: u8,
@@ -94,6 +104,64 @@ struct FormalLogicResult {
     counterexample: Option<BTreeMap<String, bool>>,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FormalProofCheck {
+    name: String,
+    #[serde(default)]
+    assumptions: Vec<ProofFormula>,
+    proof: ProofNode,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FormalProofResult {
+    name: String,
+    status: String,
+    conclusion: Option<ProofFormula>,
+    checked_steps: u32,
+    reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+enum FormalOperation {
+    PolynomialIdentity {
+        name: String,
+        left: String,
+        right: String,
+    },
+    LinearEquation {
+        name: String,
+        equation: String,
+    },
+    FiniteConstraints {
+        name: String,
+        domains: BTreeMap<String, Vec<FiniteValue>>,
+        constraints: Vec<FiniteExpr>,
+    },
+}
+
+impl FormalOperation {
+    fn name(&self) -> &str {
+        match self {
+            Self::PolynomialIdentity { name, .. }
+            | Self::LinearEquation { name, .. }
+            | Self::FiniteConstraints { name, .. } => name,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FormalOperationResult {
+    name: String,
+    operation: String,
+    status: String,
+    detail: Option<serde_json::Value>,
+    reason: Option<String>,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct TaskPlan {
@@ -106,6 +174,16 @@ struct TaskPlan {
     /// Results are recomputed locally; any model-supplied values are overwritten.
     #[serde(default)]
     formal_results: Vec<FormalLogicResult>,
+    #[serde(default)]
+    formal_proofs: Vec<FormalProofCheck>,
+    /// Proof validity is always recomputed by AOI's local proof kernel.
+    #[serde(default)]
+    formal_proof_results: Vec<FormalProofResult>,
+    #[serde(default)]
+    formal_operations: Vec<FormalOperation>,
+    /// Outcomes are recomputed locally; model-supplied results are overwritten.
+    #[serde(default)]
+    formal_operation_results: Vec<FormalOperationResult>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -162,7 +240,7 @@ pub async fn generate(
     let plan_prompt = format!(
         "{system_prompt}\n\n{}\n\n{}",
         native_planning_prompt(user_message, &assessment),
-        "FORMAL LOGIC CHECKS: When the request contains a small, explicit set of propositional premises and a conclusion, you may emit up to four formal_checks. Each check must include a short name, premises, and conclusion using only the supported proposition AST (atom, not, and, or, implies, iff). Do not invent premises or convert uncertain natural-language claims into established facts. Leave formal_checks empty when the request is not explicitly formalizable. Never emit a verdict as fact; local code recomputes all results."
+        "FORMAL REASONING: For explicit mathematical or logical tasks, use the formal_proofs and formal_operations schemas described by the native planner. Emit only small, fully specified certificates/operations that can be checked locally. For propositional premises and conclusions, you may emit up to four formal_checks using only atom/not/and/or/implies/iff. Never invent premises, assumptions, domains, or constraints, and never convert uncertain natural-language claims into established facts. Leave formal fields empty when a task is not explicitly formalizable. Never emit a verdict as fact; AOI recomputes every result locally."
     );
     let raw_plan = model
         .complete_with_options(&plan_prompt, history, user_message, PLAN_TOKENS, 0.1)
@@ -170,6 +248,29 @@ pub async fn generate(
     let parsed = parse_plan(&raw_plan);
     let plan_valid = parsed.is_some();
     let plan = parsed.unwrap_or_else(fallback_plan);
+    let formal_check_count = plan.formal_results.len().min(u8::MAX as usize) as u8;
+    let formal_proof_count = plan.formal_proof_results.len().min(u8::MAX as usize) as u8;
+    let formal_proofs_verified = plan
+        .formal_proof_results
+        .iter()
+        .filter(|result| result.status == "verified")
+        .count()
+        .min(u8::MAX as usize) as u8;
+    let formal_proofs_rejected = plan
+        .formal_proof_results
+        .iter()
+        .filter(|result| result.status == "rejected")
+        .count()
+        .min(u8::MAX as usize) as u8;
+    let formal_operation_count = plan.formal_operation_results.len().min(u8::MAX as usize) as u8;
+    let formal_operations_succeeded = plan
+        .formal_operation_results
+        .iter()
+        .filter(|result| result.status != "rejected")
+        .count()
+        .min(u8::MAX as usize) as u8;
+    let formal_operations_rejected =
+        formal_operation_count.saturating_sub(formal_operations_succeeded);
     let plan_json = serde_json::to_string(&plan).unwrap_or_else(|_| "{}".into());
 
     let primary_prompt = format!(
@@ -361,6 +462,13 @@ pub async fn generate(
             calibration_brier_score: control.calibration_brier_score,
             expected_calibration_error: control.expected_calibration_error,
             plan_valid,
+            formal_check_count,
+            formal_proof_count,
+            formal_proofs_verified,
+            formal_proofs_rejected,
+            formal_operation_count,
+            formal_operations_succeeded,
+            formal_operations_rejected,
             parallel_analysis: true,
             analysis_tracks: tracks,
             review_rounds,
@@ -395,6 +503,13 @@ fn direct_telemetry(score: u8, control: ReasoningControl) -> ReasoningTelemetry 
         calibration_brier_score: control.calibration_brier_score,
         expected_calibration_error: control.expected_calibration_error,
         plan_valid: false,
+        formal_check_count: 0,
+        formal_proof_count: 0,
+        formal_proofs_verified: 0,
+        formal_proofs_rejected: 0,
+        formal_operation_count: 0,
+        formal_operations_succeeded: 0,
+        formal_operations_rejected: 0,
         parallel_analysis: false,
         analysis_tracks: 0,
         review_rounds: 0,
@@ -571,11 +686,26 @@ fn parse_plan(raw: &str) -> Option<TaskPlan> {
         || plan.assumptions.len() > 5
         || !(2..=7).contains(&plan.verification_checks.len())
         || plan.formal_checks.len() > 4
+        || plan.formal_proofs.len() > 2
+        || plan.formal_operations.len() > 3
         || plan.formal_checks.iter().any(|check| {
             check.name.trim().is_empty()
                 || check.name.len() > 120
                 || check.name.chars().any(char::is_control)
                 || check.premises.len() > MAX_LOGIC_PREMISES
+        })
+        || plan.formal_proofs.iter().any(|check| {
+            check.name.trim().is_empty()
+                || check.name.len() > 120
+                || check.name.chars().any(char::is_control)
+                || check.assumptions.len() > MAX_PROOF_ASSUMPTIONS
+                || serde_json::to_vec(check).map_or(true, |bytes| bytes.len() > 16_384)
+        })
+        || plan.formal_operations.iter().any(|operation| {
+            operation.name().trim().is_empty()
+                || operation.name().len() > 120
+                || operation.name().chars().any(char::is_control)
+                || serde_json::to_vec(operation).map_or(true, |bytes| bytes.len() > 20_000)
         })
         || plan
             .subproblems
@@ -597,6 +727,99 @@ fn parse_plan(raw: &str) -> Option<TaskPlan> {
             atoms: result.atoms,
             assignments_examined: result.assignments_examined,
             counterexample: result.counterexample,
+        });
+    }
+    plan.formal_proof_results.clear();
+    for check in &plan.formal_proofs {
+        match verify_proof(&check.proof, &check.assumptions) {
+            Ok(result) => plan.formal_proof_results.push(FormalProofResult {
+                name: check.name.clone(),
+                status: "verified".into(),
+                conclusion: Some(result.conclusion),
+                checked_steps: result.checked_steps,
+                reason: None,
+            }),
+            Err(error) => plan.formal_proof_results.push(FormalProofResult {
+                name: check.name.clone(),
+                status: "rejected".into(),
+                conclusion: None,
+                checked_steps: 0,
+                reason: Some(error.to_string()),
+            }),
+        }
+    }
+    plan.formal_operation_results.clear();
+    for operation in &plan.formal_operations {
+        let (operation_name, status, detail, reason) = match operation {
+            FormalOperation::PolynomialIdentity { left, right, .. } => {
+                match prove_polynomial_identity(left, right) {
+                    Ok(result) => (
+                        "polynomial_identity",
+                        if result.valid { "verified" } else { "refuted" },
+                        serde_json::to_value(result).ok(),
+                        None,
+                    ),
+                    Err(error) => (
+                        "polynomial_identity",
+                        "rejected",
+                        None,
+                        Some(error.to_string()),
+                    ),
+                }
+            }
+            FormalOperation::LinearEquation { equation, .. } => {
+                match solve_linear_equation(equation) {
+                    Ok(result) => {
+                        let status = match result.status {
+                            LinearEquationStatus::Solved => "solved",
+                            LinearEquationStatus::Identity => "identity",
+                            LinearEquationStatus::NoSolution => "no_solution",
+                        };
+                        (
+                            "linear_equation",
+                            status,
+                            serde_json::to_value(result).ok(),
+                            None,
+                        )
+                    }
+                    Err(error) => ("linear_equation", "rejected", None, Some(error.to_string())),
+                }
+            }
+            FormalOperation::FiniteConstraints {
+                domains,
+                constraints,
+                ..
+            } => {
+                let budget = MAX_FINITE_SEARCH_STATES.min(100_000);
+                match solve_finite_constraints(domains, constraints, budget) {
+                    Ok(result) => {
+                        let status = if result.solution_count == 0 {
+                            "no_solution"
+                        } else {
+                            "solved"
+                        };
+                        (
+                            "finite_constraints",
+                            status,
+                            serde_json::to_value(result).ok(),
+                            None,
+                        )
+                    }
+                    Err(error) => (
+                        "finite_constraints",
+                        "rejected",
+                        None,
+                        Some(error.to_string()),
+                    ),
+                }
+            }
+        };
+        plan.formal_operation_results.push(FormalOperationResult {
+            name: operation.name().to_owned(),
+            operation: operation_name.into(),
+            status: status.into(),
+            detail,
+            reason,
         });
     }
     Some(plan)
@@ -638,6 +861,10 @@ fn fallback_plan() -> TaskPlan {
         ],
         formal_checks: Vec::new(),
         formal_results: Vec::new(),
+        formal_proofs: Vec::new(),
+        formal_proof_results: Vec::new(),
+        formal_operations: Vec::new(),
+        formal_operation_results: Vec::new(),
     }
 }
 
@@ -843,5 +1070,148 @@ mod tests {
         assert!(parse_plan(r#"{"summary":"x","subproblems":["A"],"assumptions":[],"verification_checks":["C","D"]}"#).is_none());
         assert!(parse_review(r#"{"decision":"accept","issues":[],"corrections":[]}"#).is_some());
         assert!(parse_review(r#"{"decision":"maybe","issues":[],"corrections":[]}"#).is_none());
+    }
+
+    #[test]
+    fn planner_formal_certificates_and_operations_are_recomputed_locally() {
+        let p = serde_json::json!({"op":"atom","name":"P","args":[]});
+        let q = serde_json::json!({"op":"atom","name":"Q","args":[]});
+        let implication = serde_json::json!({
+            "op":"implies",
+            "left":p,
+            "right":q
+        });
+        let raw = serde_json::json!({
+            "summary":"Solve and verify the symbolic task.",
+            "subproblems":["Check the algebraic identity.","Solve the equation."],
+            "assumptions":[],
+            "verification_checks":["Verify each exact result.","Check finite constraints."],
+            "formal_checks":[],
+            "formal_proofs":[{
+                "name":"modus ponens",
+                "assumptions":[implication.clone(), p.clone()],
+                "proof":{
+                    "rule":"implies_elim",
+                    "implication":{"rule":"assumption","formula":implication},
+                    "argument":{"rule":"assumption","formula":p}
+                }
+            }],
+            "formal_proof_results":[{
+                "name":"untrusted model claim",
+                "status":"verified",
+                "conclusion":{"op":"true"},
+                "checked_steps":0,
+                "reason":null
+            }],
+            "formal_operations":[
+                {
+                    "operation":"polynomial_identity",
+                    "name":"binomial square",
+                    "left":"(x + 1)^2",
+                    "right":"x^2 + 2*x + 1"
+                },
+                {
+                    "operation":"linear_equation",
+                    "name":"solve x",
+                    "equation":"2*x + 3 = 11"
+                },
+                {
+                    "operation":"finite_constraints",
+                    "name":"ordered pair",
+                    "domains":{
+                        "x":[{"type":"integer","value":1},{"type":"integer","value":2}],
+                        "y":[{"type":"integer","value":1},{"type":"integer","value":2}]
+                    },
+                    "constraints":[{
+                        "op":"less_than",
+                        "left":{"op":"variable","name":"x"},
+                        "right":{"op":"variable","name":"y"}
+                    }]
+                }
+            ]
+        });
+        let plan = parse_plan(&raw.to_string()).unwrap();
+        assert_eq!(plan.formal_proof_results.len(), 1);
+        assert_eq!(plan.formal_proof_results[0].name, "modus ponens");
+        assert_eq!(plan.formal_proof_results[0].status, "verified");
+        assert_eq!(plan.formal_proof_results[0].checked_steps, 3);
+
+        assert_eq!(plan.formal_operation_results.len(), 3);
+        assert_eq!(plan.formal_operation_results[0].status, "verified");
+        assert_eq!(plan.formal_operation_results[1].status, "solved");
+        assert_eq!(
+            plan.formal_operation_results[1].detail.as_ref().unwrap()["exact_value"],
+            "4"
+        );
+        assert_eq!(plan.formal_operation_results[2].status, "solved");
+        assert_eq!(
+            plan.formal_operation_results[2].detail.as_ref().unwrap()["solution_count"],
+            1
+        );
+    }
+
+    #[test]
+    fn planner_rejects_invalid_proof_certificates_without_trusting_model_verdicts() {
+        let raw = serde_json::json!({
+            "summary":"Verify a proposed proof.",
+            "subproblems":["Read the assumptions.","Check the proof."],
+            "assumptions":[],
+            "verification_checks":["Reject unsupported assumptions.","Keep the plan usable."],
+            "formal_checks":[],
+            "formal_proofs":[{
+                "name":"unsupported claim",
+                "assumptions":[],
+                "proof":{
+                    "rule":"assumption",
+                    "formula":{"op":"atom","name":"R","args":[]}
+                }
+            }],
+            "formal_proof_results":[{
+                "name":"fake verified result",
+                "status":"verified",
+                "conclusion":{"op":"true"},
+                "checked_steps":999,
+                "reason":null
+            }]
+        });
+        let plan = parse_plan(&raw.to_string()).unwrap();
+        assert_eq!(plan.formal_proof_results.len(), 1);
+        assert_eq!(plan.formal_proof_results[0].status, "rejected");
+        assert_eq!(
+            plan.formal_proof_results[0].reason.as_deref(),
+            Some("FormulaMismatch")
+        );
+    }
+
+    #[test]
+    fn planner_rejects_invalid_arithmetic_and_finite_constraint_claims() {
+        let raw = serde_json::json!({
+            "summary":"Check two formal operations.",
+            "subproblems":["Parse the equation.","Check the finite domain."],
+            "assumptions":[],
+            "verification_checks":["Reject nonlinear equations.","Reject undeclared variables."],
+            "formal_checks":[],
+            "formal_operations":[
+                {
+                    "operation":"linear_equation",
+                    "name":"nonlinear",
+                    "equation":"x^2 = 4"
+                },
+                {
+                    "operation":"finite_constraints",
+                    "name":"unknown variable",
+                    "domains":{"x":[{"type":"integer","value":1}]},
+                    "constraints":[{
+                        "op":"equal",
+                        "left":{"op":"variable","name":"y"},
+                        "right":{"op":"literal","value":{"type":"integer","value":1}}
+                    }]
+                }
+            ]
+        });
+        let plan = parse_plan(&raw.to_string()).unwrap();
+        assert_eq!(plan.formal_operation_results.len(), 2);
+        assert_eq!(plan.formal_operation_results[0].status, "rejected");
+        assert_eq!(plan.formal_operation_results[1].status, "rejected");
     }
 }
