@@ -1194,7 +1194,9 @@ mod tests {
             32,
         )
         .unwrap();
-        let error = runtime.execute_via_pecp(&mut gateway, request, plan()).err();
+        let error = runtime
+            .execute_via_pecp(&mut gateway, request, plan())
+            .err();
 
         assert_eq!(error, Some(GateError::DuplicateOperation));
         assert_eq!(attempts.load(Ordering::Relaxed), 0);
