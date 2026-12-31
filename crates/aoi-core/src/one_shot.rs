@@ -425,10 +425,8 @@ mod tests {
 
     #[test]
     fn negative_taxonomy_is_preserved_as_negative_evidence() {
-        let mut analysis = analyze("A parser is not a type of language component.", &[]);
-        if let Some(frame) = analysis.frames.first_mut() {
-            frame.polarity = Polarity::Negative;
-        }
+        let analysis = analyze("A parser is not a type of language component.", &[]);
+        assert_eq!(analysis.frames[0].polarity, Polarity::Negative);
         let encoded = encode(&analysis, 0.9);
         assert!(encoded.relations.iter().any(|item| item.relation == "not_is_a"));
         assert!(!encoded.relations.iter().any(|item| item.relation == "is_a"));
