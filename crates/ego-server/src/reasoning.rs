@@ -1042,4 +1042,116 @@ mod tests {
         assert!(parse_review(r#"{"decision":"accept","issues":[],"corrections":[]}"#).is_some());
         assert!(parse_review(r#"{"decision":"maybe","issues":[],"corrections":[]}"#).is_none());
     }
+
+    #[test]
+    fn planner_formal_certificates_and_operations_are_recomputed_locally() {
+        let p = serde_json::json!({"op":"atom","name":"P","args":[]});
+        let q = serde_json::json!({"op":"atom","name":"Q","args":[]});
+        let implication = serde_json::json!({
+            "op":"implies",
+            "left":p,
+            "right":q
+        });
+        let raw = serde_json::json!({
+            "summary":"Solve and verify the symbolic task.",
+            "subproblems":["Check the algebraic identity.","Solve the equation."],
+            "assumptions":[],
+            "verification_checks":["Verify each exact result.","Check finite constraints."],
+            "formal_checks":[],
+            "formal_proofs":[{
+                "name":"modus ponens",
+                "assumptions":[implication.clone(), p.clone()],
+                "proof":{
+                    "rule":"implies_elim",
+                    "implication":{"rule":"assumption","formula":implication},
+                    "argument":{"rule":"assumption","formula":p}
+                }
+            }],
+            "formal_proof_results":[{
+                "name":"untrusted model claim",
+                "status":"verified",
+                "conclusion":{"op":"true"},
+                "checked_steps":0,
+                "reason":null
+            }],
+            "formal_operations":[
+                {
+                    "operation":"polynomial_identity",
+                    "name":"binomial square",
+                    "left":"(x + 1)^2",
+                    "right":"x^2 + 2*x + 1"
+                },
+                {
+                    "operation":"linear_equation",
+                    "name":"solve x",
+                    "equation":"2*x + 3 = 11"
+                },
+                {
+                    "operation":"finite_constraints",
+                    "name":"ordered pair",
+                    "domains":{
+                        "x":[{"type":"integer","value":1},{"type":"integer","value":2}],
+                        "y":[{"type":"integer","value":1},{"type":"integer","value":2}]
+                    },
+                    "constraints":[{
+                        "op":"less_than",
+                        "left":{"op":"variable","name":"x"},
+                        "right":{"op":"variable","name":"y"}
+                    }]
+                }
+            ]
+        });
+        let plan = parse_plan(&raw.to_string()).unwrap();
+        assert_eq!(plan.formal_proof_results.len(), 1);
+        assert_eq!(plan.formal_proof_results[0].name, "modus ponens");
+        assert_eq!(plan.formal_proof_results[0].status, "verified");
+        assert_eq!(plan.formal_proof_results[0].checked_steps, 3);
+
+        assert_eq!(plan.formal_operation_results.len(), 3);
+        assert_eq!(plan.formal_operation_results[0].status, "verified");
+        assert_eq!(plan.formal_operation_results[1].status, "solved");
+        assert_eq!(
+            plan.formal_operation_results[1].detail.as_ref().unwrap()["exact_value"],
+            "4"
+        );
+        assert_eq!(plan.formal_operation_results[2].status, "solved");
+        assert_eq!(
+            plan.formal_operation_results[2].detail.as_ref().unwrap()["solution_count"],
+            1
+        );
+    }
+
+    #[test]
+    fn planner_rejects_invalid_proof_certificates_without_trusting_model_verdicts() {
+        let raw = serde_json::json!({
+            "summary":"Verify a proposed proof.",
+            "subproblems":["Read the assumptions.","Check the proof."],
+            "assumptions":[],
+            "verification_checks":["Reject unsupported assumptions.","Keep the plan usable."],
+            "formal_checks":[],
+            "formal_proofs":[{
+                "name":"unsupported claim",
+                "assumptions":[],
+                "proof":{
+                    "rule":"assumption",
+                    "formula":{"op":"atom","name":"R","args":[]}
+                }
+            }],
+            "formal_proof_results":[{
+                "name":"fake verified result",
+                "status":"verified",
+                "conclusion":{"op":"true"},
+                "checked_steps":999,
+                "reason":null
+            }]
+        });
+        let plan = parse_plan(&raw.to_string()).unwrap();
+        assert_eq!(plan.formal_proof_results.len(), 1);
+        assert_eq!(plan.formal_proof_results[0].status, "rejected");
+        assert_eq!(
+            plan.formal_proof_results[0].reason.as_deref(),
+            Some("FormulaMismatch")
+        );
+    }
+
 }
