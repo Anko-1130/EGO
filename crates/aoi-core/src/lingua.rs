@@ -842,9 +842,30 @@ fn classify(word: &str, japanese: bool) -> PartOfSpeech {
 fn split_sentences(input: &str) -> Vec<String> {
     let mut result = Vec::new();
     let mut current = String::new();
-    for ch in input.chars().take(MAX_INPUT_CHARS) {
+    let chars: Vec<char> = input.chars().take(MAX_INPUT_CHARS).collect();
+    for (index, ch) in chars.iter().copied().enumerate() {
         current.push(ch);
-        if matches!(ch, '。' | '！' | '？' | '!' | '?' | '\n' | ';' | '；') {
+        let terminal_period = if ch == '.' {
+            let next_is_boundary = chars
+                .get(index + 1)
+                .map_or(true, |next| next.is_whitespace());
+            let previous_is_digit = index > 0 && chars[index - 1].is_ascii_digit();
+            let next_is_digit = chars
+                .get(index + 1)
+                .is_some_and(|next| next.is_ascii_digit());
+            let lower = current.trim().to_ascii_lowercase();
+            let abbreviation = [
+                "mr.", "mrs.", "ms.", "dr.", "prof.", "e.g.", "i.e.", "etc.", "vs.", "st.",
+            ]
+            .iter()
+            .any(|suffix| lower.ends_with(suffix));
+            next_is_boundary && !(previous_is_digit && next_is_digit) && !abbreviation
+        } else {
+            false
+        };
+        if matches!(ch, '。' | '！' | '？' | '!' | '?' | '\n' | ';' | '；')
+            || terminal_period
+        {
             if !current.trim().is_empty() {
                 result.push(current.trim().to_owned());
             }
@@ -1560,6 +1581,25 @@ mod tests {
             .references
             .iter()
             .any(|reference| !reference.resolved));
+    }
+
+    #[test]
+    fn english_terminal_periods_split_multiple_frames_without_splitting_decimals() {
+        let result = analyze(
+            "A parser learns grammar. It creates syntax trees from 3.14 input tokens.",
+            &[],
+        );
+        assert_eq!(result.frames.len(), 2);
+        assert_eq!(result.frames[0].predicate, "learns");
+        assert_eq!(result.frames[1].predicate, "creates");
+        assert!(result
+            .morphemes
+            .iter()
+            .any(|token| token.surface == "3"));
+        assert!(result
+            .morphemes
+            .iter()
+            .any(|token| token.surface == "14"));
     }
 
     #[test]
