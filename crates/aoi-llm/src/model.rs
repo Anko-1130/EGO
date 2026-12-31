@@ -1825,6 +1825,27 @@ fn random_weight(
     Ok(Tensor::leaf(data, rows, cols)?)
 }
 
+fn compare_ranked_candidates(left: &(usize, f32), right: &(usize, f32)) -> std::cmp::Ordering {
+    right
+        .1
+        .total_cmp(&left.1)
+        .then_with(|| left.0.cmp(&right.0))
+}
+
+/// Return candidates in the exact order required by top-k/top-p sampling.
+/// Partial selection avoids sorting the entire vocabulary when top-k is small.
+fn rank_candidates(mut candidates: Vec<(usize, f32)>, top_k: usize) -> Vec<(usize, f32)> {
+    if top_k > 0 && candidates.len() > top_k {
+        // The first top_k entries after selection are the same highest
+        // candidates a full sort would retain. The final small sort restores
+        // deterministic descending score / ascending token-ID order.
+        candidates.select_nth_unstable_by(top_k, compare_ranked_candidates);
+        candidates.truncate(top_k);
+    }
+    candidates.sort_by(compare_ranked_candidates);
+    candidates
+}
+
 fn sample_next(
     logits: &[f32],
     recent: &[u32],
@@ -1862,15 +1883,12 @@ fn sample_next(
     }
 
     let temperature = config.temperature.max(1.0e-4);
-    let mut candidates: Vec<(usize, f32)> = adjusted
+    let candidates: Vec<(usize, f32)> = adjusted
         .iter()
         .enumerate()
         .map(|(index, value)| (index, *value / temperature))
         .collect();
-    candidates.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    if config.top_k > 0 && candidates.len() > config.top_k {
-        candidates.truncate(config.top_k);
-    }
+    let mut candidates = rank_candidates(candidates, config.top_k);
     let maximum = candidates.first().map(|item| item.1).unwrap_or(0.0);
     let mut weights: Vec<f32> = candidates
         .iter()
@@ -1948,6 +1966,38 @@ mod tests {
             17,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn partial_top_k_selection_matches_full_sort_reference() {
+        fn full_sort_reference(
+            mut candidates: Vec<(usize, f32)>,
+            top_k: usize,
+        ) -> Vec<(usize, f32)> {
+            candidates.sort_by(compare_ranked_candidates);
+            if top_k > 0 {
+                candidates.truncate(top_k);
+            }
+            candidates
+        }
+
+        for len in [1usize, 2, 39, 40, 41, 258, 4096] {
+            let candidates: Vec<(usize, f32)> = (0..len)
+                .map(|index| {
+                    // Deliberately include ties and negative scores to prove
+                    // that token-ID tie breaking matches the full-sort path.
+                    let score = ((index * 17) % 23) as f32 - 11.0;
+                    (index, score)
+                })
+                .collect();
+            for top_k in [0usize, 1, 2, 7, 40, len.saturating_sub(1), len, len + 1] {
+                assert_eq!(
+                    rank_candidates(candidates.clone(), top_k),
+                    full_sort_reference(candidates.clone(), top_k),
+                    "len={len}, top_k={top_k}"
+                );
+            }
+        }
     }
 
     #[test]
