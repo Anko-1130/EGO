@@ -750,7 +750,7 @@ fn parse_plan(raw: &str) -> Option<TaskPlan> {
     plan.formal_operation_results.clear();
     for operation in &plan.formal_operations {
         let (operation_name, status, detail, reason) = match operation {
-            FormalOperation::PolynomialIdentity { name, left, right } => {
+            FormalOperation::PolynomialIdentity { left, right, .. } => {
                 match prove_polynomial_identity(left, right) {
                     Ok(result) => (
                         "polynomial_identity",
