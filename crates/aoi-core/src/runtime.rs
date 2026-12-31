@@ -22,7 +22,7 @@ use crate::eab::{
     CalibrationReport, CognitiveObservation, ConceptEvidence, Eab, EabConfig, EabError,
     ObservationSummary, PlanError, PlanTask, RelationEvidence,
 };
-use crate::lingua::{self, LinguaAnalysis};
+use crate::lingua::{self, LinguaAnalysis, PartOfSpeech};
 use crate::one_shot::{self, OneShotLearningReport};
 use crate::theory::{self, CognitiveTheorySnapshot, TheoryError};
 
