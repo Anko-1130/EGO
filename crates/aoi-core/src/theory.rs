@@ -500,11 +500,7 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
         edges.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
     }
     for edges in closing_by_pair.values_mut() {
-        edges.sort_by(|left, right| {
-            left.0
-                .cmp(&right.0)
-                .then_with(|| left.1.cmp(&right.1))
-        });
+        edges.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
     }
 
     let mut patterns = BTreeMap::<(String, String, String), RulePatternEvidence>::new();
