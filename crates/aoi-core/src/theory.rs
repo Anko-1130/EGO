@@ -236,22 +236,17 @@ pub fn infer(
         let snapshot: Vec<GroundFact> = known.values().cloned().collect();
         let mut round_candidates = BTreeMap::<Atom, DerivedFact>::new();
         for rule in rules {
-            let mut matches = Vec::new();
-            let mut binding_count = 0usize;
-            let mut budget_exhausted = false;
-            collect_rule_matches(
-                rule,
-                0,
-                &snapshot,
-                BTreeMap::new(),
-                Vec::new(),
-                &mut matches,
-                &mut binding_count,
-                config.max_bindings_per_rule,
-                &mut steps,
-                config.max_steps,
-                &mut budget_exhausted,
-            );
+            let (matches, budget_exhausted) = {
+                let mut search = RuleMatchSearch::new(
+                    rule,
+                    &snapshot,
+                    config.max_bindings_per_rule,
+                    &mut steps,
+                    config.max_steps,
+                );
+                search.visit(0, BTreeMap::new(), Vec::new());
+                (search.matches, search.budget_exhausted)
+            };
             if budget_exhausted {
                 truncated = true;
             }
@@ -627,52 +622,66 @@ pub fn transitivity_rules() -> Vec<HornRule> {
         .collect()
 }
 
-fn collect_rule_matches(
-    rule: &HornRule,
-    premise_index: usize,
-    facts: &[GroundFact],
-    bindings: BTreeMap<String, String>,
-    selected: Vec<GroundFact>,
-    output: &mut Vec<(BTreeMap<String, String>, Vec<GroundFact>)>,
-    binding_count: &mut usize,
+struct RuleMatchSearch<'a> {
+    rule: &'a HornRule,
+    facts: &'a [GroundFact],
+    matches: Vec<(BTreeMap<String, String>, Vec<GroundFact>)>,
+    binding_count: usize,
     max_bindings: usize,
-    steps: &mut usize,
+    steps: &'a mut usize,
     max_steps: usize,
-    budget_exhausted: &mut bool,
-) {
-    if *steps >= max_steps || *binding_count >= max_bindings {
-        *budget_exhausted = true;
-        return;
+    budget_exhausted: bool,
+}
+
+impl<'a> RuleMatchSearch<'a> {
+    fn new(
+        rule: &'a HornRule,
+        facts: &'a [GroundFact],
+        max_bindings: usize,
+        steps: &'a mut usize,
+        max_steps: usize,
+    ) -> Self {
+        Self {
+            rule,
+            facts,
+            matches: Vec::new(),
+            binding_count: 0,
+            max_bindings,
+            steps,
+            max_steps,
+            budget_exhausted: false,
+        }
     }
-    if premise_index == rule.premises.len() {
-        *binding_count += 1;
-        output.push((bindings, selected));
-        return;
-    }
-    let premise = &rule.premises[premise_index];
-    for fact in facts {
-        if *steps >= max_steps || *binding_count >= max_bindings {
-            *budget_exhausted = true;
+
+    fn visit(
+        &mut self,
+        premise_index: usize,
+        bindings: BTreeMap<String, String>,
+        selected: Vec<GroundFact>,
+    ) {
+        if *self.steps >= self.max_steps || self.binding_count >= self.max_bindings {
+            self.budget_exhausted = true;
             return;
         }
-        *steps += 1;
-        let mut next_bindings = bindings.clone();
-        if unify(premise, &fact.atom, &mut next_bindings) {
-            let mut next_selected = selected.clone();
-            next_selected.push(fact.clone());
-            collect_rule_matches(
-                rule,
-                premise_index + 1,
-                facts,
-                next_bindings,
-                next_selected,
-                output,
-                binding_count,
-                max_bindings,
-                steps,
-                max_steps,
-                budget_exhausted,
-            );
+        if premise_index == self.rule.premises.len() {
+            self.binding_count += 1;
+            self.matches.push((bindings, selected));
+            return;
+        }
+
+        let premise = &self.rule.premises[premise_index];
+        for fact in self.facts {
+            if *self.steps >= self.max_steps || self.binding_count >= self.max_bindings {
+                self.budget_exhausted = true;
+                return;
+            }
+            *self.steps += 1;
+            let mut next_bindings = bindings.clone();
+            if unify(premise, &fact.atom, &mut next_bindings) {
+                let mut next_selected = selected.clone();
+                next_selected.push(fact.clone());
+                self.visit(premise_index + 1, next_bindings, next_selected);
+            }
         }
     }
 }
