@@ -627,14 +627,14 @@ fn detect_frame_polarity_conflicts(concepts: &[ConceptRecord]) -> Vec<FramePolar
         BTreeMap::<String, (Vec<String>, Vec<String>)>::new();
     for concept in concepts {
         let bytes = concept.name.as_bytes();
-        if bytes.len() != 20
+        if bytes.len() != 16
             || bytes[0] != b'f'
-            || !bytes[1..17].iter().all(u8::is_ascii_hexdigit)
+            || !bytes[1..13].iter().all(u8::is_ascii_hexdigit)
         {
             continue;
         }
-        let identity = concept.name[..17].to_owned();
-        let polarity = bytes[17];
+        let identity = concept.name[..13].to_owned();
+        let polarity = bytes[13];
         let entry = grouped.entry(identity).or_default();
         if polarity == b'p' {
             merge_evidence(&mut entry.0, &concept.evidence_ids, MAX_DEFAULT_EVIDENCE_IDS);
