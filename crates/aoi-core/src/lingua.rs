@@ -1082,10 +1082,15 @@ fn parse_english_frame(sentence: &str, tokens: &[Morpheme]) -> Option<SemanticFr
     };
     let subject = words[..auxiliary_index].join(" ").trim().to_owned();
     let mut polarity = Polarity::Positive;
-    let negated_between = lexical_index > auxiliary_index
-        && lower[auxiliary_index + 1..=lexical_index]
+    let negated_between = if lexical_index > auxiliary_index {
+        lower[auxiliary_index + 1..=lexical_index]
             .iter()
-            .any(|word| ["not", "never", "n't"].contains(&word.as_str()));
+            .any(|word| ["not", "never", "n't"].contains(&word.as_str()))
+    } else {
+        lower
+            .get(auxiliary_index + 1)
+            .is_some_and(|word| ["not", "never", "n't"].contains(&word.as_str()))
+    };
     if negated_between || lower.iter().any(|word| word == "cannot" || word == "can't") {
         polarity = Polarity::Negative;
     }
@@ -1623,6 +1628,15 @@ mod tests {
         assert_eq!(result.frames[0].predicate, "is_a");
         assert_eq!(result.frames[0].arguments[1].text, "language component");
     }
+
+    #[test]
+    fn english_taxonomic_copula_preserves_negation() {
+        let result = analyze("A parser is not a type of language component.", &[]);
+        assert_eq!(result.frames[0].predicate, "is_a");
+        assert_eq!(result.frames[0].polarity, Polarity::Negative);
+        assert_eq!(result.frames[0].arguments[1].text, "language component");
+    }
+
 
     #[test]
     fn tokenizer_has_hard_limits_and_preserves_unknown_terms() {
