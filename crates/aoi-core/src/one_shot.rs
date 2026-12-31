@@ -117,7 +117,7 @@ pub fn encode(analysis: &LinguaAnalysis, confidence: f32) -> OneShotEncoding {
         frame_edges.push((
             frame_id.clone(),
             predicate,
-            "frame_predicate".into(),
+            "pr".into(),
             frame_confidence,
         ));
         for (role, name) in encoded_arguments {
@@ -200,6 +200,7 @@ pub fn encode(analysis: &LinguaAnalysis, confidence: f32) -> OneShotEncoding {
     let mut seen_relations = BTreeSet::new();
     let mut add_relation = |from: String, to: String, relation: String, weight: f32| {
         if relations.len() >= MAX_RELATIONS_PER_OBSERVATION
+            || 17usize.saturating_add(from.len()).saturating_add(relation.len()).saturating_add(to.len()) > 64
             || !concept_names.contains(&from)
             || !concept_names.contains(&to)
             || !seen_relations.insert((from.clone(), relation.clone(), to.clone()))
@@ -257,7 +258,7 @@ fn push_concept(
         || name.is_empty()
         || name.len() > 48
         || name.chars().any(char::is_control)
-        || name.contains(['>', '|', '@'])
+        || name.chars().any(|character| matches!(character, '>' | '|' | '@'))
         || !confidence.is_finite()
     {
         return false;
@@ -266,7 +267,7 @@ fn push_concept(
         if let Some(existing) = concepts.iter_mut().find(|item| item.name == name) {
             existing.confidence = existing.confidence.max(confidence.clamp(0.0, 1.0));
         }
-        return false;
+        return true;
     }
     concepts.push(ConceptEvidence {
         name,
@@ -280,7 +281,7 @@ fn clean_label(value: &str) -> Option<String> {
     if value.is_empty()
         || value.len() > 48
         || value.chars().any(char::is_control)
-        || value.contains(['>', '|', '@'])
+        || value.chars().any(|character| matches!(character, '>' | '|' | '@'))
     {
         None
     } else {
@@ -300,15 +301,15 @@ fn role_priority(role: SemanticRole) -> u8 {
 
 fn role_relation(role: SemanticRole) -> &'static str {
     match role {
-        SemanticRole::Topic => "topic_in_frame",
-        SemanticRole::Agent => "agent_in_frame",
-        SemanticRole::Theme => "theme_in_frame",
-        SemanticRole::Goal => "goal_in_frame",
-        SemanticRole::Source => "source_in_frame",
-        SemanticRole::Location => "location_in_frame",
-        SemanticRole::Instrument => "instrument_in_frame",
-        SemanticRole::Attribute => "attribute_in_frame",
-        SemanticRole::Other => "related_to_frame",
+        SemanticRole::Topic => "tp",
+        SemanticRole::Agent => "ag",
+        SemanticRole::Theme => "th",
+        SemanticRole::Goal => "go",
+        SemanticRole::Source => "sr",
+        SemanticRole::Location => "lc",
+        SemanticRole::Instrument => "in",
+        SemanticRole::Attribute => "at",
+        SemanticRole::Other => "ot",
     }
 }
 
@@ -374,7 +375,7 @@ fn frame_anchor(frame: &SemanticFrame) -> String {
         Modality::Unknown => 'u',
     };
     let conditional = if frame.conditional { 'c' } else { 'n' };
-    format!("f{hash:016x}{polarity}{modality}{conditional}")
+    format!("f{:012x}{polarity}{modality}{conditional}", hash & 0x0000_ffff_ffff_ffff)
 }
 
 fn role_code(role: SemanticRole) -> &'static str {
