@@ -417,7 +417,6 @@ pub fn construct_from_eab(
     })
 }
 
-
 #[derive(Debug, Clone, PartialEq)]
 struct RuleInductionReport {
     candidates: Vec<RuleTheoryCandidate>,
@@ -437,11 +436,9 @@ struct RulePatternEvidence {
 /// a single utterance cannot establish a general rule. Any observed negative
 /// closure marks the rule disputed, even if multiple positive examples exist.
 fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionReport {
-    let mut outgoing =
-        BTreeMap::<(String, String), Vec<(String, Vec<String>, f32)>>::new();
+    let mut outgoing = BTreeMap::<(String, String), Vec<(String, Vec<String>, f32)>>::new();
     let mut positive_closures = BTreeSet::<(String, String, String)>::new();
-    let mut negative_closures =
-        BTreeMap::<(String, String, String), BTreeSet<String>>::new();
+    let mut negative_closures = BTreeMap::<(String, String, String), BTreeSet<String>>::new();
     let mut truncated = relations.len() > MAX_RULE_INDUCTION_RELATIONS;
     let mut considered = 0usize;
 
@@ -475,19 +472,11 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
         }
         if negative {
             negative_closures
-                .entry((
-                    name.to_owned(),
-                    relation.from.clone(),
-                    relation.to.clone(),
-                ))
+                .entry((name.to_owned(), relation.from.clone(), relation.to.clone()))
                 .or_default()
                 .extend(relation.evidence_ids.iter().cloned());
         } else {
-            positive_closures.insert((
-                name.to_owned(),
-                relation.from.clone(),
-                relation.to.clone(),
-            ));
+            positive_closures.insert((name.to_owned(), relation.from.clone(), relation.to.clone()));
             outgoing
                 .entry((name.to_owned(), relation.from.clone()))
                 .or_default()
@@ -530,16 +519,18 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
                     evidence.extend(second_evidence.iter().cloned());
                     if let Some(direct) = outgoing
                         .get(&(relation.clone(), origin.clone()))
-                        .and_then(|edges| edges.iter().find(|edge| edge.0.as_str() == destination.as_str()))
+                        .and_then(|edges| {
+                            edges
+                                .iter()
+                                .find(|edge| edge.0.as_str() == destination.as_str())
+                        })
                     {
                         evidence.extend(direct.1.iter().cloned());
                         if evidence.len() >= 2 {
                             pattern.support_examples.push(evidence);
-                            pattern.support_confidences.push(
-                                first_confidence
-                                    .min(*second_confidence)
-                                    .min(direct.2),
-                            );
+                            pattern
+                                .support_confidences
+                                .push(first_confidence.min(*second_confidence).min(direct.2));
                         }
                     }
                 }
@@ -593,9 +584,7 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
         candidates.push(RuleTheoryCandidate {
             relation: relation.clone(),
             rule_id: format!("{relation}_transitivity_candidate"),
-            formula: format!(
-                "{relation}(x, y) AND {relation}(y, z) => {relation}(x, z)"
-            ),
+            formula: format!("{relation}(x, y) AND {relation}(y, z) => {relation}(x, z)"),
             status: if pattern.counterexamples > 0 {
                 RuleHypothesisStatus::Disputed
             } else {
@@ -1073,12 +1062,7 @@ mod tests {
         assert_eq!(conflicts[0].negative_evidence_ids, vec!["negative"]);
     }
 
-    fn relation_record(
-        relation: &str,
-        from: &str,
-        to: &str,
-        evidence: &str,
-    ) -> RelationRecord {
+    fn relation_record(relation: &str, from: &str, to: &str, evidence: &str) -> RelationRecord {
         RelationRecord {
             from: from.into(),
             relation: relation.into(),
