@@ -636,9 +636,7 @@ mod tests {
 
         let encoded = encode(&analysis, 0.9);
         assert!(encoded.relations.iter().any(|relation| {
-            relation.relation == "corefers_to"
-                && relation.from == "it"
-                && relation.to == "aoi"
+            relation.relation == "corefers_to" && relation.from == "it" && relation.to == "aoi"
         }));
         assert!(encoded.report.context_links_encoded > 0);
     }
