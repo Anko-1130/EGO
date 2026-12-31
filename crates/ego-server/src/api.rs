@@ -542,7 +542,7 @@ pub(crate) async fn chat(
         ));
         for hypothesis in knowledge.hypotheses.iter().take(8) {
             prompt.push_str(&format!(
-                "- status={:?}; domain={}; direction={:?}; confidence={:.3}; discovery_samples={}; verification_samples={}; support={:.3}; contradiction={:.3}; mean_absolute_error={:.3}; statement={}\\n",
+                "- status={:?}; domain={}; direction={:?}; confidence={:.3}; discovery_samples={}; verification_samples={}; support={:.3}; contradiction={:.3}; mean_absolute_error={:.3}; statement={}\n",
                 hypothesis.status,
                 quote_prompt_untrusted(&hypothesis.domain_tag),
                 hypothesis.direction,
@@ -563,7 +563,7 @@ pub(crate) async fn chat(
                 .collect::<Vec<_>>()
                 .join(", ");
             prompt.push_str(&format!(
-                "- unresolved event={}; domains=[{}]; absolute_prediction_error={:.3}; evidence_weight={:.3}\\n",
+                "- unresolved event={}; domains=[{}]; absolute_prediction_error={:.3}; evidence_weight={:.3}\n",
                 quote_prompt_untrusted(&unresolved.event_id),
                 domains,
                 unresolved.absolute_error,
@@ -572,7 +572,7 @@ pub(crate) async fn chat(
         }
         for recommendation in knowledge.recommendations.iter().take(4) {
             prompt.push_str(&format!(
-                "- epistemic_drive={:?}; priority={:.3}; confidence={:.3}; rationale={}\\n",
+                "- epistemic_drive={:?}; priority={:.3}; confidence={:.3}; rationale={}\n",
                 recommendation.drive,
                 recommendation.priority,
                 recommendation.confidence,
