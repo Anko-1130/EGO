@@ -21,7 +21,9 @@ pub use formal::{
     prove_polynomial_identity, solve_finite_constraints, solve_linear_equation, verify_proof,
     FiniteConstraintResult, FiniteExpr, FiniteValue, FormalError, LinearEquationResult,
     LinearEquationStatus, PolynomialIdentityResult, ProofFormula, ProofNode, ProofTraceEntry,
-    ProofVerification, QuantifierDomain,
+    ProofVerification, QuantifierDomain, MAX_FINITE_DOMAIN_SIZE, MAX_FINITE_SEARCH_STATES,
+    MAX_FINITE_VARIABLES, MAX_POLYNOMIAL_INPUT_BYTES, MAX_POLYNOMIAL_TERMS, MAX_PROOF_ASSUMPTIONS,
+    MAX_PROOF_DEPTH, MAX_PROOF_NODES, MAX_TERM_EXPONENT,
 };
 pub use logic::{
     check_entailment, check_tautology, EntailmentResult, EntailmentStatus, LogicError, Proposition,
