@@ -898,10 +898,7 @@ mod tests {
             max_steps: 1,
             ..InferenceConfig::default()
         };
-        let facts = vec![
-            fact("is_a", "a", "b", "e1"),
-            fact("is_a", "b", "c", "e2"),
-        ];
+        let facts = vec![fact("is_a", "a", "b", "e1"), fact("is_a", "b", "c", "e2")];
         let result = infer(&facts, &transitivity_rules(), config).unwrap();
         assert!(result.truncated);
     }
