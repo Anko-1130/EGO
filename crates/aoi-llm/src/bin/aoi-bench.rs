@@ -45,11 +45,33 @@ fn main() -> Result<(), Box<dyn Error>> {
     let load_started = Instant::now();
     let (model, tokenizer) = load_inference_checkpoint(&model_path)?;
     let checkpoint_load_ms = load_started.elapsed().as_secs_f64() * 1000.0;
-    let mut prompt_ids = vec![BOS_ID];
-    prompt_ids.extend(tokenizer.encode(&prompt));
+    let mut encoding_latencies = Vec::with_capacity(iterations);
+    let mut prompt_ids = Vec::new();
+    let mut prompt_token_count = 0usize;
+    for _ in 0..iterations {
+        let encoding_started = Instant::now();
+        let encoded = tokenizer.encode(&prompt);
+        encoding_latencies.push(encoding_started.elapsed().as_nanos());
+        prompt_token_count = encoded.len();
+        prompt_ids = vec![BOS_ID];
+        prompt_ids.extend(encoded);
+    }
     if prompt_ids.len() >= model.config().max_seq_len {
         return Err("prompt must leave at least one token of model context".into());
     }
+    encoding_latencies.sort_unstable();
+    let encoding_total_ns: u128 = encoding_latencies.iter().sum();
+    let encoding_total_seconds = encoding_total_ns as f64 / 1_000_000_000.0;
+    let tokenizer_tokens_per_second = if encoding_total_seconds > 0.0 {
+        (prompt_token_count.saturating_mul(iterations)) as f64 / encoding_total_seconds
+    } else {
+        0.0
+    };
+    let tokenizer_bytes_per_second = if encoding_total_seconds > 0.0 {
+        (prompt.len().saturating_mul(iterations)) as f64 / encoding_total_seconds
+    } else {
+        0.0
+    };
 
     let generation = GenerationConfig {
         max_new_tokens: max_new_tokens.min(model.config().max_seq_len - prompt_ids.len()),
@@ -101,6 +123,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         model.kv_cache_bytes_per_token()
     );
     println!("prompt_tokens={}", prompt_ids.len());
+    println!("tokenizer_encoding_iterations={iterations}");
+    println!(
+        "tokenizer_encoding_ms_p50={:.3}",
+        percentile(&encoding_latencies, 50, 100) as f64 / 1_000_000.0
+    );
+    println!(
+        "tokenizer_encoding_ms_p95={:.3}",
+        percentile(&encoding_latencies, 95, 100) as f64 / 1_000_000.0
+    );
+    println!("tokenizer_tokens_per_second={tokenizer_tokens_per_second:.3}");
+    println!("tokenizer_bytes_per_second={tokenizer_bytes_per_second:.3}");
     println!("iterations={iterations}");
     println!("max_new_tokens={}", generation.max_new_tokens);
     println!("temperature={}", generation.temperature);
