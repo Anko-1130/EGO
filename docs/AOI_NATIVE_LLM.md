@@ -10,7 +10,7 @@ The server binds to loopback by default. The model file is selected only with \`
 
 The \`aoi-llm\` workspace crate contains the full inference and training path:
 
-- Byte-level BPE tokenizer with UTF-8-safe decoding, trainable merge vocabulary, BOS/EOS boundaries, and deterministic merge ordering.
+- Byte-level BPE tokenizer with UTF-8-safe decoding, trainable merge vocabulary, BOS/EOS boundaries, and deterministic merge ordering. Encoding uses a versioned priority queue with rank-batched, left-to-right non-overlapping merges; the merge phase is O(n log n) plus vocabulary-rank setup instead of repeated full-sequence rescans. Reference-equivalence tests cover overlapping pairs, repeated text, Japanese, emoji, and deterministic mixed inputs.
 - AOI-owned tensor operations and reverse-mode automatic differentiation for the operations used by the decoder.
 - Causal decoder-only Transformer with token embeddings, RoPE positional rotation, multi-head causal self-attention, RMSNorm, SwiGLU feed-forward blocks, residual connections, and tied embedding/output weights.
 - Greedy and temperature sampling, top-k, nucleus (top-p) filtering, repetition penalty, EOS stopping, deterministic role-specific seeds, and bounded context/generation lengths.
