@@ -704,6 +704,18 @@ pub enum ProofNode {
         implication: Box<ProofNode>,
         argument: Box<ProofNode>,
     },
+    IffIntro {
+        forward: Box<ProofNode>,
+        backward: Box<ProofNode>,
+    },
+    IffElimForward {
+        equivalence: Box<ProofNode>,
+        argument: Box<ProofNode>,
+    },
+    IffElimBackward {
+        equivalence: Box<ProofNode>,
+        argument: Box<ProofNode>,
+    },
     OrIntroLeft {
         proof: Box<ProofNode>,
         other: ProofFormula,
@@ -765,6 +777,9 @@ impl ProofNode {
             Self::AndElimRight { .. } => "and_elim_right",
             Self::ImpliesIntro { .. } => "implies_intro",
             Self::ImpliesElim { .. } => "implies_elim",
+            Self::IffIntro { .. } => "iff_intro",
+            Self::IffElimForward { .. } => "iff_elim_forward",
+            Self::IffElimBackward { .. } => "iff_elim_backward",
             Self::OrIntroLeft { .. } => "or_intro_left",
             Self::OrIntroRight { .. } => "or_intro_right",
             Self::OrElim { .. } => "or_elim",
@@ -921,6 +936,62 @@ fn check_proof_node(
                     return Err(FormalError::ProofRuleMismatch);
                 }
                 *right
+            } else {
+                return Err(FormalError::ProofRuleMismatch);
+            }
+        }
+        ProofNode::IffIntro { forward, backward } => {
+            let forward = check_proof_node(forward, assumptions, depth + 1, state)?;
+            let backward = check_proof_node(backward, assumptions, depth + 1, state)?;
+            let (
+                ProofFormula::Implies {
+                    left: forward_left,
+                    right: forward_right,
+                },
+                ProofFormula::Implies {
+                    left: backward_left,
+                    right: backward_right,
+                },
+            ) = (forward, backward)
+            else {
+                return Err(FormalError::ProofRuleMismatch);
+            };
+            if !formulas_equivalent(&forward_left, &backward_right)?
+                || !formulas_equivalent(&forward_right, &backward_left)?
+            {
+                return Err(FormalError::ProofRuleMismatch);
+            }
+            ProofFormula::Iff {
+                left: forward_left,
+                right: forward_right,
+            }
+        }
+        ProofNode::IffElimForward {
+            equivalence,
+            argument,
+        } => {
+            let equivalence = check_proof_node(equivalence, assumptions, depth + 1, state)?;
+            let argument = check_proof_node(argument, assumptions, depth + 1, state)?;
+            if let ProofFormula::Iff { left, right } = equivalence {
+                if !formulas_equivalent(&left, &argument)? {
+                    return Err(FormalError::ProofRuleMismatch);
+                }
+                *right
+            } else {
+                return Err(FormalError::ProofRuleMismatch);
+            }
+        }
+        ProofNode::IffElimBackward {
+            equivalence,
+            argument,
+        } => {
+            let equivalence = check_proof_node(equivalence, assumptions, depth + 1, state)?;
+            let argument = check_proof_node(argument, assumptions, depth + 1, state)?;
+            if let ProofFormula::Iff { left, right } = equivalence {
+                if !formulas_equivalent(&right, &argument)? {
+                    return Err(FormalError::ProofRuleMismatch);
+                }
+                *left
             } else {
                 return Err(FormalError::ProofRuleMismatch);
             }
@@ -1806,6 +1877,57 @@ mod tests {
         assert_eq!(
             verify_proof(&invalid, &[p, r]),
             Err(FormalError::FormulaMismatch)
+        );
+    }
+
+    #[test]
+    fn biconditional_introduction_requires_both_directions_and_elimination_checks_side() {
+        let p = atom("P");
+        let q = atom("Q");
+        let pq = ProofFormula::Implies {
+            left: Box::new(p.clone()),
+            right: Box::new(q.clone()),
+        };
+        let qp = ProofFormula::Implies {
+            left: Box::new(q.clone()),
+            right: Box::new(p.clone()),
+        };
+        let assumptions = vec![pq.clone(), qp.clone()];
+        let introduction = ProofNode::IffIntro {
+            forward: Box::new(ProofNode::Assumption { formula: pq }),
+            backward: Box::new(ProofNode::Assumption { formula: qp }),
+        };
+        let equivalence = ProofFormula::Iff {
+            left: Box::new(p.clone()),
+            right: Box::new(q.clone()),
+        };
+        assert_eq!(
+            verify_proof(&introduction, &assumptions).unwrap().conclusion,
+            equivalence
+        );
+
+        let elimination = ProofNode::IffElimForward {
+            equivalence: Box::new(ProofNode::Assumption {
+                formula: equivalence.clone(),
+            }),
+            argument: Box::new(ProofNode::Assumption { formula: p.clone() }),
+        };
+        assert_eq!(
+            verify_proof(&elimination, &[equivalence.clone(), p.clone()])
+                .unwrap()
+                .conclusion,
+            q
+        );
+
+        let wrong_side = ProofNode::IffElimForward {
+            equivalence: Box::new(ProofNode::Assumption {
+                formula: equivalence.clone(),
+            }),
+            argument: Box::new(ProofNode::Assumption { formula: q }),
+        };
+        assert_eq!(
+            verify_proof(&wrong_side, &[equivalence]),
+            Err(FormalError::ProofRuleMismatch)
         );
     }
 
