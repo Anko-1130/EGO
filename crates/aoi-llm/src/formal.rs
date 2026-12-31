@@ -1046,7 +1046,7 @@ fn check_proof_node(
             parse_polynomial(term)?;
             if domain == QuantifierDomain::Nat
                 && tokenize_expression(term)?.iter().any(|token| {
-                    matches!(token, ExprToken::Minus | ExprToken::Slash)
+                    matches!(token, ExprToken::Minus | ExprToken::Slash | ExprToken::Name(_))
                 })
             {
                 return Err(FormalError::ProofRuleMismatch);
@@ -1922,6 +1922,111 @@ mod tests {
             solve_finite_constraints(&domains, &[trivial], 1),
             Err(FormalError::SearchBudgetExceeded)
         );
+    }
+
+    #[test]
+    fn natural_quantifier_elimination_accepts_ground_naturals_and_rejects_untyped_terms() {
+        let quantified = ProofFormula::ForAll {
+            var: "n".into(),
+            domain: QuantifierDomain::Nat,
+            body: Box::new(ProofFormula::Eq {
+                left: "n + 0".into(),
+                right: "n".into(),
+            }),
+        };
+        let assumption = ProofNode::Assumption {
+            formula: quantified.clone(),
+        };
+        let valid = ProofNode::ForallElim {
+            proof: Box::new(assumption.clone()),
+            term: "2".into(),
+        };
+        assert!(verify_proof(&valid, &[quantified.clone()]).is_ok());
+
+        let symbolic = ProofNode::ForallElim {
+            proof: Box::new(assumption.clone()),
+            term: "x".into(),
+        };
+        assert_eq!(
+            verify_proof(&symbolic, &[quantified.clone()]),
+            Err(FormalError::ProofRuleMismatch)
+        );
+        let negative = ProofNode::ForallElim {
+            proof: Box::new(assumption),
+            term: "-1".into(),
+        };
+        assert_eq!(
+            verify_proof(&negative, &[quantified]),
+            Err(FormalError::ProofRuleMismatch)
+        );
+    }
+
+    #[test]
+    fn substitution_rejects_variable_capture_under_nested_quantifiers() {
+        let nested = ProofFormula::ForAll {
+            var: "y".into(),
+            domain: QuantifierDomain::Any,
+            body: Box::new(ProofFormula::Atom {
+                name: "P".into(),
+                args: vec!["x".into()],
+            }),
+        };
+        assert_eq!(
+            substitute_formula(&nested, "x", "y"),
+            Err(FormalError::InvalidFormula)
+        );
+    }
+
+    #[test]
+    fn finite_boolean_operators_do_not_hide_non_boolean_operands() {
+        let domains = BTreeMap::from([(
+            "x".into(),
+            vec![FiniteValue::Integer(1), FiniteValue::Integer(2)],
+        )]);
+        let expression = FiniteExpr::Or {
+            operands: vec![
+                FiniteExpr::Literal {
+                    value: FiniteValue::Bool(true),
+                },
+                FiniteExpr::Variable { name: "x".into() },
+            ],
+        };
+        assert_eq!(
+            solve_finite_constraints(&domains, &[expression], 10),
+            Err(FormalError::InvalidConstraint)
+        );
+    }
+
+    #[test]
+    fn finite_solver_bounds_retained_results_without_underreporting_total_solutions() {
+        let domains = (0..8)
+            .map(|index| {
+                (
+                    format!("v{index}"),
+                    vec![FiniteValue::Bool(false), FiniteValue::Bool(true)],
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let constraint = FiniteExpr::Equal {
+            left: Box::new(FiniteExpr::Variable { name: "v0".into() }),
+            right: Box::new(FiniteExpr::Variable { name: "v0".into() }),
+        };
+        let result = solve_finite_constraints(&domains, &[constraint], 256).unwrap();
+        assert_eq!(result.solution_count, 256);
+        assert_eq!(result.solutions.len(), 100);
+        assert!(result.exhaustive);
+    }
+
+    #[test]
+    fn truth_table_proof_checks_the_proposition_and_returns_true() {
+        let tautology = ProofNode::TruthTable {
+            proposition: Proposition::implies(Proposition::atom("P"), Proposition::atom("P")),
+        };
+        assert_eq!(verify_proof(&tautology, &[]).unwrap().conclusion, ProofFormula::True);
+        let invalid = ProofNode::TruthTable {
+            proposition: Proposition::atom("P"),
+        };
+        assert_eq!(verify_proof(&invalid, &[]), Err(FormalError::ProofRuleMismatch));
     }
 
     #[test]
