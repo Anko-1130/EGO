@@ -17,7 +17,7 @@ pub const MAX_FINITE_DOMAIN_SIZE: usize = 64;
 pub const MAX_FINITE_SEARCH_STATES: usize = 1_000_000;
 pub const MAX_FINITE_EVALUATION_STEPS: usize = 5_000_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormalError {
     InvalidExpression,
     UnsupportedExpression,
