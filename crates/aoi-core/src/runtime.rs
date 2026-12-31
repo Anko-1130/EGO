@@ -955,14 +955,16 @@ mod tests {
         assert!(report.one_shot.relations_encoded <= 13);
         assert!(report.one_shot.concepts_encoded + report.one_shot.relations_encoded <= 28);
         assert_eq!(runtime.pecp().record_count(), 1);
-        assert!(runtime
-            .pecp()
-            .memory_records()
-            .last()
-            .unwrap()
-            .domain_tags()
-            .len()
-            <= 32);
+        assert!(
+            runtime
+                .pecp()
+                .memory_records()
+                .last()
+                .unwrap()
+                .domain_tags()
+                .len()
+                <= 32
+        );
         assert!(runtime.verify_memory().is_ok());
     }
 
