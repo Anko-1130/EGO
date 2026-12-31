@@ -332,7 +332,10 @@ impl AoiRuntime {
         // polarity-aware relations. EAB/PECP persist the bounded projection.
         let encoding = one_shot::encode(&analysis, confidence);
         let concepts = encoding.concepts;
-        let relations = encoding.relations;
+        let mut relations = encoding.relations;
+        retain_relations_with_available_concepts(&concepts, &mut relations, |name| {
+            self.eab.contains_concept(name)
+        });
         let one_shot_report = encoding.report;
 
         let unknown_ratio = if analysis.morphemes.is_empty() {
