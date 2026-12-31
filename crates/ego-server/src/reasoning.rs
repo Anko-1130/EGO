@@ -108,7 +108,8 @@ struct FormalProofCheck {
     proof: ProofNode,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct FormalProofResult {
     name: String,
     status: String,
