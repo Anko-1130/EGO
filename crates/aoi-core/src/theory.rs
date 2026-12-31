@@ -186,9 +186,7 @@ pub fn infer(
     let mut known = BTreeMap::<Atom, GroundFact>::new();
     for fact in observed_facts {
         let mut bounded_fact = fact.clone();
-        bounded_fact
-            .evidence_ids
-            .truncate(config.max_evidence_ids);
+        bounded_fact.evidence_ids.truncate(config.max_evidence_ids);
         let entry = known
             .entry(bounded_fact.atom.clone())
             .or_insert_with(|| bounded_fact.clone());
