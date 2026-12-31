@@ -511,6 +511,15 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
                 continue;
             };
             for (second_relation, destination, second_evidence, second_confidence) in second_edges {
+                // Count every two-edge path, even when no direct closure is
+                // present. Otherwise a sparse graph could force an unbounded
+                // Cartesian scan while consuming none of the induction budget.
+                steps = steps.saturating_add(1);
+                if steps > MAX_RULE_INDUCTION_STEPS {
+                    truncated = true;
+                    break 'outer;
+                }
+
                 let Some(closing_edges) =
                     closing_by_pair.get(&(origin.clone(), destination.clone()))
                 else {
@@ -1313,6 +1322,31 @@ mod tests {
             .unwrap();
         assert_eq!(candidate.status, RuleHypothesisStatus::Disputed);
         assert_eq!(candidate.counterexamples, 1);
+    }
+
+    #[test]
+    fn induction_budget_counts_paths_without_direct_closure_edges() {
+        let mut relations = Vec::new();
+        for index in 0..150 {
+            relations.push(relation_record(
+                &format!("relation_{index}"),
+                "origin",
+                "middle",
+                &format!("first-{index}"),
+            ));
+        }
+        for index in 0..150 {
+            relations.push(relation_record(
+                "step",
+                "middle",
+                &format!("destination-{index}"),
+                &format!("second-{index}"),
+            ));
+        }
+
+        let report = hypothesize_transitive_rules(&relations);
+        assert!(report.truncated);
+        assert!(report.candidates.is_empty());
     }
 
     #[test]
