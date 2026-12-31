@@ -190,7 +190,7 @@ impl BpeTokenizer {
 
         let length = sequence.len();
         let mut token_ids: Vec<u32> = sequence.iter().map(|item| item.0).collect();
-        let mut starts: Vec<usize> = sequence.iter().map(|item| item.1).collect();
+        let starts: Vec<usize> = sequence.iter().map(|item| item.1).collect();
         let mut ends: Vec<usize> = sequence.iter().map(|item| item.2).collect();
         let mut previous: Vec<usize> = (0..length)
             .map(|index| index.checked_sub(1).unwrap_or(NO_NODE))
