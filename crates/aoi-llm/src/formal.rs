@@ -76,8 +76,12 @@ impl Rational {
             return Err(FormalError::DivisionByZero);
         }
         if denominator < 0 {
-            numerator = numerator.checked_neg().ok_or(FormalError::NumericOverflow)?;
-            denominator = denominator.checked_neg().ok_or(FormalError::NumericOverflow)?;
+            numerator = numerator
+                .checked_neg()
+                .ok_or(FormalError::NumericOverflow)?;
+            denominator = denominator
+                .checked_neg()
+                .ok_or(FormalError::NumericOverflow)?;
         }
         let divisor = gcd(numerator.unsigned_abs(), denominator as u128);
         let divisor = i128::try_from(divisor).map_err(|_| FormalError::NumericOverflow)?;
@@ -105,7 +109,9 @@ impl Rational {
             .numerator
             .checked_mul(right_factor)
             .ok_or(FormalError::NumericOverflow)?;
-        let numerator = left.checked_add(right).ok_or(FormalError::NumericOverflow)?;
+        let numerator = left
+            .checked_add(right)
+            .ok_or(FormalError::NumericOverflow)?;
         let denominator = self
             .denominator
             .checked_mul(left_factor)
@@ -179,10 +185,7 @@ impl Polynomial {
     }
 
     fn variable(name: String) -> Self {
-        Self(BTreeMap::from([(
-            vec![(name, 1)],
-            Rational::ONE,
-        )]))
+        Self(BTreeMap::from([(vec![(name, 1)], Rational::ONE)]))
     }
 
     fn add(&self, other: &Self, sign: i8) -> Result<Self, FormalError> {
@@ -429,9 +432,10 @@ impl PolynomialParser {
                 }
                 ExprToken::Slash => {
                     self.advance();
-                    let divisor = self.parse_unary()?.constant_value().ok_or(
-                        FormalError::UnsupportedExpression,
-                    )?;
+                    let divisor = self
+                        .parse_unary()?
+                        .constant_value()
+                        .ok_or(FormalError::UnsupportedExpression)?;
                     if divisor.is_zero() {
                         return Err(FormalError::DivisionByZero);
                     }
@@ -569,10 +573,12 @@ pub fn solve_linear_equation(equation: &str) -> Result<LinearEquationResult, For
     if variables.len() != 1 {
         return Err(FormalError::NotSingleVariable);
     }
-    let variable = variables.into_iter().next().ok_or(FormalError::NotSingleVariable)?;
+    let variable = variables
+        .into_iter()
+        .next()
+        .ok_or(FormalError::NotSingleVariable)?;
     if difference.0.keys().any(|monomial| {
-        monomial.iter().any(|(name, _)| name != &variable)
-            || Polynomial::total_degree(monomial) > 1
+        monomial.iter().any(|(name, _)| name != &variable) || Polynomial::total_degree(monomial) > 1
     }) {
         return Err(FormalError::NonLinearEquation);
     }
@@ -604,9 +610,7 @@ pub fn solve_linear_equation(equation: &str) -> Result<LinearEquationResult, For
     }
 
     let solution = constant.checked_neg()?.checked_div(coefficient)?;
-    let certificate = coefficient
-        .checked_mul(solution)?
-        .checked_add(constant)?;
+    let certificate = coefficient.checked_mul(solution)?.checked_add(constant)?;
     if !certificate.is_zero() {
         return Err(FormalError::FormulaMismatch);
     }
@@ -978,7 +982,10 @@ fn check_proof_node(
         ProofNode::EqSym { proof } => {
             let premise = check_proof_node(proof, assumptions, depth + 1, state)?;
             if let ProofFormula::Eq { left, right } = premise {
-                ProofFormula::Eq { left: right, right: left }
+                ProofFormula::Eq {
+                    left: right,
+                    right: left,
+                }
             } else {
                 return Err(FormalError::ProofRuleMismatch);
             }
@@ -1025,10 +1032,9 @@ fn check_proof_node(
             proof,
         } => {
             validate_identifier(variable)?;
-            if assumptions
-                .iter()
-                .any(|item| formula_free_variables(item).map_or(true, |vars| vars.contains(variable)))
-            {
+            if assumptions.iter().any(|item| {
+                formula_free_variables(item).map_or(true, |vars| vars.contains(variable))
+            }) {
                 return Err(FormalError::ProofRuleMismatch);
             }
             let body = check_proof_node(proof, assumptions, depth + 1, state)?;
@@ -1045,9 +1051,9 @@ fn check_proof_node(
             };
             parse_polynomial(term)?;
             if domain == QuantifierDomain::Nat
-                && tokenize_expression(term)?.iter().any(|token| {
-                    matches!(token, ExprToken::Minus | ExprToken::Slash | ExprToken::Name(_))
-                })
+                && tokenize_expression(term)?
+                    .iter()
+                    .any(|token| matches!(token, ExprToken::Minus | ExprToken::Slash | ExprToken::Name(_)))
             {
                 return Err(FormalError::ProofRuleMismatch);
             }
@@ -1107,11 +1113,7 @@ fn check_proof_node(
 }
 
 fn validate_formula(formula: &ProofFormula) -> Result<(), FormalError> {
-    fn visit(
-        formula: &ProofFormula,
-        depth: usize,
-        nodes: &mut usize,
-    ) -> Result<(), FormalError> {
+    fn visit(formula: &ProofFormula, depth: usize, nodes: &mut usize) -> Result<(), FormalError> {
         *nodes = nodes.checked_add(1).ok_or(FormalError::InvalidFormula)?;
         if depth > MAX_FORMULA_DEPTH || *nodes > MAX_FORMULA_NODES {
             return Err(FormalError::InvalidFormula);
@@ -1298,10 +1300,7 @@ fn substitute_formula(
     Ok(result)
 }
 
-fn formulas_equivalent(
-    left: &ProofFormula,
-    right: &ProofFormula,
-) -> Result<bool, FormalError> {
+fn formulas_equivalent(left: &ProofFormula, right: &ProofFormula) -> Result<bool, FormalError> {
     match (left, right) {
         (ProofFormula::Atom { name: a, args: aa }, ProofFormula::Atom { name: b, args: ba }) => {
             if a != b || aa.len() != ba.len() {
@@ -1317,9 +1316,7 @@ fn formulas_equivalent(
         (ProofFormula::True, ProofFormula::True) | (ProofFormula::False, ProofFormula::False) => {
             Ok(true)
         }
-        (ProofFormula::Not { arg: a }, ProofFormula::Not { arg: b }) => {
-            formulas_equivalent(a, b)
-        }
+        (ProofFormula::Not { arg: a }, ProofFormula::Not { arg: b }) => formulas_equivalent(a, b),
         (ProofFormula::And { args: a }, ProofFormula::And { args: b })
         | (ProofFormula::Or { args: a }, ProofFormula::Or { args: b }) => {
             if a.len() != b.len() {
@@ -1333,14 +1330,35 @@ fn formulas_equivalent(
             Ok(true)
         }
         (
-            ProofFormula::Implies { left: al, right: ar },
-            ProofFormula::Implies { left: bl, right: br },
+            ProofFormula::Implies {
+                left: al,
+                right: ar,
+            },
+            ProofFormula::Implies {
+                left: bl,
+                right: br,
+            },
         )
         | (
-            ProofFormula::Iff { left: al, right: ar },
-            ProofFormula::Iff { left: bl, right: br },
+            ProofFormula::Iff {
+                left: al,
+                right: ar,
+            },
+            ProofFormula::Iff {
+                left: bl,
+                right: br,
+            },
         ) => Ok(formulas_equivalent(al, bl)? && formulas_equivalent(ar, br)?),
-        (ProofFormula::Eq { left: al, right: ar }, ProofFormula::Eq { left: bl, right: br }) => {
+        (
+            ProofFormula::Eq {
+                left: al,
+                right: ar,
+            },
+            ProofFormula::Eq {
+                left: bl,
+                right: br,
+            },
+        ) => {
             let first = polynomial_difference(al, ar)?.canonical_equation();
             let second = polynomial_difference(bl, br)?.canonical_equation();
             Ok(first == second)
@@ -1620,7 +1638,9 @@ fn evaluate_finite_expr(
             .get(name)
             .cloned()
             .ok_or(FormalError::InvalidConstraint),
-        FiniteExpr::Add { left, right } => finite_integer_binary(left, right, assignment, i64::checked_add),
+        FiniteExpr::Add { left, right } => {
+            finite_integer_binary(left, right, assignment, i64::checked_add)
+        }
         FiniteExpr::Subtract { left, right } => {
             finite_integer_binary(left, right, assignment, i64::checked_sub)
         }
@@ -1719,11 +1739,7 @@ mod tests {
 
     #[test]
     fn exact_polynomial_expansion_is_verified_and_false_identity_is_rejected() {
-        let valid = prove_polynomial_identity(
-            "(x + y)^2",
-            "x^2 + 2*x*y + y^2",
-        )
-        .unwrap();
+        let valid = prove_polynomial_identity("(x + y)^2", "x^2 + 2*x*y + y^2").unwrap();
         assert!(valid.valid);
         assert_eq!(valid.difference_terms, 0);
 
@@ -1869,11 +1885,19 @@ mod tests {
         let domains = BTreeMap::from([
             (
                 "x".into(),
-                vec![FiniteValue::Integer(1), FiniteValue::Integer(2), FiniteValue::Integer(3)],
+                vec![
+                    FiniteValue::Integer(1),
+                    FiniteValue::Integer(2),
+                    FiniteValue::Integer(3),
+                ],
             ),
             (
                 "y".into(),
-                vec![FiniteValue::Integer(1), FiniteValue::Integer(2), FiniteValue::Integer(3)],
+                vec![
+                    FiniteValue::Integer(1),
+                    FiniteValue::Integer(2),
+                    FiniteValue::Integer(3),
+                ],
             ),
         ]);
         let add = FiniteExpr::Add {
@@ -1890,8 +1914,8 @@ mod tests {
             left: Box::new(FiniteExpr::Variable { name: "x".into() }),
             right: Box::new(FiniteExpr::Variable { name: "y".into() }),
         };
-        let result = solve_finite_constraints(&domains, &[sum_constraint, order_constraint], 100)
-            .unwrap();
+        let result =
+            solve_finite_constraints(&domains, &[sum_constraint, order_constraint], 100).unwrap();
         assert_eq!(result.solution_count, 1);
         assert_eq!(result.states_tested, 9);
         assert_eq!(result.solutions[0]["x"], FiniteValue::Integer(1));
