@@ -875,7 +875,7 @@ mod tests {
                 .as_nanos()
         ));
         {
-            let mut runtime = AoiRuntime::open_file(&path, 100).unwrap();
+            let mut runtime = AoiRuntime::open_file(&path, 512).unwrap();
             let first = runtime
                 .process_utterance("A neural parser is a type of language component.", &[], &[])
                 .unwrap();
@@ -886,10 +886,22 @@ mod tests {
                     && relation.to == "language component"
             }));
             assert!(runtime.verify_memory().is_ok());
+            // Push the first exposure beyond the 128-item working-memory window.
+            // The wider semantic replay index must still reconstruct it.
+            for index in 0..130 {
+                let event_id = format!("filler-{index}");
+                let timestamp = 2_000 + index as u64;
+                runtime
+                    .process_experience(
+                        observation(&event_id, timestamp),
+                        experience(&event_id, timestamp),
+                    )
+                    .unwrap();
+            }
         }
 
         {
-            let mut runtime = AoiRuntime::open_file(&path, 100).unwrap();
+            let mut runtime = AoiRuntime::open_file(&path, 512).unwrap();
             assert!(runtime.eab().relations().iter().any(|relation| {
                 relation.relation == "is_a"
                     && relation.from == "neural parser"
