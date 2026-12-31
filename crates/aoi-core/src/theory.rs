@@ -581,18 +581,18 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
                     // The same event can describe several edges in one
                     // sentence. Such a path is one observation, not independent
                     // support for a general rule.
-                    let first_ids: BTreeSet<&str> =
-                        first_evidence.iter()
+                    let first_ids: BTreeSet<&str> = first_evidence
+                        .iter()
                             .map(String::as_str)
                             .filter(|id| !id.trim().is_empty())
                             .collect();
-                    let second_ids: BTreeSet<&str> =
-                        second_evidence.iter()
+                    let second_ids: BTreeSet<&str> = second_evidence
+                        .iter()
                             .map(String::as_str)
                             .filter(|id| !id.trim().is_empty())
                             .collect();
-                    let closing_ids: BTreeSet<&str> =
-                        closing_evidence.iter()
+                    let closing_ids: BTreeSet<&str> = closing_evidence
+                        .iter()
                             .map(String::as_str)
                             .filter(|id| !id.trim().is_empty())
                             .collect();
