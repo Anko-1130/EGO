@@ -1040,10 +1040,17 @@ fn check_proof_node(
         }
         ProofNode::ForallElim { proof, term } => {
             let quantified = check_proof_node(proof, assumptions, depth + 1, state)?;
-            let ProofFormula::ForAll { var, body, .. } = quantified else {
+            let ProofFormula::ForAll { var, domain, body } = quantified else {
                 return Err(FormalError::ProofRuleMismatch);
             };
             parse_polynomial(term)?;
+            if domain == QuantifierDomain::Nat
+                && tokenize_expression(term)?.iter().any(|token| {
+                    matches!(token, ExprToken::Minus | ExprToken::Slash)
+                })
+            {
+                return Err(FormalError::ProofRuleMismatch);
+            }
             substitute_formula(&body, &var, term)?
         }
         ProofNode::Induction {
@@ -1086,10 +1093,7 @@ fn check_proof_node(
             if !check_tautology(proposition)? {
                 return Err(FormalError::ProofRuleMismatch);
             }
-            ProofFormula::Atom {
-                name: "verified_propositional_tautology".into(),
-                args: Vec::new(),
-            }
+            ProofFormula::True
         }
     };
 
@@ -1277,6 +1281,11 @@ fn substitute_formula(
             if var == variable {
                 formula.clone()
             } else {
+                let replacement_variables = expression_variables(replacement)?;
+                let body_variables = formula_free_variables(body)?;
+                if replacement_variables.contains(var) && body_variables.contains(variable) {
+                    return Err(FormalError::InvalidFormula);
+                }
                 ProofFormula::ForAll {
                     var: var.clone(),
                     domain: *domain,
@@ -1637,24 +1646,26 @@ fn evaluate_finite_expr(
             finite_ordering(left, right, assignment, |ordering| !ordering.is_lt())
         }
         FiniteExpr::And { operands } => {
+            let mut all_true = true;
             for operand in operands {
                 match evaluate_finite_expr(operand, assignment)? {
                     FiniteValue::Bool(true) => {}
-                    FiniteValue::Bool(false) => return Ok(FiniteValue::Bool(false)),
+                    FiniteValue::Bool(false) => all_true = false,
                     _ => return Err(FormalError::InvalidConstraint),
                 }
             }
-            Ok(FiniteValue::Bool(true))
+            Ok(FiniteValue::Bool(all_true))
         }
         FiniteExpr::Or { operands } => {
+            let mut any_true = false;
             for operand in operands {
                 match evaluate_finite_expr(operand, assignment)? {
-                    FiniteValue::Bool(true) => return Ok(FiniteValue::Bool(true)),
+                    FiniteValue::Bool(true) => any_true = true,
                     FiniteValue::Bool(false) => {}
                     _ => return Err(FormalError::InvalidConstraint),
                 }
             }
-            Ok(FiniteValue::Bool(false))
+            Ok(FiniteValue::Bool(any_true))
         }
         FiniteExpr::Not { operand } => match evaluate_finite_expr(operand, assignment)? {
             FiniteValue::Bool(value) => Ok(FiniteValue::Bool(!value)),
