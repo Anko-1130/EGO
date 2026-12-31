@@ -2,6 +2,8 @@
 mod ahc;
 mod eab;
 pub mod lingua;
+pub mod one_shot;
+pub mod theory;
 mod runtime;
 
 pub use ahc::{
@@ -23,4 +25,11 @@ pub use pecp::{
     ExecutionReport, ExecutionRequest, Executor, ExecutorError, GateError, MonotonicClock,
     OperationAction, ResourceClassification, ResourceScope, RuntimePlanError,
     TrustedPermissionAuthority,
+};
+
+pub use one_shot::{OneShotEncoding, OneShotEncodingMode, OneShotLearningReport};
+pub use theory::{
+    construct_from_eab, infer, transitivity_rules, Atom, CognitiveTheorySnapshot, DerivedFact,
+    FramePolarityConflict, GroundFact, HornRule, InferenceConfig, Term, TheoryConflict,
+    TheoryError, TheorySnapshot,
 };
