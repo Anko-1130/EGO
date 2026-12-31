@@ -30,6 +30,20 @@ It does not treat `causes`, `supports`, thematic roles, or arbitrary graph edges
 
 Each derived fact contains the rule identifier, inference depth, confidence attenuation, and bounded evidence IDs. Derived facts are logical consequences of the supplied premises and rules; they are not independent verification of the premises or proof of real-world truth.
 
+## Induced rule hypotheses
+
+In addition to applying the small, explicitly curated transitivity rule set, AOI now performs a separate bounded scan for possible relation regularities in the EAB graph.
+
+For an unfamiliar relation `R`, it looks for evidence patterns of the form:
+
+`R(a, b)` and `R(b, c)` and `R(a, c)`
+
+A rule candidate is emitted only when at least two supporting path examples have pairwise-disjoint event evidence IDs. This prevents repeated edges from a single observation from being counted as independent replication. The induction scan is bounded to 2,048 relation records, 20,000 path checks, and 16 candidate rules.
+
+If an explicit negative closure such as `not_R(a, c)` is present, the candidate is marked disputed and its counterexample evidence is retained. Missing direct evidence is not treated as a negative example.
+
+Crucially, induced hypotheses are never inserted into the executable Horn rule set. They are presented to AOI as untrusted proposals for further examination only. They cannot by themselves justify deductions or authorize actions. This is evidence-driven rule-candidate discovery, not proof that a proposed relation is universally transitive or that AOI has discovered a new law of nature.
+
 ## Resource and integrity boundaries
 
 The implementation uses deterministic ordered maps/sets and finite limits for input facts, rules, predicate arity, proof depth, bindings per rule, evidence IDs, and total inference steps. Truncated inference is reported explicitly.
