@@ -7,7 +7,7 @@ This subsystem gives AOI a bounded path for retaining a useful semantic represen
 ## One-exposure learning path
 
 1. LINGUA parses a Japanese or English utterance into bounded morphemes, semantic frames, role arguments, polarity, modality, tense, conditional markers, references, and ambiguity candidates.
-2. The one-shot encoder converts up to two usable frames into stable frame anchors and typed relations. It preserves the distinction between positive, negative, double-negative, uncertain, modal, and conditional forms.
+2. The one-shot encoder converts up to three usable frames into stable frame anchors and typed relations. It preserves the distinction between positive, negative, double-negative, uncertain, modal, and conditional forms.
 3. The encoder retains up to 3 semantic frames, 15 concepts, and 14 typed relations per observation (29 cognitive tags total, plus PECP's three metadata tags within its 32-tag record limit). The resulting record stays within PECP's existing metadata-tag budget.
 4. AoiRuntime commits the structured evidence through the existing PECP experience transaction. EAB updates its concept/relation candidate graph only after the PECP commit succeeds.
 5. EAB reconstructs the semantic graph from the recent bounded window of PECP's append-only ledger after restart. The EAB working-memory queue remains attention-managed at 128 records, while semantic graph reconstruction scans up to the latest 1,024 PECP records. This separates short-term working memory from a wider durable semantic replay horizon. Records older than that bounded replay window are not guaranteed to be present in the rebuilt EAB graph.
@@ -19,7 +19,7 @@ The raw utterance is not copied into the EAB cognitive metadata projection. Conc
 
 The bounded first-order engine accepts explicit ground facts and Horn rules. It supports shared-variable unification, multi-premise rules, multi-hop forward chaining, contradiction detection, and evidence provenance.
 
-The current EAB-to-theory adapter deliberately admits only relations for which a transitivity rule is explicitly defined:
+The current EAB-to-theory adapter deliberately admits only relations for which a deduction rule is explicitly defined:
 
 - `is_a`
 - `part_of`
@@ -32,13 +32,13 @@ Each derived fact contains the rule identifier, inference depth, confidence atte
 
 ## Induced rule hypotheses
 
-In addition to applying the small, explicitly curated transitivity rule set, AOI now performs a separate bounded scan for possible relation regularities in the EAB graph.
+In addition to applying the small, explicitly curated deduction rule set, AOI performs bounded discovery of relation-composition candidates in the EAB graph, including patterns of the form `R1(x, y) AND R2(y, z) => R3(x, z)`. The composition scan may find cross-predicate regularities; it does not add them to deduction rules.
 
 For an unfamiliar relation `R`, it looks for evidence patterns of the form:
 
 `R(a, b)` and `R(b, c)` and `R(a, c)`
 
-A rule candidate is emitted only when at least two supporting path examples have pairwise-disjoint event evidence IDs. This prevents repeated edges from a single observation from being counted as independent replication. The induction scan is bounded to 2,048 relation records, 20,000 path checks, and 16 candidate rules.
+A positive supporting path is accepted only when all three participating edges have non-empty, pairwise-disjoint PECP event IDs. A candidate is emitted only after at least two complete supporting paths are disjoint from one another, unless a single supported path is explicitly disputed by counterevidence. Missing provenance and edges from the same event do not count as independent evidence. Counterexamples are deduplicated by endpoint pair. This is a conservative provenance proxy, not a statistical independence proof. The induction scan is bounded to 2,048 relation records, 20,000 path/closure checks, and 16 candidate rules.
 
 If an explicit negative closure such as `not_R(a, c)` is present, the candidate is marked disputed and its counterexample evidence is retained. Missing direct evidence is not treated as a negative example.
 
@@ -48,7 +48,7 @@ Crucially, induced hypotheses are never inserted into the executable Horn rule s
 
 The implementation uses deterministic ordered maps/sets and finite limits for input facts, rules, predicate arity, proof depth, bindings per rule, evidence IDs, and total inference steps. Truncated inference is reported explicitly.
 
-PECP remains the durable commit and governance boundary. EAB does not promote a concept or relation to trusted knowledge by frequency alone. One exposure records a candidate; independent verification is still required before any trust promotion path can accept it. The current one-shot semantic projection stores a bounded structured representation in the PECP experience record; it does not by itself provide unlimited full-graph recall beyond EAB's configured replay window.
+PECP remains the durable commit and governance boundary. EAB does not promote a concept or relation to trusted knowledge by frequency alone. One exposure records a candidate; independent verification is still required before any trust promotion path can accept it. The one-shot projection stores up to 15 concepts and 14 relations (29 cognitive tags) in one PECP record. EAB reconstructs the semantic graph from up to 1,024 recent journal records, while its attention-managed working-memory queue remains 128 observations.
 
 No external LLM, cloud inference API, hosted AI service, downloaded corpus, or new external runtime dependency is introduced by these modules.
 
@@ -58,4 +58,4 @@ This is one-shot **semantic memory acquisition**: one clear exposure can be enco
 
 ## Verification target
 
-The workspace tests cover single-exposure taxonomy encoding, polarity preservation, deterministic frame anchors, bounded fallback encoding, multi-hop transitive inference, evidence propagation, contradiction reporting, rejection of unbound rule variables, and runtime integration through one PECP commit. Full CI validation remains the acceptance gate for changes to the repository.
+The workspace tests cover multi-frame one-exposure retention, resolved-reference persistence, polarity preservation, deterministic frame anchors, bounded fallback encoding, multi-hop deduction, cross-relation composition candidates, provenance independence, counterexample handling, evidence propagation, contradiction reporting, rejection of unbound rule variables, and runtime integration through one PECP commit. Full CI validation remains the acceptance gate for changes to the repository.
