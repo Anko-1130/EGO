@@ -740,6 +740,67 @@ mod tests {
     }
 
     #[test]
+    fn contradictions_are_detected_even_without_optional_evidence_ids() {
+        let positive = GroundFact::observed(
+            Atom::positive(
+                "is_a",
+                vec![
+                    Term::Constant("parser".into()),
+                    Term::Constant("component".into()),
+                ],
+            ),
+            0.8,
+            Vec::new(),
+        );
+        let negative = GroundFact::observed(
+            Atom::negative(
+                "is_a",
+                vec![
+                    Term::Constant("parser".into()),
+                    Term::Constant("component".into()),
+                ],
+            ),
+            0.8,
+            Vec::new(),
+        );
+        let result = infer(
+            &[positive, negative],
+            &transitivity_rules(),
+            InferenceConfig::default(),
+        )
+        .unwrap();
+        assert_eq!(result.conflicts.len(), 1);
+        assert!(result.conflicts[0].positive_evidence_ids.is_empty());
+        assert!(result.conflicts[0].negative_evidence_ids.is_empty());
+    }
+
+    #[test]
+    fn semantic_frame_positive_and_negative_polarities_are_compared() {
+        let concepts = vec![
+            ConceptRecord {
+                name: "f000000000001pan".into(),
+                support_count: 1,
+                mean_confidence: 0.9,
+                last_seen_at_ms: 1,
+                evidence_ids: vec!["positive".into()],
+                trusted: false,
+            },
+            ConceptRecord {
+                name: "f000000000001nan".into(),
+                support_count: 1,
+                mean_confidence: 0.9,
+                last_seen_at_ms: 2,
+                evidence_ids: vec!["negative".into()],
+                trusted: false,
+            },
+        ];
+        let conflicts = detect_frame_polarity_conflicts(&concepts);
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].positive_evidence_ids, vec!["positive"]);
+        assert_eq!(conflicts[0].negative_evidence_ids, vec!["negative"]);
+    }
+
+    #[test]
     fn unrelated_predicates_are_not_assumed_transitive() {
         let facts = vec![fact("causes", "smoke", "alarm", "e1"), fact("causes", "alarm", "evacuation", "e2")];
         let result = infer(&facts, &transitivity_rules(), InferenceConfig::default()).unwrap();
