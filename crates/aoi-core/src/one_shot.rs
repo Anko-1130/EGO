@@ -614,7 +614,7 @@ mod tests {
     #[test]
     fn one_exposure_retains_multiple_semantic_frames_within_the_journal_budget() {
         let analysis = analyze(
-            "A parser is a type of language component. A parser learns grammar. A parser produces syntax trees.",
+            "A parser is a type of language component. A parser learns grammar. A parser creates syntax trees.",
             &[],
         );
         let encoded = encode(&analysis, 0.9);
