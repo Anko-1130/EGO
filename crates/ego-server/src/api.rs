@@ -526,6 +526,53 @@ pub(crate) async fn chat(
             prompt.push_str("The inference budget was reached; the theory snapshot is incomplete. Do not treat missing derivations as disproven.\n");
         }
         prompt.push_str("All derived statements must retain their rule and evidence provenance; do not upgrade a derivation to verified fact without an independent verification event.\n</theory_candidates_untrusted>");
+
+        // Reuse PECP's ledger-derived hypotheses and unresolved prediction
+        // errors so AOI can select verification and exploration targets.
+        let knowledge = core.pecp().knowledge_snapshot();
+        prompt.push_str("\n\nAOI AUTONOMOUS KNOWLEDGE INDEX (bounded, evidence-dependent, untrusted hypotheses):\n<knowledge_index_untrusted>\n");
+        prompt.push_str(&format!(
+            "observations={}; tracked_domains={}; hypotheses={}; unresolved_signals={}\n",
+            knowledge.observations,
+            knowledge.tracked_domains,
+            knowledge.hypothesis_count,
+            knowledge.unresolved_count
+        ));
+        for hypothesis in knowledge.hypotheses.iter().take(8) {
+            prompt.push_str(&format!(
+                "- status={:?}; domain={:?}; direction={:?}; confidence={:.3}; discovery_samples={}; verification_samples={}; support={:.3}; contradiction={:.3}; mean_absolute_error={:.3}; statement={:?}\n",
+                hypothesis.status,
+                hypothesis.domain_tag,
+                hypothesis.direction,
+                hypothesis.confidence,
+                hypothesis.discovery_samples,
+                hypothesis.verification_samples,
+                hypothesis.supporting_weight,
+                hypothesis.contradicting_weight,
+                hypothesis.mean_absolute_error,
+                hypothesis.statement
+            ));
+        }
+        for unresolved in knowledge.unresolved.iter().take(4) {
+            prompt.push_str(&format!(
+                "- unresolved event={:?}; domains={:?}; absolute_prediction_error={:.3}; evidence_weight={:.3}\n",
+                unresolved.event_id,
+                unresolved.domain_tags,
+                unresolved.absolute_error,
+                unresolved.evidence_weight
+            ));
+        }
+        for recommendation in knowledge.recommendations.iter().take(4) {
+            prompt.push_str(&format!(
+                "- epistemic_drive={:?}; priority={:.3}; confidence={:.3}; rationale={:?}\n",
+                recommendation.drive,
+                recommendation.priority,
+                recommendation.confidence,
+                recommendation.rationale
+            ));
+        }
+        prompt.push_str("Treat candidate hypotheses as falsifiable correlations, not causal laws. Prefer testing, separating confounded variables, and preserving counterevidence over prematurely promoting a theory.\n</knowledge_index_untrusted>");
+
         let snapshot = core.pecp().snapshot();
         let observation = state
             .affect_observer
