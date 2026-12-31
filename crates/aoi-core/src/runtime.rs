@@ -19,8 +19,8 @@ use pecp::{
 
 use crate::ahc::{AffectiveHeartCore, AffectiveHeartSnapshot, AhcError, CoreValueProfile};
 use crate::eab::{
-    CalibrationReport, CognitiveObservation, Eab, EabConfig, EabError, ObservationSummary,
-    PlanError, PlanTask, RelationEvidence,
+    CalibrationReport, CognitiveObservation, ConceptEvidence, Eab, EabConfig, EabError,
+    ObservationSummary, PlanError, PlanTask, RelationEvidence,
 };
 use crate::lingua::{self, LinguaAnalysis, PartOfSpeech};
 use crate::one_shot::{self, OneShotLearningReport};
@@ -369,6 +369,14 @@ impl AoiRuntime {
             repetition: 0.0,
             repeated_failure: 0.0,
             outcome_confidence: 0.0,
+        };
+        let observation = CognitiveObservation {
+            id: event_id,
+            source: "lingua".into(),
+            occurred_at_ms,
+            confidence,
+            concepts,
+            relations,
         };
         let experience = ExperienceInput {
             event,
