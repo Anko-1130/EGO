@@ -440,7 +440,8 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
     let mut outgoing =
         BTreeMap::<(String, String), Vec<(String, Vec<String>, f32)>>::new();
     let mut positive_closures = BTreeSet::<(String, String, String)>::new();
-    let mut negative_closures = BTreeSet::<(String, String, String)>::new();
+    let mut negative_closures =
+        BTreeMap::<(String, String, String), BTreeSet<String>>::new();
     let mut truncated = relations.len() > MAX_RULE_INDUCTION_RELATIONS;
     let mut considered = 0usize;
 
@@ -457,11 +458,14 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
             continue;
         }
         if negative {
-            negative_closures.insert((
-                name.to_owned(),
-                relation.from.clone(),
-                relation.to.clone(),
-            ));
+            negative_closures
+                .entry((
+                    name.to_owned(),
+                    relation.from.clone(),
+                    relation.to.clone(),
+                ))
+                .or_default()
+                .extend(relation.evidence_ids.iter().cloned());
         } else {
             positive_closures.insert((
                 name.to_owned(),
@@ -523,23 +527,17 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
                         }
                     }
                 }
-                if negative_closures.contains(&negative_key) {
+                if let Some(negative_evidence) = negative_closures.get(&negative_key) {
                     pattern.counterexamples = pattern.counterexamples.saturating_add(1);
-                    for id in first_evidence
-                        .iter()
-                        .chain(second_evidence.iter())
-                    {
-                        pattern.counterexample_ids.insert(id.clone());
-                    }
-                    if let Some(negative_record) = relations.iter().find(|record| {
-                        record.relation == format!("not_{relation}")
-                            && record.from.as_str() == origin.as_str()
-                            && record.to.as_str() == destination.as_str()
-                    }) {
-                        pattern
-                            .counterexample_ids
-                            .extend(negative_record.evidence_ids.iter().cloned());
-                    }
+                    pattern
+                        .counterexample_ids
+                        .extend(first_evidence.iter().cloned());
+                    pattern
+                        .counterexample_ids
+                        .extend(second_evidence.iter().cloned());
+                    pattern
+                        .counterexample_ids
+                        .extend(negative_evidence.iter().cloned());
                 }
             }
         }
