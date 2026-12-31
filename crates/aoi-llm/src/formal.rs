@@ -1052,9 +1052,12 @@ fn check_proof_node(
             };
             parse_polynomial(term)?;
             if domain == QuantifierDomain::Nat
-                && tokenize_expression(term)?
-                    .iter()
-                    .any(|token| matches!(token, ExprToken::Minus | ExprToken::Slash | ExprToken::Name(_)))
+                && tokenize_expression(term)?.iter().any(|token| {
+                    matches!(
+                        token,
+                        ExprToken::Minus | ExprToken::Slash | ExprToken::Name(_)
+                    )
+                })
             {
                 return Err(FormalError::ProofRuleMismatch);
             }
@@ -2053,11 +2056,17 @@ mod tests {
         let tautology = ProofNode::TruthTable {
             proposition: Proposition::implies(Proposition::atom("P"), Proposition::atom("P")),
         };
-        assert_eq!(verify_proof(&tautology, &[]).unwrap().conclusion, ProofFormula::True);
+        assert_eq!(
+            verify_proof(&tautology, &[]).unwrap().conclusion,
+            ProofFormula::True
+        );
         let invalid = ProofNode::TruthTable {
             proposition: Proposition::atom("P"),
         };
-        assert_eq!(verify_proof(&invalid, &[]), Err(FormalError::ProofRuleMismatch));
+        assert_eq!(
+            verify_proof(&invalid, &[]),
+            Err(FormalError::ProofRuleMismatch)
+        );
     }
 
     #[test]
