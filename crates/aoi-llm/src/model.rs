@@ -1883,7 +1883,7 @@ fn sample_next(
     }
 
     let temperature = config.temperature.max(1.0e-4);
-    let mut candidates: Vec<(usize, f32)> = adjusted
+    let candidates: Vec<(usize, f32)> = adjusted
         .iter()
         .enumerate()
         .map(|(index, value)| (index, *value / temperature))
