@@ -547,6 +547,39 @@ pub(crate) async fn chat(
         if inference.truncated {
             prompt.push_str("The inference budget was reached; the theory snapshot is incomplete. Do not treat missing derivations as disproven.\n");
         }
+        if !lingua_report.theory.rule_hypotheses.is_empty() {
+            prompt.push_str("\nINDUCED RULE HYPOTHESES (proposals only; never apply these rules automatically):\n");
+            for hypothesis in lingua_report.theory.rule_hypotheses.iter().take(8) {
+                let evidence = hypothesis
+                    .support_evidence_ids
+                    .iter()
+                    .map(|id| quote_prompt_untrusted(id))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let counterexamples = hypothesis
+                    .counterexample_evidence_ids
+                    .iter()
+                    .map(|id| quote_prompt_untrusted(id))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                prompt.push_str(&format!(
+                    "- rule={}; status={:?}; independent_supports={}; examples={}; confidence={:.3}; support_evidence=[{}]; counterexamples={}; counterexample_evidence=[{}]; formula={}\n",
+                    hypothesis.rule_id,
+                    hypothesis.status,
+                    hypothesis.independent_supports,
+                    hypothesis.supporting_examples,
+                    hypothesis.supporting_confidence,
+                    evidence,
+                    hypothesis.counterexamples,
+                    counterexamples,
+                    quote_prompt_untrusted(&hypothesis.formula)
+                ));
+            }
+            prompt.push_str("These are candidate regularities, not universal laws. A counterexample means the proposed rule is disputed. Seek alternative explanations and more diverse evidence; do not use a candidate rule as a premise for deduction or action.\n");
+        }
+        if lingua_report.theory.rule_hypotheses_truncated {
+            prompt.push_str("Rule induction reached its resource limit; candidate discovery is incomplete.\n");
+        }
         prompt.push_str("All derived statements must retain their rule and evidence provenance; do not upgrade a derivation to verified fact without an independent verification event.\n</theory_candidates_untrusted>");
 
         // Reuse PECP's ledger-derived hypotheses and unresolved prediction
