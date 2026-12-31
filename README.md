@@ -396,3 +396,10 @@ PATHOSは外部crateに依存しないRust標準ライブラリ中心の実装�
 PECPのJSONL台帳は現時点で平文保存です。ファイル権限・暗号化・鍵管理・バックアップ・クラッシュ後のロック回復、および実OSの権限サービスや同意UIとの接続はデプロイ先のTrusted Adapterで実装・検証する必要があります。SHA-256連鎖は改ざん検出用であり、記録者の真正性を単独では保証しません。観測入力の信頼度は出所認証ではないため、人格形成に使う観測イベントは信頼できるSensor / Observation Adapterから供給する必要があります。
 
 詳細仕様：[PATHOS_AFFECT_PERSONALITY.md](docs/PATHOS_AFFECT_PERSONALITY.md) / [PECP_INTEGRATION.md](docs/PECP_INTEGRATION.md) / [AFFECTIVE_COMPLEXES.md](docs/AFFECTIVE_COMPLEXES.md) / [AUTONOMOUS_KNOWLEDGE_ACQUISITION.md](docs/AUTONOMOUS_KNOWLEDGE_ACQUISITION.md)
+
+
+## ワンショット意味学習と理論構築
+
+AOIは、明確な一度の発話から意味フレーム・極性・意味役割を抽出し、PECP台帳へ構造化して記録します。EABはそのグラフを再起動後も復元し、複数の経験をつないで、出典付きの限定的な一階述語推論を行います。推移律は `is_a` / `part_of` / `depends_on` / `requires` に限定し、因果や一般的な関連を安易に推移させません。単発の入力は候補知識として保持し、独立検証前に信頼済み事実へ昇格させません。
+
+詳細：[AOI_ONE_SHOT_LEARNING_AND_THEORY.md](docs/AOI_ONE_SHOT_LEARNING_AND_THEORY.md)
