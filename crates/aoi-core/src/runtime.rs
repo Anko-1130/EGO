@@ -19,7 +19,7 @@ use pecp::{
 
 use crate::ahc::{AffectiveHeartCore, AffectiveHeartSnapshot, AhcError, CoreValueProfile};
 use crate::eab::{
-    CalibrationReport, CognitiveObservation, ConceptEvidence, Eab, EabConfig, EabError,
+    CalibrationReport, CognitiveObservation, Eab, EabConfig, EabError,
     ObservationSummary, PlanError, PlanTask, RelationEvidence,
 };
 use crate::lingua::{self, LinguaAnalysis, PartOfSpeech};
