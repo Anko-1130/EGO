@@ -581,7 +581,9 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
             }
         }
         let counterexamples = pattern.counterexample_keys.len();
-        if independent_supports < 2 && counterexamples == 0 {
+        // A negative closure can dispute an observed candidate, but cannot
+        // invent a candidate by itself when no positive chain example exists.
+        if independent_supports == 0 || (independent_supports < 2 && counterexamples == 0) {
             continue;
         }
         let mean_confidence = if independent_confidences.is_empty() {
@@ -1135,6 +1137,17 @@ mod tests {
             relation_record("causes", "smoke", "alarm", "single-event"),
             relation_record("causes", "alarm", "evacuation", "single-event"),
             relation_record("causes", "smoke", "evacuation", "single-event"),
+        ];
+        let report = hypothesize_transitive_rules(&relations);
+        assert!(report.candidates.is_empty());
+    }
+
+    #[test]
+    fn a_counterexample_without_positive_support_does_not_create_a_rule_candidate() {
+        let relations = vec![
+            relation_record("supports", "a", "b", "e1"),
+            relation_record("supports", "b", "c", "e2"),
+            relation_record("not_supports", "a", "c", "counterexample"),
         ];
         let report = hypothesize_transitive_rules(&relations);
         assert!(report.candidates.is_empty());
