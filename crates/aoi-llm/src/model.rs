@@ -1888,7 +1888,7 @@ fn sample_next(
         .enumerate()
         .map(|(index, value)| (index, *value / temperature))
         .collect();
-    let candidates = rank_candidates(candidates, config.top_k);
+    let mut candidates = rank_candidates(candidates, config.top_k);
     let maximum = candidates.first().map(|item| item.1).unwrap_or(0.0);
     let mut weights: Vec<f32> = candidates
         .iter()
