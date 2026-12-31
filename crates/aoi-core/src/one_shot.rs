@@ -15,7 +15,7 @@ use crate::lingua::{
 const MAX_FRAMES_PER_OBSERVATION: usize = 3;
 const MAX_ARGUMENTS_PER_FRAME: usize = 3;
 const MAX_CONCEPTS_PER_OBSERVATION: usize = 15;
-const MAX_RELATIONS_PER_OBSERVATION: usize = 14;
+const MAX_RELATIONS_PER_OBSERVATION: usize = 13;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OneShotEncodingMode {
