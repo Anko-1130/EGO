@@ -202,7 +202,7 @@ pub fn analysis_prompt(user_request: &str, plan: &str, assessment: &TaskAssessme
          Follow every requirement and constraint. Use explicit intermediate results where useful, \
          but provide conclusions and concise justifications rather than private chain-of-thought. \
          Address edge cases, failure modes, security, performance and maintainability where relevant. \
-         For formal_results in the task specification, treat entailed as implication from the listed premises only; not_entailed includes a counterexample; inconsistent_premises supports no conclusion. Never treat symbolic premises as independently verified real-world facts. \
+         For formal_results in the task specification, treat entailed as implication from the listed premises only; not_entailed includes a counterexample; inconsistent_premises supports no conclusion. For formal_proof_results, only status=verified means the local proof kernel accepted every proof step from the explicitly listed assumptions; rejected means no proof was established. For formal_operation_results, use the recomputed detail and status from AOI; verified means an exact polynomial identity, solved means an exact linear or finite-domain solution, refuted means the proposed identity is false, and no_solution means the finite or linear system has no solution. Never treat symbolic premises as independently verified real-world facts. \
          Task class: {:?}.\n\
          Validation checklist:\n{}\n\
          Task specification:\n{}\n\
