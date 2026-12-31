@@ -16,7 +16,8 @@ const RELATION_TAG_PREFIX: &str = "aoi:r:";
 const SOURCE_TAG_PREFIX: &str = "aoi:s:";
 const TIME_TAG_PREFIX: &str = "aoi:t:";
 const OBSERVATION_CONFIDENCE_TAG_PREFIX: &str = "aoi:p:";
-const MAX_COGNITIVE_TAGS_PER_EXPERIENCE: usize = 24;
+const MAX_COGNITIVE_TAGS_PER_EXPERIENCE: usize = 29;
+const MAX_SEMANTIC_REPLAY_RECORDS: usize = 1_024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EabConfig {
@@ -199,9 +200,11 @@ impl Eab {
     /// promoted; only the journal's already-validated records are considered.
     pub fn rebuild_from_pecp(pecp: &PecpCore, config: EabConfig) -> Result<Self, EabError> {
         let mut eab = Self::new(config)?;
+        // Rebuild long-lived semantic knowledge from a wider journal window
+        // than the short, attention-managed working-memory queue.
         let observation_start = pecp
             .record_count()
-            .saturating_sub(config.max_working_memory);
+            .saturating_sub(MAX_SEMANTIC_REPLAY_RECORDS);
 
         for record in pecp.memory_records().skip(observation_start) {
             let mut concepts = Vec::new();
