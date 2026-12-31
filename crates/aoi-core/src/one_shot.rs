@@ -193,17 +193,20 @@ pub fn encode(analysis: &LinguaAnalysis, confidence: f32) -> OneShotEncoding {
         if expression == antecedent {
             continue;
         }
-        if push_concept(
-            &mut concepts,
-            &mut concept_names,
-            expression.clone(),
-            confidence * 0.55,
-        ) && push_concept(
-            &mut concepts,
-            &mut concept_names,
-            antecedent.clone(),
-            confidence * 0.7,
-        ) {
+        if context_edges.len() < MAX_CONTEXT_LINKS_PER_OBSERVATION
+            && push_concept(
+                &mut concepts,
+                &mut concept_names,
+                expression.clone(),
+                confidence * 0.55,
+            )
+            && push_concept(
+                &mut concepts,
+                &mut concept_names,
+                antecedent.clone(),
+                confidence * 0.7,
+            )
+        {
             context_edges.push((
                 expression,
                 antecedent,
@@ -279,6 +282,9 @@ pub fn encode(analysis: &LinguaAnalysis, confidence: f32) -> OneShotEncoding {
     }
 
     for pair in frame_ids.windows(2) {
+        if context_edges.len() >= MAX_CONTEXT_LINKS_PER_OBSERVATION {
+            break;
+        }
         if pair[0] == pair[1] {
             continue;
         }
@@ -425,13 +431,9 @@ fn ambiguity_label(value: &str) -> String {
     if let Some(label) = clean_label(value) {
         return label;
     }
-    let excerpt: String = value.chars().take(24).collect();
-    let excerpt = excerpt.trim().to_lowercase();
-    let hash = fnv1a64(value.as_bytes()) as u32;
-    let suffix = format!("~{hash:08x}");
-    let maximum = 48usize.saturating_sub(suffix.len());
-    let excerpt: String = excerpt.chars().take(maximum).collect();
-    format!("{excerpt}{suffix}")
+    // The original expression remains in LINGUA's analysis. The graph uses a
+    // compact, safe anchor when the expression exceeds the journal label limit.
+    format!("ambiguity_{:08x}", fnv1a64(value.as_bytes()) as u32)
 }
 
 fn clean_label(value: &str) -> Option<String> {
