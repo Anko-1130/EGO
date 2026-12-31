@@ -25,7 +25,7 @@ The integration target is the current workspace architecture. Functionality is r
 
 The current integration branch extends the canonical architecture in these ways:
 
-1. A single observation can retain up to 3 semantic frames, 15 concepts and 14 typed relations. The 29 cognitive tags plus 3 EAB metadata tags fit PECP's 32-tag record limit.
+1. A single LINGUA observation can retain up to 3 semantic frames, 15 concepts and 13 typed relations. The 28 cognitive tags, one `lingua` domain tag and 3 EAB metadata tags fit PECP's 32-tag record limit.
 2. Resolved reference links, unresolved candidate referents and adjacent clause order are stored as low-confidence, evidence-linked graph relations. They are context candidates, not verified coreference or causality.
 3. EAB's 128-observation attention-managed working memory is separated from its 1,024-record semantic graph replay window. Replay remains bounded; older evidence can be outside the reconstructed graph.
 4. The Horn theory engine derives only from explicit, admitted rules. A separate bounded induction pass proposes cross-relation compositions (`R1(x, y) AND R2(y, z) => R3(x, z)`) from provenance-separated graph evidence; no induced rule enters the executable rule set.
