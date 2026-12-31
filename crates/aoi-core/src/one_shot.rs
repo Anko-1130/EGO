@@ -706,7 +706,7 @@ mod tests {
     }
 
     #[test]
-    fn ambiguity_links_are_bounded_and_do_not_exceed_peCP_semantic_budget() {
+    fn ambiguity_links_are_bounded_and_respect_pecp_semantic_budget() {
         let analysis = analyze(
             "研究者は実験室で装置を使う。考えながら実装する。AまたはBを選択する。",
             &[],
