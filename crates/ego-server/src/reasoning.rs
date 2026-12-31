@@ -782,12 +782,7 @@ fn parse_plan(raw: &str) -> Option<TaskPlan> {
                             None,
                         )
                     }
-                    Err(error) => (
-                        "linear_equation",
-                        "rejected",
-                        None,
-                        Some(error.to_string()),
-                    ),
+                    Err(error) => ("linear_equation", "rejected", None, Some(error.to_string())),
                 }
             }
             FormalOperation::FiniteConstraints {
@@ -1187,7 +1182,6 @@ mod tests {
             Some("FormulaMismatch")
         );
     }
-
 
     #[test]
     fn planner_rejects_invalid_arithmetic_and_finite_constraint_claims() {
