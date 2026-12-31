@@ -22,7 +22,9 @@ use crate::eab::{
     CalibrationReport, CognitiveObservation, ConceptEvidence, Eab, EabConfig, EabError,
     ObservationSummary, PlanError, PlanTask, RelationEvidence,
 };
-use crate::lingua::{self, LinguaAnalysis, PartOfSpeech, SemanticRole};
+use crate::lingua::{self, LinguaAnalysis};
+use crate::one_shot::{self, OneShotLearningReport};
+use crate::theory::{self, CognitiveTheorySnapshot, TheoryError};
 
 static UTTERANCE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
@@ -45,6 +47,8 @@ fn retain_relations_with_available_concepts(
 pub struct AoiUtteranceReport {
     pub analysis: LinguaAnalysis,
     pub cycle: AoiCycleResult,
+    pub one_shot: OneShotLearningReport,
+    pub theory: CognitiveTheorySnapshot,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +84,7 @@ pub enum AoiRuntimeError {
     Pecp(String),
     ObservationEventMismatch,
     ReservedJournalTag,
+    Theory(TheoryError),
 }
 
 impl Display for AoiRuntimeError {
@@ -97,6 +102,7 @@ impl Display for AoiRuntimeError {
                     "domain tags must not use AOI's reserved cognitive metadata prefixes"
                 )
             }
+            Self::Theory(error) => write!(formatter, "theory construction error: {error}"),
         }
     }
 }
@@ -118,6 +124,12 @@ impl From<AhcError> for AoiRuntimeError {
 impl From<CoreError> for AoiRuntimeError {
     fn from(value: CoreError) -> Self {
         Self::Pecp(value.to_string())
+    }
+}
+
+impl From<TheoryError> for AoiRuntimeError {
+    fn from(value: TheoryError) -> Self {
+        Self::Theory(value)
     }
 }
 
@@ -316,92 +328,13 @@ impl AoiRuntime {
         let confidence =
             (analysis.confidence * (1.0 - ambiguity_ratio.min(1.0) * 0.35)).clamp(0.0, 1.0);
 
-        let mut concepts = Vec::new();
-        let mut relations = Vec::new();
-        let mut seen_concepts = BTreeSet::new();
-        let mut seen_relations = BTreeSet::new();
-        for morpheme in &analysis.morphemes {
-            if matches!(
-                morpheme.pos,
-                PartOfSpeech::Noun
-                    | PartOfSpeech::ProperNoun
-                    | PartOfSpeech::Verb
-                    | PartOfSpeech::Adjective
-            ) && !morpheme.lemma.trim().is_empty()
-            {
-                if let Some(name) = cognitive_label(&morpheme.lemma) {
-                    if seen_concepts.insert(name.clone()) {
-                        concepts.push(ConceptEvidence {
-                            name,
-                            confidence: confidence * 0.8,
-                        });
-                    }
-                }
-            }
-        }
-        for frame in &analysis.frames {
-            let Some(predicate) = cognitive_label(&frame.predicate) else {
-                continue;
-            };
-            if seen_concepts.insert(predicate.clone()) {
-                concepts.push(ConceptEvidence {
-                    name: predicate.clone(),
-                    confidence,
-                });
-            }
-            for argument in &frame.arguments {
-                let Some(from) = cognitive_label(&argument.text) else {
-                    continue;
-                };
-                let role = match argument.role {
-                    SemanticRole::Topic => "topic_of",
-                    SemanticRole::Agent => "agent_of",
-                    SemanticRole::Theme => "theme_of",
-                    SemanticRole::Goal => "goal_of",
-                    SemanticRole::Source => "source_of",
-                    SemanticRole::Location => "location_of",
-                    SemanticRole::Instrument => "instrument_of",
-                    SemanticRole::Attribute => "attribute_of",
-                    SemanticRole::Other => "related_to",
-                };
-                // Repeated sentences in one utterance are multiple mentions,
-                // not independent corroborating observations. Deduplicate here
-                // so one observation cannot inflate EAB support counts or fail
-                // its duplicate-relation validation.
-                if seen_relations.insert((from.clone(), role, predicate.clone())) {
-                    relations.push(RelationEvidence {
-                        from,
-                        relation: role.into(),
-                        to: predicate.clone(),
-                        confidence,
-                    });
-                }
-            }
-        }
+        // Encode one exposure into stable semantic anchors and typed,
+        // polarity-aware relations. EAB/PECP persist the bounded projection.
+        let encoding = one_shot::encode(&analysis, confidence);
+        let concepts = encoding.concepts;
+        let relations = encoding.relations;
+        let one_shot_report = encoding.report;
 
-        // PECP reserves three tags for observation provenance. Keep the
-        // semantic projection within the remaining per-experience budget.
-        concepts.truncate(10);
-        // Truncating the concept candidates can otherwise leave edges whose
-        // endpoints are absent from both this observation and the existing
-        // graph. EAB rejects such dangling edges, so discard them before commit.
-        retain_relations_with_available_concepts(&concepts, &mut relations, |name| {
-            self.eab.contains_concept(name)
-        });
-        relations.truncate(10);
-        let observation = CognitiveObservation {
-            id: event_id.clone(),
-            source: match analysis.language {
-                lingua::Language::Japanese => "lingua:japanese".into(),
-                lingua::Language::English => "lingua:english".into(),
-                lingua::Language::Mixed => "lingua:mixed".into(),
-                lingua::Language::Unknown => "lingua:unknown".into(),
-            },
-            occurred_at_ms,
-            confidence,
-            concepts,
-            relations,
-        };
         let unknown_ratio = if analysis.morphemes.is_empty() {
             0.0
         } else {
@@ -456,7 +389,13 @@ impl AoiRuntime {
         };
         let cycle =
             self.process_experience_with_human_evidence(observation, experience, human_evidence)?;
-        Ok(AoiUtteranceReport { analysis, cycle })
+        let theory = self.theory_snapshot()?;
+        Ok(AoiUtteranceReport {
+            analysis,
+            cycle,
+            one_shot: one_shot_report,
+            theory,
+        })
     }
 
     /// Record explicit user feedback as an outcome event through the same
@@ -661,6 +600,12 @@ impl AoiRuntime {
 
     pub fn calibration_report(&self) -> CalibrationReport {
         self.eab.calibration_report()
+    }
+
+    /// Reconstruct a bounded theory from the current evidence graph. Derived
+    /// statements retain provenance and are candidates, not trusted facts.
+    pub fn theory_snapshot(&self) -> Result<CognitiveTheorySnapshot, TheoryError> {
+        theory::construct_from_eab(&self.eab.relations(), &self.eab.concepts())
     }
 
     pub fn verify_memory(&self) -> Result<(), LedgerError> {
