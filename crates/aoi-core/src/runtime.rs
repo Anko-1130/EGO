@@ -19,8 +19,8 @@ use pecp::{
 
 use crate::ahc::{AffectiveHeartCore, AffectiveHeartSnapshot, AhcError, CoreValueProfile};
 use crate::eab::{
-    CalibrationReport, CognitiveObservation, Eab, EabConfig, EabError,
-    ObservationSummary, PlanError, PlanTask, RelationEvidence,
+    CalibrationReport, CognitiveObservation, Eab, EabConfig, EabError, ObservationSummary,
+    PlanError, PlanTask, RelationEvidence,
 };
 use crate::lingua::{self, LinguaAnalysis, PartOfSpeech};
 use crate::one_shot::{self, OneShotLearningReport};
@@ -860,11 +860,7 @@ mod tests {
     fn one_exposure_taxonomy_is_remembered_and_combined_into_a_new_derivation() {
         let mut runtime = AoiRuntime::in_memory(100).unwrap();
         let first = runtime
-            .process_utterance(
-                "A neural parser is a type of language component.",
-                &[],
-                &[],
-            )
+            .process_utterance("A neural parser is a type of language component.", &[], &[])
             .unwrap();
         assert!(first.one_shot.single_exposure_retained);
         assert!(runtime.eab().relations().iter().any(|relation| {
