@@ -699,8 +699,7 @@ mod tests {
         let encoded = encode(&analysis, 0.9);
         assert!(encoded.report.ambiguities_retained > 0);
         assert!(encoded.relations.iter().any(|relation| {
-            relation.relation == "possible_role"
-                && relation.from.contains("実験室")
+            relation.relation == "possible_role" && relation.from.contains("実験室")
         }));
         assert!(encoded.concepts.len() <= MAX_CONCEPTS_PER_OBSERVATION);
         assert!(encoded.relations.len() <= MAX_RELATIONS_PER_OBSERVATION);
