@@ -10,7 +10,7 @@ This subsystem gives AOI a bounded path for retaining a useful semantic represen
 2. The one-shot encoder converts up to three usable frames into stable frame anchors and typed relations. It preserves the distinction between positive, negative, double-negative, uncertain, modal, and conditional forms.
 3. The encoder retains up to 3 semantic frames, 15 concepts, and 14 typed relations per observation (29 cognitive tags total, plus PECP's three metadata tags within its 32-tag record limit). The resulting record stays within PECP's existing metadata-tag budget.
 4. AoiRuntime commits the structured evidence through the existing PECP experience transaction. EAB updates its concept/relation candidate graph only after the PECP commit succeeds.
-5. EAB reconstructs the semantic graph from the recent bounded window of PECP's append-only ledger after restart. The EAB working-memory queue remains attention-managed at 128 records, while semantic graph reconstruction scans up to the latest 1,024 PECP records. This separates short-term working memory from a wider durable semantic replay horizon. Records older than that bounded replay window are not guaranteed to be present in the rebuilt EAB graph.
+5. EAB reconstructs the semantic graph from the recent bounded window of PECP's append-only ledger after restart. The default EAB working-memory queue remains attention-managed at 128 observations, while semantic graph reconstruction scans up to the latest 1,024 PECP records. This separates short-term working memory from a wider durable semantic replay horizon. Records older than that bounded replay window are not guaranteed to be present in the rebuilt EAB graph.
 6. Resolved coreference is retained as `corefers_to`; unresolved referents are retained as low-confidence `possible_refers_to` edges when candidate alternatives exist. Consecutive frames receive a `next_clause` edge, preserving limited discourse order without asserting causality.\n7. AOI's reasoning context receives a bounded list of recalled premise relations and their evidence IDs, separately from newly derived theory candidates, so recalled claims can be reconsidered without confusing observation with inference.
 
 The raw utterance is not copied into the EAB cognitive metadata projection. Concept labels and relation endpoints are extracted semantic terms; they remain untrusted evidence, not verified facts. English leading articles are normalized during subject extraction (for example, “a language component” maps to “language component”) so equivalent references can participate in later composition.
@@ -26,7 +26,7 @@ The current EAB-to-theory adapter deliberately admits only relations for which a
 - `depends_on`
 - `requires`
 
-It does not treat `causes`, `supports`, thematic roles, or arbitrary graph edges as transitive. Negative relations remain signed evidence and are not silently converted to positive facts. A positive/negative pair is surfaced as a conflict rather than resolved by majority vote.
+The deductive core does not assume that `causes`, `supports`, thematic roles, or arbitrary graph edges are transitive. The separate induction pass may inspect cross-relation compositions as candidates, but it does not use those candidates to derive facts. Negative relations remain signed evidence and are not silently converted to positive facts. A positive/negative pair is surfaced as a conflict rather than resolved by majority vote.
 
 Each derived fact contains the rule identifier, inference depth, confidence attenuation, and bounded evidence IDs. Derived facts are logical consequences of the supplied premises and rules; they are not independent verification of the premises or proof of real-world truth.
 
@@ -34,9 +34,11 @@ Each derived fact contains the rule identifier, inference depth, confidence atte
 
 In addition to applying the small, explicitly curated deduction rule set, AOI performs bounded discovery of relation-composition candidates in the EAB graph, including patterns of the form `R1(x, y) AND R2(y, z) => R3(x, z)`. The composition scan may find cross-predicate regularities; it does not add them to deduction rules.
 
-For an unfamiliar relation `R`, it looks for evidence patterns of the form:
+For a relation composition, it looks for repeated evidence patterns of the form:
 
-`R(a, b)` and `R(b, c)` and `R(a, c)`
+`R1(a, b)` and `R2(b, c)` and `R3(a, c)`
+
+The familiar transitivity case is the special case where `R1 = R2 = R3`.
 
 A positive supporting path is accepted only when all three participating edges have non-empty, pairwise-disjoint PECP event IDs. A candidate is emitted only after at least two complete supporting paths are disjoint from one another, unless a single supported path is explicitly disputed by counterevidence. Missing provenance and edges from the same event do not count as independent evidence. Counterexamples are deduplicated by endpoint pair. This is a conservative provenance proxy, not a statistical independence proof. The induction scan is bounded to 2,048 relation records, 20,000 path/closure checks, and 16 candidate rules.
 
