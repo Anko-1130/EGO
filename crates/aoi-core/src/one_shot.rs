@@ -251,6 +251,9 @@ pub fn encode(analysis: &LinguaAnalysis, confidence: f32) -> OneShotEncoding {
     }
 
     for pair in frame_ids.windows(2) {
+        if pair[0] == pair[1] {
+            continue;
+        }
         context_edges.push((
             pair[0].clone(),
             pair[1].clone(),
