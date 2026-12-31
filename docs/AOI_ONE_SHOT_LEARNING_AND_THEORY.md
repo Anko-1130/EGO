@@ -10,7 +10,7 @@ This subsystem gives AOI a bounded path for retaining a useful semantic represen
 2. The one-shot encoder converts up to two usable frames into stable frame anchors and typed relations. It preserves the distinction between positive, negative, double-negative, uncertain, modal, and conditional forms.
 3. The encoder emits at most 10 concepts and 10 relations for one observation. The resulting record stays within PECP's existing metadata-tag budget.
 4. AoiRuntime commits the structured evidence through the existing PECP experience transaction. EAB updates its concept/relation candidate graph only after the PECP commit succeeds.
-5. EAB reconstructs the semantic graph from PECP's append-only ledger after restart. A single statement therefore does not need to be repeated merely to be available for later retrieval.
+5. EAB reconstructs the semantic graph from the recent bounded window of PECP's append-only ledger after restart. The default EAB working-memory replay window is 128 records; the underlying PECP ledger retains its longer history, but concepts outside that replay window are not guaranteed to be present in the rebuilt EAB graph. A single statement within the replay window therefore does not need to be repeated merely to be available for later retrieval.
 
 The raw utterance is not copied into the EAB cognitive metadata projection. Concept labels and relation endpoints are extracted semantic terms; they remain untrusted evidence, not verified facts.
 
@@ -33,7 +33,7 @@ Each derived fact contains the rule identifier, inference depth, confidence atte
 
 The implementation uses deterministic ordered maps/sets and finite limits for input facts, rules, predicate arity, proof depth, bindings per rule, evidence IDs, and total inference steps. Truncated inference is reported explicitly.
 
-PECP remains the durable commit and governance boundary. EAB does not promote a concept or relation to trusted knowledge by frequency alone. One exposure records a candidate; independent verification is still required before any trust promotion path can accept it.
+PECP remains the durable commit and governance boundary. EAB does not promote a concept or relation to trusted knowledge by frequency alone. One exposure records a candidate; independent verification is still required before any trust promotion path can accept it. The current one-shot semantic projection stores a bounded structured representation in the PECP experience record; it does not by itself provide unlimited full-graph recall beyond EAB's configured replay window.
 
 No external LLM, cloud inference API, hosted AI service, downloaded corpus, or new external runtime dependency is introduced by these modules.
 
