@@ -538,7 +538,7 @@ pub struct LinearEquationResult {
     pub exact_value: Option<String>,
     pub coefficient: Option<String>,
     pub constant: Option<String>,
-    pub method: &'static str,
+    pub method: String,
 }
 
 pub fn solve_linear_equation(equation: &str) -> Result<LinearEquationResult, FormalError> {
@@ -561,8 +561,11 @@ pub fn solve_linear_equation(equation: &str) -> Result<LinearEquationResult, For
         return Err(FormalError::InvalidEquation);
     }
 
-    let mut difference = polynomial_difference(left.trim(), right.trim())?;
-    let variables = difference.variables();
+    let left_polynomial = parse_polynomial(left.trim())?;
+    let right_polynomial = parse_polynomial(right.trim())?;
+    let mut variables = left_polynomial.variables();
+    variables.extend(right_polynomial.variables());
+    let difference = left_polynomial.add(&right_polynomial, -1)?;
     if variables.len() != 1 {
         return Err(FormalError::NotSingleVariable);
     }
@@ -596,7 +599,7 @@ pub fn solve_linear_equation(equation: &str) -> Result<LinearEquationResult, For
             exact_value: None,
             coefficient: Some(coefficient.format()),
             constant: Some(constant.format()),
-            method: "exact_rational_polynomial_analysis",
+            method: "exact_rational_polynomial_analysis".into(),
         });
     }
 
@@ -607,15 +610,13 @@ pub fn solve_linear_equation(equation: &str) -> Result<LinearEquationResult, For
     if !certificate.is_zero() {
         return Err(FormalError::FormulaMismatch);
     }
-    difference.0.clear();
-
     Ok(LinearEquationResult {
         status: LinearEquationStatus::Solved,
         variable: Some(variable),
         exact_value: Some(solution.format()),
         coefficient: Some(coefficient.format()),
         constant: Some(constant.format()),
-        method: "exact_rational_polynomial_analysis",
+        method: "exact_rational_polynomial_analysis".into(),
     })
 }
 
@@ -787,7 +788,7 @@ pub struct ProofVerification {
     pub conclusion: ProofFormula,
     pub checked_steps: u32,
     pub proof_trace: Vec<ProofTraceEntry>,
-    pub checker: &'static str,
+    pub checker: String,
 }
 
 struct ProofState {
@@ -815,7 +816,7 @@ pub fn verify_proof(
         conclusion,
         checked_steps: state.checked_steps,
         proof_trace: state.proof_trace,
-        checker: "AOI_FORMAL_KERNEL_V1",
+        checker: "AOI_FORMAL_KERNEL_V1".into(),
     })
 }
 
@@ -871,17 +872,24 @@ fn check_proof_node(
                 args: vec![left, right],
             }
         }
-        ProofNode::AndElimLeft { proof } | ProofNode::AndElimRight { proof } => {
+        ProofNode::AndElimLeft { proof } => {
             let premise = check_proof_node(proof, assumptions, depth + 1, state)?;
             if let ProofFormula::And { args } = premise {
                 if args.len() != 2 {
                     return Err(FormalError::ProofRuleMismatch);
                 }
-                if matches!(proof, ProofNode::AndElimLeft { .. }) {
-                    args[0].clone()
-                } else {
-                    args[1].clone()
+                args[0].clone()
+            } else {
+                return Err(FormalError::ProofRuleMismatch);
+            }
+        }
+        ProofNode::AndElimRight { proof } => {
+            let premise = check_proof_node(proof, assumptions, depth + 1, state)?;
+            if let ProofFormula::And { args } = premise {
+                if args.len() != 2 {
+                    return Err(FormalError::ProofRuleMismatch);
                 }
+                args[1].clone()
             } else {
                 return Err(FormalError::ProofRuleMismatch);
             }
@@ -1052,6 +1060,12 @@ fn check_proof_node(
             else {
                 return Err(FormalError::ProofRuleMismatch);
             };
+            if assumptions
+                .iter()
+                .any(|item| formula_free_variables(item).map_or(true, |vars| vars.contains(var)))
+            {
+                return Err(FormalError::ProofRuleMismatch);
+            }
             let base_formula = substitute_formula(body, var, "0")?;
             let successor_formula = substitute_formula(body, var, &format!("({var} + 1)"))?;
             let base_result = check_proof_node(base, assumptions, depth + 1, state)?;
@@ -1081,7 +1095,7 @@ fn check_proof_node(
 
     validate_formula(&result)?;
     state.proof_trace.push(ProofTraceEntry {
-        step: state.checked_steps,
+        step: state.proof_trace.len() as u32 + 1,
         rule: proof.rule_name().to_owned(),
         conclusion: result.clone(),
     });
@@ -1468,6 +1482,7 @@ pub fn solve_finite_constraints(
     }
 
     let mut solutions = Vec::new();
+    let mut solution_count = 0usize;
     let mut assignment = BTreeMap::new();
     let mut states_tested = 0usize;
     enumerate_finite_assignments(
@@ -1477,10 +1492,9 @@ pub fn solve_finite_constraints(
         constraints,
         &mut assignment,
         &mut solutions,
+        &mut solution_count,
         &mut states_tested,
     )?;
-    let solution_count = solutions.len();
-    solutions.truncate(100);
     Ok(FiniteConstraintResult {
         solutions,
         solution_count,
@@ -1546,6 +1560,7 @@ fn enumerate_finite_assignments(
     constraints: &[FiniteExpr],
     assignment: &mut BTreeMap<String, FiniteValue>,
     solutions: &mut Vec<BTreeMap<String, FiniteValue>>,
+    solution_count: &mut usize,
     states_tested: &mut usize,
 ) -> Result<(), FormalError> {
     if index == names.len() {
@@ -1559,7 +1574,12 @@ fn enumerate_finite_assignments(
                 _ => return Err(FormalError::InvalidConstraint),
             }
         }
-        solutions.push(assignment.clone());
+        *solution_count = solution_count
+            .checked_add(1)
+            .ok_or(FormalError::SearchBudgetExceeded)?;
+        if solutions.len() < 100 {
+            solutions.push(assignment.clone());
+        }
         return Ok(());
     }
     let name = &names[index];
@@ -1573,6 +1593,7 @@ fn enumerate_finite_assignments(
             constraints,
             assignment,
             solutions,
+            solution_count,
             states_tested,
         )?;
     }
@@ -1617,16 +1638,20 @@ fn evaluate_finite_expr(
         }
         FiniteExpr::And { operands } => {
             for operand in operands {
-                if evaluate_finite_expr(operand, assignment)? != FiniteValue::Bool(true) {
-                    return Ok(FiniteValue::Bool(false));
+                match evaluate_finite_expr(operand, assignment)? {
+                    FiniteValue::Bool(true) => {}
+                    FiniteValue::Bool(false) => return Ok(FiniteValue::Bool(false)),
+                    _ => return Err(FormalError::InvalidConstraint),
                 }
             }
             Ok(FiniteValue::Bool(true))
         }
         FiniteExpr::Or { operands } => {
             for operand in operands {
-                if evaluate_finite_expr(operand, assignment)? == FiniteValue::Bool(true) {
-                    return Ok(FiniteValue::Bool(true));
+                match evaluate_finite_expr(operand, assignment)? {
+                    FiniteValue::Bool(true) => return Ok(FiniteValue::Bool(true)),
+                    FiniteValue::Bool(false) => {}
+                    _ => return Err(FormalError::InvalidConstraint),
                 }
             }
             Ok(FiniteValue::Bool(false))
