@@ -1080,7 +1080,18 @@ fn parse_english_frame(sentence: &str, tokens: &[Morpheme]) -> Option<SemanticFr
     } else {
         auxiliary_index
     };
-    let subject = words[..auxiliary_index].join(" ").trim().to_owned();
+    // Strip only a leading grammatical article, not arbitrary prefixes.
+    // This lets equivalent noun phrases share a stable concept identity:
+    // "a language component" and "language component".
+    let subject_start = usize::from(
+        lower
+            .first()
+            .is_some_and(|word| matches!(word.as_str(), "a" | "an" | "the")),
+    );
+    let subject = words[subject_start..auxiliary_index]
+        .join(" ")
+        .trim()
+        .to_owned();
     let mut polarity = Polarity::Positive;
     let negated_between = if lexical_index > auxiliary_index {
         lower[auxiliary_index + 1..=lexical_index]
@@ -1626,6 +1637,7 @@ mod tests {
     fn english_taxonomic_copula_normalizes_to_is_a() {
         let result = analyze("A neural parser is a type of language component.", &[]);
         assert_eq!(result.frames[0].predicate, "is_a");
+        assert_eq!(result.frames[0].arguments[0].text, "neural parser");
         assert_eq!(result.frames[0].arguments[1].text, "language component");
     }
 
