@@ -18,15 +18,27 @@ fn main() -> Result<(), Box<dyn Error>> {
     let model_path = args
         .next()
         .map(PathBuf::from)
-        .ok_or("usage: aoi-bench <checkpoint> <prompt> [iterations] [max-new-tokens]")?;
+        .ok_or("usage: aoi-bench <checkpoint> <prompt> [iterations] [max-new-tokens] [temperature] [top-k] [top-p]")?;
     let prompt = args.next().ok_or("prompt is required")?;
     let iterations: usize = args.next().unwrap_or_else(|| "5".into()).parse()?;
     let max_new_tokens: usize = args.next().unwrap_or_else(|| "32".into()).parse()?;
+    let temperature: f32 = args.next().unwrap_or_else(|| "0.0".into()).parse()?;
+    let top_k: usize = args.next().unwrap_or_else(|| "1".into()).parse()?;
+    let top_p: f32 = args.next().unwrap_or_else(|| "1.0".into()).parse()?;
+    if args.next().is_some() {
+        return Err("too many arguments; see aoi-bench usage".into());
+    }
     if iterations == 0 || max_new_tokens == 0 {
         return Err("iterations and max-new-tokens must be greater than zero".into());
     }
     if iterations > 10_000 {
         return Err("iterations must not exceed 10000".into());
+    }
+    if !temperature.is_finite() || !(0.0..=1.5).contains(&temperature) {
+        return Err("temperature must be finite and between 0.0 and 1.5".into());
+    }
+    if !top_p.is_finite() || !(0.0..=1.0).contains(&top_p) {
+        return Err("top-p must be finite and between 0.0 and 1.0".into());
     }
 
     let checkpoint_bytes = std::fs::metadata(&model_path)?.len();
@@ -41,9 +53,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let generation = GenerationConfig {
         max_new_tokens: max_new_tokens.min(model.config().max_seq_len - prompt_ids.len()),
-        temperature: 0.0,
-        top_k: 1,
-        top_p: 1.0,
+        temperature,
+        top_k,
+        top_p,
         repetition_penalty: 1.0,
         repetition_window: 0,
         seed: 1,
@@ -90,6 +102,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     println!("prompt_tokens={}", prompt_ids.len());
     println!("iterations={iterations}");
+    println!("max_new_tokens={}", generation.max_new_tokens);
+    println!("temperature={}", generation.temperature);
+    println!("top_k={}", generation.top_k);
+    println!("top_p={}", generation.top_p);
     println!("generated_tokens={generated_tokens}");
     println!("tokens_per_second={tokens_per_second:.3}");
     println!(
