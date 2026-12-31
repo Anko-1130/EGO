@@ -3,8 +3,8 @@ mod ahc;
 mod eab;
 pub mod lingua;
 pub mod one_shot;
-pub mod theory;
 mod runtime;
+pub mod theory;
 
 pub use ahc::{
     AffectiveHeartCore, AffectiveHeartSnapshot, AhcError, CoreValueProfile, MotivationSignal,
