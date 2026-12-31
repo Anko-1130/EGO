@@ -1902,7 +1902,9 @@ mod tests {
             right: Box::new(q.clone()),
         };
         assert_eq!(
-            verify_proof(&introduction, &assumptions).unwrap().conclusion,
+            verify_proof(&introduction, &assumptions)
+                .unwrap()
+                .conclusion,
             equivalence
         );
 
