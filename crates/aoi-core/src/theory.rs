@@ -557,15 +557,24 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
                         pattern
                             .counterexample_keys
                             .insert((origin.clone(), destination.clone()));
-                        pattern
-                            .counterexample_ids
-                            .extend(first_evidence.iter().cloned());
-                        pattern
-                            .counterexample_ids
-                            .extend(second_evidence.iter().cloned());
-                        pattern
-                            .counterexample_ids
-                            .extend(closing_evidence.iter().cloned());
+                        pattern.counterexample_ids.extend(
+                            first_evidence
+                                .iter()
+                                .filter(|id| !id.trim().is_empty())
+                                .cloned(),
+                        );
+                        pattern.counterexample_ids.extend(
+                            second_evidence
+                                .iter()
+                                .filter(|id| !id.trim().is_empty())
+                                .cloned(),
+                        );
+                        pattern.counterexample_ids.extend(
+                            closing_evidence
+                                .iter()
+                                .filter(|id| !id.trim().is_empty())
+                                .cloned(),
+                        );
                         continue;
                     }
 
@@ -573,11 +582,20 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
                     // sentence. Such a path is one observation, not independent
                     // support for a general rule.
                     let first_ids: BTreeSet<&str> =
-                        first_evidence.iter().map(String::as_str).collect();
+                        first_evidence.iter()
+                            .map(String::as_str)
+                            .filter(|id| !id.trim().is_empty())
+                            .collect();
                     let second_ids: BTreeSet<&str> =
-                        second_evidence.iter().map(String::as_str).collect();
+                        second_evidence.iter()
+                            .map(String::as_str)
+                            .filter(|id| !id.trim().is_empty())
+                            .collect();
                     let closing_ids: BTreeSet<&str> =
-                        closing_evidence.iter().map(String::as_str).collect();
+                        closing_evidence.iter()
+                            .map(String::as_str)
+                            .filter(|id| !id.trim().is_empty())
+                            .collect();
                     let independent_edges = !first_ids.is_empty()
                         && !second_ids.is_empty()
                         && !closing_ids.is_empty()
@@ -589,9 +607,14 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
                     }
 
                     let mut evidence = BTreeSet::new();
-                    evidence.extend(first_evidence.iter().cloned());
-                    evidence.extend(second_evidence.iter().cloned());
-                    evidence.extend(closing_evidence.iter().cloned());
+                    for id in first_evidence
+                        .iter()
+                        .chain(second_evidence)
+                        .chain(closing_evidence)
+                        .filter(|id| !id.trim().is_empty())
+                    {
+                        evidence.insert(id.clone());
+                    }
                     pattern.support_examples.push(evidence);
                     pattern.support_confidences.push(
                         first_confidence
