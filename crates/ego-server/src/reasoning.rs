@@ -1,7 +1,8 @@
 use aoi_llm::{
     analysis_prompt as native_analysis_prompt, assess_task, check_entailment,
     planning_prompt as native_planning_prompt, synthesis_prompt as native_synthesis_prompt,
-    EntailmentStatus, Proposition, ReasoningMode as NativeReasoningMode, MAX_LOGIC_PREMISES,
+    verify_proof, EntailmentStatus, Proposition, ProofFormula, ProofNode, ReasoningMode as NativeReasoningMode,
+    MAX_LOGIC_PREMISES, MAX_PROOF_ASSUMPTIONS,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -67,6 +68,10 @@ pub struct ReasoningTelemetry {
     pub calibration_brier_score: f32,
     pub expected_calibration_error: f32,
     pub plan_valid: bool,
+    pub formal_check_count: u8,
+    pub formal_proof_count: u8,
+    pub formal_proofs_verified: u8,
+    pub formal_proofs_rejected: u8,
     pub parallel_analysis: bool,
     pub analysis_tracks: u8,
     pub review_rounds: u8,
@@ -94,6 +99,24 @@ struct FormalLogicResult {
     counterexample: Option<BTreeMap<String, bool>>,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FormalProofCheck {
+    name: String,
+    #[serde(default)]
+    assumptions: Vec<ProofFormula>,
+    proof: ProofNode,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct FormalProofResult {
+    name: String,
+    status: String,
+    conclusion: Option<ProofFormula>,
+    checked_steps: u32,
+    reason: Option<String>,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct TaskPlan {
@@ -106,6 +129,11 @@ struct TaskPlan {
     /// Results are recomputed locally; any model-supplied values are overwritten.
     #[serde(default)]
     formal_results: Vec<FormalLogicResult>,
+    #[serde(default)]
+    formal_proofs: Vec<FormalProofCheck>,
+    /// Proof validity is always recomputed by AOI's local proof kernel.
+    #[serde(default)]
+    formal_proof_results: Vec<FormalProofResult>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -170,6 +198,12 @@ pub async fn generate(
     let parsed = parse_plan(&raw_plan);
     let plan_valid = parsed.is_some();
     let plan = parsed.unwrap_or_else(fallback_plan);
+    let formal_check_count = plan.formal_results.len().min(u8::MAX as usize) as u8;
+    let formal_proof_count = plan.formal_proof_results.len().min(u8::MAX as usize) as u8;
+    let formal_proofs_verified = plan.formal_proof_results.iter()
+        .filter(|result| result.status == "verified").count().min(u8::MAX as usize) as u8;
+    let formal_proofs_rejected = plan.formal_proof_results.iter()
+        .filter(|result| result.status == "rejected").count().min(u8::MAX as usize) as u8;
     let plan_json = serde_json::to_string(&plan).unwrap_or_else(|_| "{}".into());
 
     let primary_prompt = format!(
@@ -361,6 +395,10 @@ pub async fn generate(
             calibration_brier_score: control.calibration_brier_score,
             expected_calibration_error: control.expected_calibration_error,
             plan_valid,
+            formal_check_count,
+            formal_proof_count,
+            formal_proofs_verified,
+            formal_proofs_rejected,
             parallel_analysis: true,
             analysis_tracks: tracks,
             review_rounds,
@@ -395,6 +433,10 @@ fn direct_telemetry(score: u8, control: ReasoningControl) -> ReasoningTelemetry 
         calibration_brier_score: control.calibration_brier_score,
         expected_calibration_error: control.expected_calibration_error,
         plan_valid: false,
+        formal_check_count: 0,
+        formal_proof_count: 0,
+        formal_proofs_verified: 0,
+        formal_proofs_rejected: 0,
         parallel_analysis: false,
         analysis_tracks: 0,
         review_rounds: 0,
@@ -571,11 +613,19 @@ fn parse_plan(raw: &str) -> Option<TaskPlan> {
         || plan.assumptions.len() > 5
         || !(2..=7).contains(&plan.verification_checks.len())
         || plan.formal_checks.len() > 4
+        || plan.formal_proofs.len() > 2
         || plan.formal_checks.iter().any(|check| {
             check.name.trim().is_empty()
                 || check.name.len() > 120
                 || check.name.chars().any(char::is_control)
                 || check.premises.len() > MAX_LOGIC_PREMISES
+        })
+        || plan.formal_proofs.iter().any(|check| {
+            check.name.trim().is_empty()
+                || check.name.len() > 120
+                || check.name.chars().any(char::is_control)
+                || check.assumptions.len() > MAX_PROOF_ASSUMPTIONS
+                || serde_json::to_vec(check).map_or(true, |bytes| bytes.len() > 16_384)
         })
         || plan
             .subproblems
@@ -598,6 +648,25 @@ fn parse_plan(raw: &str) -> Option<TaskPlan> {
             assignments_examined: result.assignments_examined,
             counterexample: result.counterexample,
         });
+    }
+    plan.formal_proof_results.clear();
+    for check in &plan.formal_proofs {
+        match verify_proof(&check.proof, &check.assumptions) {
+            Ok(result) => plan.formal_proof_results.push(FormalProofResult {
+                name: check.name.clone(),
+                status: "verified".into(),
+                conclusion: Some(result.conclusion),
+                checked_steps: result.checked_steps,
+                reason: None,
+            }),
+            Err(error) => plan.formal_proof_results.push(FormalProofResult {
+                name: check.name.clone(),
+                status: "rejected".into(),
+                conclusion: None,
+                checked_steps: 0,
+                reason: Some(error.to_string()),
+            }),
+        }
     }
     Some(plan)
 }
@@ -638,6 +707,8 @@ fn fallback_plan() -> TaskPlan {
         ],
         formal_checks: Vec::new(),
         formal_results: Vec::new(),
+        formal_proofs: Vec::new(),
+        formal_proof_results: Vec::new(),
     }
 }
 
