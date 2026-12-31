@@ -15,6 +15,7 @@ pub const MAX_PROOF_ASSUMPTIONS: usize = 32;
 pub const MAX_FINITE_VARIABLES: usize = 16;
 pub const MAX_FINITE_DOMAIN_SIZE: usize = 64;
 pub const MAX_FINITE_SEARCH_STATES: usize = 1_000_000;
+pub const MAX_FINITE_EVALUATION_STEPS: usize = 5_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormalError {
@@ -1506,6 +1507,12 @@ pub fn solve_finite_constraints(
     let mut node_count = 0usize;
     for constraint in constraints {
         validate_finite_expr(constraint, 0, &mut node_count, &clean_domains)?;
+    }
+    if total_states
+        .checked_mul(node_count)
+        .map_or(true, |steps| steps > MAX_FINITE_EVALUATION_STEPS)
+    {
+        return Err(FormalError::SearchBudgetExceeded);
     }
 
     let mut solutions = Vec::new();
