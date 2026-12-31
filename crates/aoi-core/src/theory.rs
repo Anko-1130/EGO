@@ -510,7 +510,7 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
                     evidence.extend(second_evidence.iter().cloned());
                     if let Some(direct) = outgoing
                         .get(&(relation.clone(), origin.clone()))
-                        .and_then(|edges| edges.iter().find(|edge| edge.0 == *destination))
+                        .and_then(|edges| edges.iter().find(|edge| edge.0.as_str() == destination.as_str()))
                     {
                         evidence.extend(direct.1.iter().cloned());
                         if evidence.len() >= 2 {
@@ -533,8 +533,8 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
                     }
                     if let Some(negative_record) = relations.iter().find(|record| {
                         record.relation == format!("not_{relation}")
-                            && record.from == *origin
-                            && record.to == *destination
+                            && record.from.as_str() == origin.as_str()
+                            && record.to.as_str() == destination.as_str()
                     }) {
                         pattern
                             .counterexample_ids
@@ -1053,6 +1053,102 @@ mod tests {
         assert_eq!(conflicts.len(), 1);
         assert_eq!(conflicts[0].positive_evidence_ids, vec!["positive"]);
         assert_eq!(conflicts[0].negative_evidence_ids, vec!["negative"]);
+    }
+
+    fn relation_record(
+        relation: &str,
+        from: &str,
+        to: &str,
+        evidence: &str,
+    ) -> RelationRecord {
+        RelationRecord {
+            from: from.into(),
+            relation: relation.into(),
+            to: to.into(),
+            support_count: 1,
+            mean_confidence: 0.9,
+            last_seen_at_ms: 1,
+            evidence_ids: vec![evidence.into()],
+            trusted: false,
+        }
+    }
+
+    #[test]
+    fn induced_rule_requires_two_independent_evidence_sets() {
+        let relations = vec![
+            relation_record("supports", "a", "b", "e1"),
+            relation_record("supports", "b", "c", "e2"),
+            relation_record("supports", "a", "c", "e3"),
+            relation_record("supports", "d", "e", "e4"),
+            relation_record("supports", "e", "f", "e5"),
+            relation_record("supports", "d", "f", "e6"),
+        ];
+        let report = hypothesize_transitive_rules(&relations);
+        let candidate = report
+            .candidates
+            .iter()
+            .find(|item| item.relation == "supports")
+            .unwrap();
+        assert_eq!(candidate.status, RuleHypothesisStatus::Candidate);
+        assert_eq!(candidate.independent_supports, 2);
+        assert_eq!(candidate.supporting_examples, 2);
+        assert!(!report.truncated);
+        // The induction pass proposes a rule; it does not mutate the
+        // executable rule set or infer a supports(a, c) consequence.
+        assert!(!transitivity_rules()
+            .iter()
+            .any(|rule| rule.id == candidate.rule_id));
+    }
+
+    #[test]
+    fn one_observation_cannot_induce_a_general_rule() {
+        let relations = vec![
+            relation_record("causes", "smoke", "alarm", "single-event"),
+            relation_record("causes", "alarm", "evacuation", "single-event"),
+            relation_record("causes", "smoke", "evacuation", "single-event"),
+        ];
+        let report = hypothesize_transitive_rules(&relations);
+        assert!(report.candidates.is_empty());
+    }
+
+    #[test]
+    fn counterexample_marks_an_induced_rule_as_disputed() {
+        let relations = vec![
+            relation_record("causes", "a", "b", "e1"),
+            relation_record("causes", "b", "c", "e2"),
+            relation_record("causes", "a", "c", "e3"),
+            relation_record("causes", "d", "e", "e4"),
+            relation_record("causes", "e", "f", "e5"),
+            relation_record("causes", "d", "f", "e6"),
+            relation_record("not_causes", "a", "c", "counterexample"),
+        ];
+        let report = hypothesize_transitive_rules(&relations);
+        let candidate = report
+            .candidates
+            .iter()
+            .find(|item| item.relation == "causes")
+            .unwrap();
+        assert_eq!(candidate.status, RuleHypothesisStatus::Disputed);
+        assert_eq!(candidate.counterexamples, 1);
+        assert!(candidate
+            .counterexample_evidence_ids
+            .contains(&"counterexample".into()));
+    }
+
+    #[test]
+    fn induction_respects_relation_and_path_budgets() {
+        let relations = (0..=MAX_RULE_INDUCTION_RELATIONS)
+            .map(|index| {
+                relation_record(
+                    "linked_to",
+                    &format!("node-{index}"),
+                    &format!("node-{}", index + 1),
+                    &format!("e{index}"),
+                )
+            })
+            .collect::<Vec<_>>();
+        let report = hypothesize_transitive_rules(&relations);
+        assert!(report.truncated);
     }
 
     #[test]
