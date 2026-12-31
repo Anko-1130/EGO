@@ -261,11 +261,18 @@ pub fn infer(
                     fact,
                     rule_id: rule.id.clone(),
                 };
-                let replace = round_candidates
-                    .get(&atom)
-                    .map(|existing| candidate.fact.confidence > existing.fact.confidence)
-                    .unwrap_or(true);
-                if replace {
+                if let Some(existing) = round_candidates.get_mut(&atom) {
+                    let mut combined_evidence = existing.fact.evidence_ids.clone();
+                    merge_evidence(
+                        &mut combined_evidence,
+                        &candidate.fact.evidence_ids,
+                        config.max_evidence_ids,
+                    );
+                    if candidate.fact.confidence > existing.fact.confidence {
+                        *existing = candidate;
+                    }
+                    existing.fact.evidence_ids = combined_evidence;
+                } else {
                     round_candidates.insert(atom, candidate);
                 }
                 steps = steps.saturating_add(1);
@@ -513,7 +520,7 @@ fn validate_config(config: InferenceConfig) -> Result<(), TheoryError> {
 }
 
 fn validate_fact(fact: &GroundFact) -> Result<(), TheoryError> {
-    validate_atom(&fact.atom)?;
+    validate_atom(&fact.atom).map_err(|_| TheoryError::InvalidFact("atom_shape"))?;
     if !is_ground(&fact.atom) {
         return Err(TheoryError::InvalidFact("fact_contains_variable"));
     }
@@ -602,35 +609,40 @@ fn detect_conflicts<'a>(
     facts: impl Iterator<Item = &'a GroundFact>,
     max_evidence: usize,
 ) -> Vec<TheoryConflict> {
-    let mut grouped = BTreeMap::<(String, Vec<Term>), (Vec<String>, Vec<String>)>::new();
+    let mut grouped =
+        BTreeMap::<(String, Vec<Term>), (bool, bool, Vec<String>, Vec<String>)>::new();
     for fact in facts {
         let key = (fact.atom.predicate.clone(), fact.atom.arguments.clone());
         let pair = grouped.entry(key).or_default();
         if fact.atom.negated {
-            merge_evidence(&mut pair.1, &fact.evidence_ids, max_evidence);
+            pair.1 = true;
+            merge_evidence(&mut pair.3, &fact.evidence_ids, max_evidence);
         } else {
-            merge_evidence(&mut pair.0, &fact.evidence_ids, max_evidence);
+            pair.0 = true;
+            merge_evidence(&mut pair.2, &fact.evidence_ids, max_evidence);
         }
     }
     grouped
         .into_iter()
-        .filter_map(|((predicate, arguments), (positive_ids, negative_ids))| {
-            if positive_ids.is_empty() || negative_ids.is_empty() {
-                return None;
-            }
-            Some(TheoryConflict {
-                positive: Atom::positive(predicate.clone(), arguments.clone()),
-                negative: Atom::negative(predicate, arguments),
-                positive_evidence_ids: positive_ids,
-                negative_evidence_ids: negative_ids,
-            })
-        })
+        .filter_map(
+            |((predicate, arguments), (has_positive, has_negative, positive_ids, negative_ids))| {
+                if !has_positive || !has_negative {
+                    return None;
+                }
+                Some(TheoryConflict {
+                    positive: Atom::positive(predicate.clone(), arguments.clone()),
+                    negative: Atom::negative(predicate, arguments),
+                    positive_evidence_ids: positive_ids,
+                    negative_evidence_ids: negative_ids,
+                })
+            },
+        )
         .collect()
 }
 
 fn detect_frame_polarity_conflicts(concepts: &[ConceptRecord]) -> Vec<FramePolarityConflict> {
     let mut grouped =
-        BTreeMap::<String, (Vec<String>, Vec<String>)>::new();
+        BTreeMap::<String, (bool, bool, Vec<String>, Vec<String>)>::new();
     for concept in concepts {
         let bytes = concept.name.as_bytes();
         if bytes.len() != 16
@@ -643,15 +655,18 @@ fn detect_frame_polarity_conflicts(concepts: &[ConceptRecord]) -> Vec<FramePolar
         let polarity = bytes[13];
         let entry = grouped.entry(identity).or_default();
         if polarity == b'p' {
-            merge_evidence(&mut entry.0, &concept.evidence_ids, MAX_DEFAULT_EVIDENCE_IDS);
+            entry.0 = true;
+            merge_evidence(&mut entry.2, &concept.evidence_ids, MAX_DEFAULT_EVIDENCE_IDS);
         } else if polarity == b'n' {
-            merge_evidence(&mut entry.1, &concept.evidence_ids, MAX_DEFAULT_EVIDENCE_IDS);
+            entry.1 = true;
+            merge_evidence(&mut entry.3, &concept.evidence_ids, MAX_DEFAULT_EVIDENCE_IDS);
         }
     }
     grouped
         .into_iter()
-        .filter_map(|(frame_identity, (positive_evidence_ids, negative_evidence_ids))| {
-            if positive_evidence_ids.is_empty() || negative_evidence_ids.is_empty() {
+        .filter_map(
+            |(frame_identity, (has_positive, has_negative, positive_evidence_ids, negative_evidence_ids))| {
+            if !has_positive || !has_negative {
                 return None;
             }
             Some(FramePolarityConflict {
