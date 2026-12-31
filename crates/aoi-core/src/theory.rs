@@ -440,13 +440,11 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
     type Edge = (String, Vec<String>, f32);
     type ClosingEdge = (String, bool, Vec<String>, f32);
 
-    const INTERNAL_RELATIONS: &[&str] = &[
-        "pr", "tp", "ag", "th", "go", "sr", "lc", "in", "at", "ot",
-    ];
+    const INTERNAL_RELATIONS: &[&str] =
+        &["pr", "tp", "ag", "th", "go", "sr", "lc", "in", "at", "ot"];
 
     let mut outgoing = BTreeMap::<(String, String), Vec<Edge>>::new();
-    let mut outgoing_by_source =
-        BTreeMap::<String, Vec<(String, String, Vec<String>, f32)>>::new();
+    let mut outgoing_by_source = BTreeMap::<String, Vec<(String, String, Vec<String>, f32)>>::new();
     let mut closing_by_pair = BTreeMap::<(String, String), Vec<ClosingEdge>>::new();
     let mut truncated = relations.len() > MAX_RULE_INDUCTION_RELATIONS;
 
@@ -467,7 +465,12 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
         closing_by_pair
             .entry((relation.from.clone(), relation.to.clone()))
             .or_default()
-            .push((name.to_owned(), negative, relation.evidence_ids.clone(), confidence));
+            .push((
+                name.to_owned(),
+                negative,
+                relation.evidence_ids.clone(),
+                confidence,
+            ));
 
         if !negative {
             outgoing
@@ -494,11 +497,7 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
         edges.sort_by(|left, right| left.0.cmp(&right.0));
     }
     for edges in outgoing_by_source.values_mut() {
-        edges.sort_by(|left, right| {
-            left.0
-                .cmp(&right.0)
-                .then_with(|| left.1.cmp(&right.1))
-        });
+        edges.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
     }
     for edges in closing_by_pair.values_mut() {
         edges.sort_by(|left, right| {
@@ -508,8 +507,7 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
         });
     }
 
-    let mut patterns =
-        BTreeMap::<(String, String, String), RulePatternEvidence>::new();
+    let mut patterns = BTreeMap::<(String, String, String), RulePatternEvidence>::new();
     let mut steps = 0usize;
     'outer: for ((first_relation, origin), first_edges) in &outgoing {
         for (middle, first_evidence, first_confidence) in first_edges {
@@ -625,13 +623,12 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
             continue;
         }
 
-        let relation_label = if first_relation == second_relation
-            && second_relation == conclusion_relation
-        {
-            first_relation.clone()
-        } else {
-            format!("{first_relation} + {second_relation} => {conclusion_relation}")
-        };
+        let relation_label =
+            if first_relation == second_relation && second_relation == conclusion_relation {
+                first_relation.clone()
+            } else {
+                format!("{first_relation} + {second_relation} => {conclusion_relation}")
+            };
         let mean_confidence = if independent_confidences.is_empty() {
             0.0
         } else {
@@ -1197,8 +1194,9 @@ mod tests {
         let candidate = report
             .candidates
             .iter()
-            .find(|item| item.formula
-                == "has_feature(x, y) AND depends_on(y, z) => constrains(x, z)")
+            .find(|item| {
+                item.formula == "has_feature(x, y) AND depends_on(y, z) => constrains(x, z)"
+            })
             .unwrap();
         assert_eq!(candidate.status, RuleHypothesisStatus::Candidate);
         assert_eq!(candidate.independent_supports, 2);
