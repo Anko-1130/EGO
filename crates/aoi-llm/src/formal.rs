@@ -16,6 +16,7 @@ pub const MAX_FINITE_VARIABLES: usize = 16;
 pub const MAX_FINITE_DOMAIN_SIZE: usize = 64;
 pub const MAX_FINITE_SEARCH_STATES: usize = 1_000_000;
 pub const MAX_FINITE_EVALUATION_STEPS: usize = 5_000_000;
+pub const MAX_FINITE_RETURNED_SOLUTIONS: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormalError {
@@ -1460,6 +1461,7 @@ pub enum FiniteExpr {
 pub struct FiniteConstraintResult {
     pub solutions: Vec<BTreeMap<String, FiniteValue>>,
     pub solution_count: usize,
+    pub solutions_truncated: bool,
     pub states_tested: usize,
     pub exhaustive: bool,
 }
@@ -1518,25 +1520,14 @@ pub fn solve_finite_constraints(
         return Err(FormalError::SearchBudgetExceeded);
     }
 
-    let mut solutions = Vec::new();
-    let mut solution_count = 0usize;
-    let mut assignment = BTreeMap::new();
-    let mut states_tested = 0usize;
-    enumerate_finite_assignments(
-        0,
-        &names,
-        &clean_domains,
-        constraints,
-        &mut assignment,
-        &mut solutions,
-        &mut solution_count,
-        &mut states_tested,
-    )?;
+    let mut search = FiniteSearchState::default();
+    enumerate_finite_assignments(0, &names, &clean_domains, constraints, &mut search)?;
     Ok(FiniteConstraintResult {
-        solutions,
-        solution_count,
-        states_tested,
-        exhaustive: states_tested == total_states,
+        solutions_truncated: search.solution_count > search.solutions.len(),
+        solutions: search.solutions,
+        solution_count: search.solution_count,
+        states_tested: search.states_tested,
+        exhaustive: search.states_tested == total_states,
     })
 }
 
@@ -1590,51 +1581,49 @@ fn validate_finite_expr(
     Ok(())
 }
 
+#[derive(Debug, Default)]
+struct FiniteSearchState {
+    assignment: BTreeMap<String, FiniteValue>,
+    solutions: Vec<BTreeMap<String, FiniteValue>>,
+    solution_count: usize,
+    states_tested: usize,
+}
+
 fn enumerate_finite_assignments(
     index: usize,
     names: &[String],
     domains: &BTreeMap<String, Vec<FiniteValue>>,
     constraints: &[FiniteExpr],
-    assignment: &mut BTreeMap<String, FiniteValue>,
-    solutions: &mut Vec<BTreeMap<String, FiniteValue>>,
-    solution_count: &mut usize,
-    states_tested: &mut usize,
+    search: &mut FiniteSearchState,
 ) -> Result<(), FormalError> {
     if index == names.len() {
-        *states_tested = states_tested
+        search.states_tested = search
+            .states_tested
             .checked_add(1)
             .ok_or(FormalError::SearchBudgetExceeded)?;
         for constraint in constraints {
-            match evaluate_finite_expr(constraint, assignment)? {
+            match evaluate_finite_expr(constraint, &search.assignment)? {
                 FiniteValue::Bool(true) => {}
                 FiniteValue::Bool(false) => return Ok(()),
                 _ => return Err(FormalError::InvalidConstraint),
             }
         }
-        *solution_count = solution_count
+        search.solution_count = search
+            .solution_count
             .checked_add(1)
             .ok_or(FormalError::SearchBudgetExceeded)?;
-        if solutions.len() < 100 {
-            solutions.push(assignment.clone());
+        if search.solutions.len() < MAX_FINITE_RETURNED_SOLUTIONS {
+            search.solutions.push(search.assignment.clone());
         }
         return Ok(());
     }
     let name = &names[index];
     let values = domains.get(name).ok_or(FormalError::InvalidFiniteDomain)?;
     for value in values {
-        assignment.insert(name.clone(), value.clone());
-        enumerate_finite_assignments(
-            index + 1,
-            names,
-            domains,
-            constraints,
-            assignment,
-            solutions,
-            solution_count,
-            states_tested,
-        )?;
+        search.assignment.insert(name.clone(), value.clone());
+        enumerate_finite_assignments(index + 1, names, domains, constraints, search)?;
     }
-    assignment.remove(name);
+    search.assignment.remove(name);
     Ok(())
 }
 
@@ -2047,7 +2036,8 @@ mod tests {
         };
         let result = solve_finite_constraints(&domains, &[constraint], 256).unwrap();
         assert_eq!(result.solution_count, 256);
-        assert_eq!(result.solutions.len(), 100);
+        assert_eq!(result.solutions.len(), MAX_FINITE_RETURNED_SOLUTIONS);
+        assert!(result.solutions_truncated);
         assert!(result.exhaustive);
     }
 
