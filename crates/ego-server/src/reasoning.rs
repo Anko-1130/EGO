@@ -1154,4 +1154,37 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn planner_rejects_invalid_arithmetic_and_finite_constraint_claims() {
+        let raw = serde_json::json!({
+            "summary":"Check two formal operations.",
+            "subproblems":["Parse the equation.","Check the finite domain."],
+            "assumptions":[],
+            "verification_checks":["Reject nonlinear equations.","Reject undeclared variables."],
+            "formal_checks":[],
+            "formal_operations":[
+                {
+                    "operation":"linear_equation",
+                    "name":"nonlinear",
+                    "equation":"x^2 = 4"
+                },
+                {
+                    "operation":"finite_constraints",
+                    "name":"unknown variable",
+                    "domains":{"x":[{"type":"integer","value":1}]},
+                    "constraints":[{
+                        "op":"equal",
+                        "left":{"op":"variable","name":"y"},
+                        "right":{"op":"literal","value":{"type":"integer","value":1}}
+                    }]
+                }
+            ]
+        });
+        let plan = parse_plan(&raw.to_string()).unwrap();
+        assert_eq!(plan.formal_operation_results.len(), 2);
+        assert_eq!(plan.formal_operation_results[0].status, "rejected");
+        assert_eq!(plan.formal_operation_results[1].status, "rejected");
+    }
+
 }
