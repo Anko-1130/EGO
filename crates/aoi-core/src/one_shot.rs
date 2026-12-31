@@ -114,12 +114,7 @@ pub fn encode(analysis: &LinguaAnalysis, confidence: f32) -> OneShotEncoding {
             }
         }
 
-        frame_edges.push((
-            frame_id.clone(),
-            predicate,
-            "pr".into(),
-            frame_confidence,
-        ));
+        frame_edges.push((frame_id.clone(), predicate, "pr".into(), frame_confidence));
         for (role, name) in encoded_arguments {
             frame_edges.push((
                 name,
@@ -132,10 +127,14 @@ pub fn encode(analysis: &LinguaAnalysis, confidence: f32) -> OneShotEncoding {
         if frame.predicate.eq_ignore_ascii_case("is_a") {
             if let Some((subject, class)) = taxonomy_endpoints(frame) {
                 let relation = match frame.polarity {
-                    Polarity::Positive if frame.modality == Modality::Asserted && !frame.conditional => {
+                    Polarity::Positive
+                        if frame.modality == Modality::Asserted && !frame.conditional =>
+                    {
                         "is_a"
                     }
-                    Polarity::Negative if frame.modality == Modality::Asserted && !frame.conditional => {
+                    Polarity::Negative
+                        if frame.modality == Modality::Asserted && !frame.conditional =>
+                    {
                         "not_is_a"
                     }
                     _ => "possible_is_a",
@@ -156,7 +155,11 @@ pub fn encode(analysis: &LinguaAnalysis, confidence: f32) -> OneShotEncoding {
                         class,
                         relation.into(),
                         frame_confidence
-                            * if relation == "possible_is_a" { 0.55 } else { 1.0 },
+                            * if relation == "possible_is_a" {
+                                0.55
+                            } else {
+                                1.0
+                            },
                     ));
                 }
             }
@@ -200,7 +203,11 @@ pub fn encode(analysis: &LinguaAnalysis, confidence: f32) -> OneShotEncoding {
     let mut seen_relations = BTreeSet::new();
     let mut add_relation = |from: String, to: String, relation: String, weight: f32| {
         if relations.len() >= MAX_RELATIONS_PER_OBSERVATION
-            || 17usize.saturating_add(from.len()).saturating_add(relation.len()).saturating_add(to.len()) > 64
+            || 17usize
+                .saturating_add(from.len())
+                .saturating_add(relation.len())
+                .saturating_add(to.len())
+                > 64
             || !concept_names.contains(&from)
             || !concept_names.contains(&to)
             || !seen_relations.insert((from.clone(), relation.clone(), to.clone()))
@@ -258,7 +265,9 @@ fn push_concept(
         || name.is_empty()
         || name.len() > 48
         || name.chars().any(char::is_control)
-        || name.chars().any(|character| matches!(character, '>' | '|' | '@'))
+        || name
+            .chars()
+            .any(|character| matches!(character, '>' | '|' | '@'))
         || !confidence.is_finite()
     {
         return false;
@@ -281,7 +290,9 @@ fn clean_label(value: &str) -> Option<String> {
     if value.is_empty()
         || value.len() > 48
         || value.chars().any(char::is_control)
-        || value.chars().any(|character| matches!(character, '>' | '|' | '@'))
+        || value
+            .chars()
+            .any(|character| matches!(character, '>' | '|' | '@'))
     {
         None
     } else {
@@ -350,7 +361,13 @@ fn frame_anchor(frame: &SemanticFrame) -> String {
     let mut args: Vec<_> = frame
         .arguments
         .iter()
-        .map(|argument| (role_priority(argument.role), role_code(argument.role), argument.text.trim().to_lowercase()))
+        .map(|argument| {
+            (
+                role_priority(argument.role),
+                role_code(argument.role),
+                argument.text.trim().to_lowercase(),
+            )
+        })
         .collect();
     args.sort();
     for (_, role, value) in args {
@@ -377,7 +394,10 @@ fn frame_anchor(frame: &SemanticFrame) -> String {
         Modality::Unknown => 'u',
     };
     let conditional = if frame.conditional { 'c' } else { 'n' };
-    format!("f{:012x}{polarity}{modality}{conditional}", hash & 0x0000_ffff_ffff_ffff)
+    format!(
+        "f{:012x}{polarity}{modality}{conditional}",
+        hash & 0x0000_ffff_ffff_ffff
+    )
 }
 
 fn role_code(role: SemanticRole) -> &'static str {
@@ -417,12 +437,9 @@ mod tests {
         assert_eq!(encoded.report.retained_frames, 1);
         assert!(encoded.report.single_exposure_retained);
         assert!(encoded.report.independent_verification_required);
-        assert!(encoded
-            .relations
-            .iter()
-            .any(|item| item.relation == "is_a"
-                && item.from == "a neural parser"
-                && item.to == "language component"));
+        assert!(encoded.relations.iter().any(|item| item.relation == "is_a"
+            && item.from == "a neural parser"
+            && item.to == "language component"));
     }
 
     #[test]
@@ -430,7 +447,10 @@ mod tests {
         let analysis = analyze("A parser is not a type of language component.", &[]);
         assert_eq!(analysis.frames[0].polarity, Polarity::Negative);
         let encoded = encode(&analysis, 0.9);
-        assert!(encoded.relations.iter().any(|item| item.relation == "not_is_a"));
+        assert!(encoded
+            .relations
+            .iter()
+            .any(|item| item.relation == "not_is_a"));
         assert!(!encoded.relations.iter().any(|item| item.relation == "is_a"));
     }
 
@@ -444,9 +464,21 @@ mod tests {
         let second = encode(&positive, 0.8);
         let third = encode(&negative, 0.8);
 
-        let first_anchor = first.concepts.iter().find(|item| item.name.starts_with('f')).unwrap();
-        let second_anchor = second.concepts.iter().find(|item| item.name.starts_with('f')).unwrap();
-        let third_anchor = third.concepts.iter().find(|item| item.name.starts_with('f')).unwrap();
+        let first_anchor = first
+            .concepts
+            .iter()
+            .find(|item| item.name.starts_with('f'))
+            .unwrap();
+        let second_anchor = second
+            .concepts
+            .iter()
+            .find(|item| item.name.starts_with('f'))
+            .unwrap();
+        let third_anchor = third
+            .concepts
+            .iter()
+            .find(|item| item.name.starts_with('f'))
+            .unwrap();
         assert_eq!(first_anchor.name, second_anchor.name);
         assert_ne!(first_anchor.name, third_anchor.name);
         assert!(!first_anchor.name.contains("neural"));
