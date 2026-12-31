@@ -1184,6 +1184,31 @@ mod tests {
     }
 
     #[test]
+    fn independent_evidence_can_induce_a_cross_relation_composition_candidate() {
+        let relations = vec![
+            relation_record("has_feature", "a", "b", "e1"),
+            relation_record("depends_on", "b", "c", "e2"),
+            relation_record("constrains", "a", "c", "e3"),
+            relation_record("has_feature", "d", "e", "e4"),
+            relation_record("depends_on", "e", "f", "e5"),
+            relation_record("constrains", "d", "f", "e6"),
+        ];
+        let report = hypothesize_transitive_rules(&relations);
+        let candidate = report
+            .candidates
+            .iter()
+            .find(|item| item.formula
+                == "has_feature(x, y) AND depends_on(y, z) => constrains(x, z)")
+            .unwrap();
+        assert_eq!(candidate.status, RuleHypothesisStatus::Candidate);
+        assert_eq!(candidate.independent_supports, 2);
+        assert_eq!(candidate.supporting_examples, 2);
+        assert!(!transitivity_rules()
+            .iter()
+            .any(|rule| rule.id == candidate.rule_id));
+    }
+
+    #[test]
     fn one_observation_cannot_induce_a_general_rule() {
         let relations = vec![
             relation_record("causes", "smoke", "alarm", "single-event"),
