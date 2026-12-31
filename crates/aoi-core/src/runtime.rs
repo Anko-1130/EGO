@@ -940,6 +940,25 @@ mod tests {
     }
 
     #[test]
+    fn one_exposure_commits_three_semantic_frames_within_pecp_tag_limit() {
+        let mut runtime = AoiRuntime::in_memory(100).unwrap();
+        let report = runtime
+            .process_utterance(
+                "A parser is a type of language component. A parser learns grammar. A parser creates syntax trees.",
+                &[],
+                &[],
+            )
+            .unwrap();
+
+        assert_eq!(report.one_shot.retained_frames, 3);
+        assert!(report.one_shot.concepts_encoded <= 15);
+        assert!(report.one_shot.relations_encoded <= 14);
+        assert!(report.one_shot.concepts_encoded + report.one_shot.relations_encoded <= 29);
+        assert_eq!(runtime.pecp().record_count(), 1);
+        assert!(runtime.verify_memory().is_ok());
+    }
+
+    #[test]
     fn repeated_semantic_relations_in_one_utterance_are_deduplicated() {
         let mut runtime = AoiRuntime::in_memory(100).unwrap();
         let report = runtime
