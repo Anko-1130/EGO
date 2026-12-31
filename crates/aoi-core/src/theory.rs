@@ -141,6 +141,9 @@ pub struct TheoryConflict {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TheorySnapshot {
+    /// Deduplicated observed premises supplied to this inference pass.
+    /// These remain unverified evidence; they are not derived conclusions.
+    pub premises: Vec<GroundFact>,
     pub derived_facts: Vec<DerivedFact>,
     pub conflicts: Vec<TheoryConflict>,
     pub inference_steps: usize,
@@ -182,16 +185,21 @@ pub fn infer(
 
     let mut known = BTreeMap::<Atom, GroundFact>::new();
     for fact in observed_facts {
+        let mut bounded_fact = fact.clone();
+        bounded_fact
+            .evidence_ids
+            .truncate(config.max_evidence_ids);
         let entry = known
-            .entry(fact.atom.clone())
-            .or_insert_with(|| fact.clone());
-        entry.confidence = entry.confidence.max(fact.confidence);
+            .entry(bounded_fact.atom.clone())
+            .or_insert_with(|| bounded_fact.clone());
+        entry.confidence = entry.confidence.max(bounded_fact.confidence);
         merge_evidence(
             &mut entry.evidence_ids,
-            &fact.evidence_ids,
+            &bounded_fact.evidence_ids,
             config.max_evidence_ids,
         );
     }
+    let premises = known.values().cloned().collect();
 
     let mut derived = BTreeMap::<Atom, DerivedFact>::new();
     let mut steps = 0usize;
@@ -319,6 +327,7 @@ pub fn infer(
 
     let conflicts = detect_conflicts(known.values(), config.max_evidence_ids);
     Ok(TheorySnapshot {
+        premises,
         derived_facts: derived.into_values().collect(),
         conflicts,
         inference_steps: steps,
@@ -728,6 +737,11 @@ mod tests {
         assert!(derived.fact.evidence_ids.contains(&"e1".into()));
         assert!(derived.fact.evidence_ids.contains(&"e2".into()));
         assert_eq!(derived.rule_id, "is_a_transitivity");
+        assert_eq!(result.premises.len(), 2);
+        assert!(result
+            .premises
+            .iter()
+            .any(|premise| premise.evidence_ids.contains(&"e1".into())));
     }
 
     #[test]
