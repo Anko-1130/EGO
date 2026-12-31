@@ -973,6 +973,26 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_discourse_is_committed_without_exceeding_pecp_tag_budget() {
+        let mut runtime = AoiRuntime::in_memory(100).unwrap();
+        let report = runtime
+            .process_utterance(
+                "研究者は実験室で装置を使う。考えながら実装する。AまたはBを選択する。",
+                &[],
+                &[],
+            )
+            .unwrap();
+
+        assert!(report.one_shot.ambiguities_retained > 0);
+        assert!(report.one_shot.context_links_encoded > 0);
+        assert!(report.one_shot.concepts_encoded + report.one_shot.relations_encoded <= 28);
+        assert_eq!(runtime.pecp().record_count(), 1);
+        let record = runtime.pecp().memory_records().last().unwrap();
+        assert!(record.domain_tags().len() <= 32);
+        assert!(runtime.verify_memory().is_ok());
+    }
+
+    #[test]
     fn repeated_semantic_relations_in_one_utterance_are_deduplicated() {
         let mut runtime = AoiRuntime::in_memory(100).unwrap();
         let report = runtime
