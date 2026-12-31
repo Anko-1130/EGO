@@ -30,6 +30,6 @@ pub use pecp::{
 pub use one_shot::{OneShotEncoding, OneShotEncodingMode, OneShotLearningReport};
 pub use theory::{
     construct_from_eab, infer, transitivity_rules, Atom, CognitiveTheorySnapshot, DerivedFact,
-    FramePolarityConflict, GroundFact, HornRule, InferenceConfig, Term, TheoryConflict,
-    TheoryError, TheorySnapshot,
+    FramePolarityConflict, GroundFact, HornRule, InferenceConfig, RuleHypothesisStatus,
+    RuleTheoryCandidate, Term, TheoryConflict, TheoryError, TheorySnapshot,
 };
