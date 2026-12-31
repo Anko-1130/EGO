@@ -111,10 +111,14 @@ pub enum TheoryError {
 impl std::fmt::Display for TheoryError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InvalidConfiguration(field) => write!(formatter, "invalid inference configuration: {field}"),
+            Self::InvalidConfiguration(field) => {
+                write!(formatter, "invalid inference configuration: {field}")
+            }
             Self::InvalidFact(field) => write!(formatter, "invalid ground fact: {field}"),
             Self::InvalidRule(field) => write!(formatter, "invalid Horn rule: {field}"),
-            Self::CapacityExceeded(field) => write!(formatter, "inference capacity exceeded: {field}"),
+            Self::CapacityExceeded(field) => {
+                write!(formatter, "inference capacity exceeded: {field}")
+            }
         }
     }
 }
@@ -178,9 +182,15 @@ pub fn infer(
 
     let mut known = BTreeMap::<Atom, GroundFact>::new();
     for fact in observed_facts {
-        let entry = known.entry(fact.atom.clone()).or_insert_with(|| fact.clone());
+        let entry = known
+            .entry(fact.atom.clone())
+            .or_insert_with(|| fact.clone());
         entry.confidence = entry.confidence.max(fact.confidence);
-        merge_evidence(&mut entry.evidence_ids, &fact.evidence_ids, config.max_evidence_ids);
+        merge_evidence(
+            &mut entry.evidence_ids,
+            &fact.evidence_ids,
+            config.max_evidence_ids,
+        );
     }
 
     let mut derived = BTreeMap::<Atom, DerivedFact>::new();
@@ -376,19 +386,10 @@ pub fn transitivity_rules() -> Vec<HornRule> {
             HornRule {
                 id: format!("{predicate}_transitivity"),
                 premises: vec![
-                    Atom::positive(
-                        *predicate,
-                        vec![variable("x"), variable("y")],
-                    ),
-                    Atom::positive(
-                        *predicate,
-                        vec![variable("y"), variable("z")],
-                    ),
+                    Atom::positive(*predicate, vec![variable("x"), variable("y")]),
+                    Atom::positive(*predicate, vec![variable("y"), variable("z")]),
                 ],
-                conclusion: Atom::positive(
-                    *predicate,
-                    vec![variable("x"), variable("z")],
-                ),
+                conclusion: Atom::positive(*predicate, vec![variable("x"), variable("z")]),
                 confidence: 1.0,
                 evidence_ids: Vec::new(),
             }
@@ -641,13 +642,10 @@ fn detect_conflicts<'a>(
 }
 
 fn detect_frame_polarity_conflicts(concepts: &[ConceptRecord]) -> Vec<FramePolarityConflict> {
-    let mut grouped =
-        BTreeMap::<String, (bool, bool, Vec<String>, Vec<String>)>::new();
+    let mut grouped = BTreeMap::<String, (bool, bool, Vec<String>, Vec<String>)>::new();
     for concept in concepts {
         let bytes = concept.name.as_bytes();
-        if bytes.len() != 16
-            || bytes[0] != b'f'
-            || !bytes[1..13].iter().all(u8::is_ascii_hexdigit)
+        if bytes.len() != 16 || bytes[0] != b'f' || !bytes[1..13].iter().all(u8::is_ascii_hexdigit)
         {
             continue;
         }
@@ -656,25 +654,37 @@ fn detect_frame_polarity_conflicts(concepts: &[ConceptRecord]) -> Vec<FramePolar
         let entry = grouped.entry(identity).or_default();
         if polarity == b'p' {
             entry.0 = true;
-            merge_evidence(&mut entry.2, &concept.evidence_ids, MAX_DEFAULT_EVIDENCE_IDS);
+            merge_evidence(
+                &mut entry.2,
+                &concept.evidence_ids,
+                MAX_DEFAULT_EVIDENCE_IDS,
+            );
         } else if polarity == b'n' {
             entry.1 = true;
-            merge_evidence(&mut entry.3, &concept.evidence_ids, MAX_DEFAULT_EVIDENCE_IDS);
+            merge_evidence(
+                &mut entry.3,
+                &concept.evidence_ids,
+                MAX_DEFAULT_EVIDENCE_IDS,
+            );
         }
     }
     grouped
         .into_iter()
         .filter_map(
-            |(frame_identity, (has_positive, has_negative, positive_evidence_ids, negative_evidence_ids))| {
-            if !has_positive || !has_negative {
-                return None;
-            }
-            Some(FramePolarityConflict {
+            |(
                 frame_identity,
-                positive_evidence_ids,
-                negative_evidence_ids,
-            })
-        })
+                (has_positive, has_negative, positive_evidence_ids, negative_evidence_ids),
+            )| {
+                if !has_positive || !has_negative {
+                    return None;
+                }
+                Some(FramePolarityConflict {
+                    frame_identity,
+                    positive_evidence_ids,
+                    negative_evidence_ids,
+                })
+            },
+        )
         .collect()
 }
 
@@ -686,10 +696,7 @@ mod tests {
         GroundFact::observed(
             Atom::positive(
                 predicate,
-                vec![
-                    Term::Constant(from.into()),
-                    Term::Constant(to.into()),
-                ],
+                vec![Term::Constant(from.into()), Term::Constant(to.into())],
             ),
             0.9,
             vec![evidence.into()],
@@ -698,14 +705,25 @@ mod tests {
 
     #[test]
     fn transitive_taxonomy_is_derived_with_both_source_evidence_ids() {
-        let facts = vec![fact("is_a", "sparrow", "bird", "e1"), fact("is_a", "bird", "animal", "e2")];
+        let facts = vec![
+            fact("is_a", "sparrow", "bird", "e1"),
+            fact("is_a", "bird", "animal", "e2"),
+        ];
         let result = infer(&facts, &transitivity_rules(), InferenceConfig::default()).unwrap();
-        let derived = result.derived_facts.iter().find(|item| {
-            item.fact.atom == Atom::positive(
-                "is_a",
-                vec![Term::Constant("sparrow".into()), Term::Constant("animal".into())],
-            )
-        }).unwrap();
+        let derived = result
+            .derived_facts
+            .iter()
+            .find(|item| {
+                item.fact.atom
+                    == Atom::positive(
+                        "is_a",
+                        vec![
+                            Term::Constant("sparrow".into()),
+                            Term::Constant("animal".into()),
+                        ],
+                    )
+            })
+            .unwrap();
         assert_eq!(derived.fact.depth, 1);
         assert!(derived.fact.evidence_ids.contains(&"e1".into()));
         assert!(derived.fact.evidence_ids.contains(&"e2".into()));
@@ -721,10 +739,12 @@ mod tests {
         ];
         let result = infer(&facts, &transitivity_rules(), InferenceConfig::default()).unwrap();
         assert!(result.derived_facts.iter().any(|item| {
-            item.fact.atom == Atom::positive(
-                "is_a",
-                vec![Term::Constant("a".into()), Term::Constant("d".into())],
-            ) && item.fact.depth == 2
+            item.fact.atom
+                == Atom::positive(
+                    "is_a",
+                    vec![Term::Constant("a".into()), Term::Constant("d".into())],
+                )
+                && item.fact.depth == 2
         }));
     }
 
@@ -735,8 +755,14 @@ mod tests {
         let facts = vec![fact("is_a", "sparrow", "bird", "positive-source"), negative];
         let result = infer(&facts, &transitivity_rules(), InferenceConfig::default()).unwrap();
         assert_eq!(result.conflicts.len(), 1);
-        assert_eq!(result.conflicts[0].positive_evidence_ids, vec!["positive-source"]);
-        assert_eq!(result.conflicts[0].negative_evidence_ids, vec!["negative-source"]);
+        assert_eq!(
+            result.conflicts[0].positive_evidence_ids,
+            vec!["positive-source"]
+        );
+        assert_eq!(
+            result.conflicts[0].negative_evidence_ids,
+            vec!["negative-source"]
+        );
     }
 
     #[test]
@@ -802,7 +828,10 @@ mod tests {
 
     #[test]
     fn unrelated_predicates_are_not_assumed_transitive() {
-        let facts = vec![fact("causes", "smoke", "alarm", "e1"), fact("causes", "alarm", "evacuation", "e2")];
+        let facts = vec![
+            fact("causes", "smoke", "alarm", "e1"),
+            fact("causes", "alarm", "evacuation", "e2"),
+        ];
         let result = infer(&facts, &transitivity_rules(), InferenceConfig::default()).unwrap();
         assert!(result.derived_facts.is_empty());
     }
@@ -811,12 +840,21 @@ mod tests {
     fn conclusion_variables_must_be_bound_by_a_premise() {
         let invalid = HornRule {
             id: "unsafe_rule".into(),
-            premises: vec![Atom::positive("parent", vec![Term::Variable("x".into()), Term::Variable("y".into())])],
-            conclusion: Atom::positive("ancestor", vec![Term::Variable("x".into()), Term::Variable("z".into())]),
+            premises: vec![Atom::positive(
+                "parent",
+                vec![Term::Variable("x".into()), Term::Variable("y".into())],
+            )],
+            conclusion: Atom::positive(
+                "ancestor",
+                vec![Term::Variable("x".into()), Term::Variable("z".into())],
+            ),
             confidence: 1.0,
             evidence_ids: Vec::new(),
         };
-        assert_eq!(validate_rule(&invalid), Err(TheoryError::InvalidRule("unbound_conclusion_variable")));
+        assert_eq!(
+            validate_rule(&invalid),
+            Err(TheoryError::InvalidRule("unbound_conclusion_variable"))
+        );
     }
 
     #[test]
@@ -824,27 +862,46 @@ mod tests {
         let rule = HornRule {
             id: "grandparent".into(),
             premises: vec![
-                Atom::positive("parent", vec![Term::Variable("x".into()), Term::Variable("y".into())]),
-                Atom::positive("parent", vec![Term::Variable("y".into()), Term::Variable("z".into())]),
+                Atom::positive(
+                    "parent",
+                    vec![Term::Variable("x".into()), Term::Variable("y".into())],
+                ),
+                Atom::positive(
+                    "parent",
+                    vec![Term::Variable("y".into()), Term::Variable("z".into())],
+                ),
             ],
-            conclusion: Atom::positive("grandparent", vec![Term::Variable("x".into()), Term::Variable("z".into())]),
+            conclusion: Atom::positive(
+                "grandparent",
+                vec![Term::Variable("x".into()), Term::Variable("z".into())],
+            ),
             confidence: 1.0,
             evidence_ids: Vec::new(),
         };
-        let facts = vec![fact("parent", "a", "b", "e1"), fact("parent", "b", "c", "e2")];
+        let facts = vec![
+            fact("parent", "a", "b", "e1"),
+            fact("parent", "b", "c", "e2"),
+        ];
         let result = infer(&facts, &[rule], InferenceConfig::default()).unwrap();
         assert!(result.derived_facts.iter().any(|item| {
-            item.fact.atom == Atom::positive(
-                "grandparent",
-                vec![Term::Constant("a".into()), Term::Constant("c".into())],
-            )
+            item.fact.atom
+                == Atom::positive(
+                    "grandparent",
+                    vec![Term::Constant("a".into()), Term::Constant("c".into())],
+                )
         }));
     }
 
     #[test]
     fn small_step_budget_is_reported_as_truncation() {
-        let config = InferenceConfig { max_steps: 1, ..InferenceConfig::default() };
-        let facts = vec![fact("is_a", "a", "b", "e1"), fact("is_a", "b", "c", "e2")];
+        let config = InferenceConfig {
+            max_steps: 1,
+            ..InferenceConfig::default()
+        };
+        let facts = vec![
+            fact("is_a", "a", "b", "e1"),
+            fact("is_a", "b", "c", "e2"),
+        ];
         let result = infer(&facts, &transitivity_rules(), config).unwrap();
         assert!(result.truncated);
     }
