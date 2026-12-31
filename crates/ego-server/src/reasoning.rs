@@ -1,8 +1,8 @@
 use aoi_llm::{
     analysis_prompt as native_analysis_prompt, assess_task, check_entailment,
     planning_prompt as native_planning_prompt, synthesis_prompt as native_synthesis_prompt,
-    verify_proof, EntailmentStatus, Proposition, ProofFormula, ProofNode, ReasoningMode as NativeReasoningMode,
-    MAX_LOGIC_PREMISES, MAX_PROOF_ASSUMPTIONS,
+    verify_proof, EntailmentStatus, ProofFormula, ProofNode, Proposition,
+    ReasoningMode as NativeReasoningMode, MAX_LOGIC_PREMISES, MAX_PROOF_ASSUMPTIONS,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -201,10 +201,18 @@ pub async fn generate(
     let plan = parsed.unwrap_or_else(fallback_plan);
     let formal_check_count = plan.formal_results.len().min(u8::MAX as usize) as u8;
     let formal_proof_count = plan.formal_proof_results.len().min(u8::MAX as usize) as u8;
-    let formal_proofs_verified = plan.formal_proof_results.iter()
-        .filter(|result| result.status == "verified").count().min(u8::MAX as usize) as u8;
-    let formal_proofs_rejected = plan.formal_proof_results.iter()
-        .filter(|result| result.status == "rejected").count().min(u8::MAX as usize) as u8;
+    let formal_proofs_verified = plan
+        .formal_proof_results
+        .iter()
+        .filter(|result| result.status == "verified")
+        .count()
+        .min(u8::MAX as usize) as u8;
+    let formal_proofs_rejected = plan
+        .formal_proof_results
+        .iter()
+        .filter(|result| result.status == "rejected")
+        .count()
+        .min(u8::MAX as usize) as u8;
     let plan_json = serde_json::to_string(&plan).unwrap_or_else(|_| "{}".into());
 
     let primary_prompt = format!(
