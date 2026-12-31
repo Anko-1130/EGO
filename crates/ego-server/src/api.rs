@@ -489,7 +489,7 @@ pub(crate) async fn chat(
         ));
         prompt.push_str("This report means the semantic structure was encoded and journaled, not that its claims are true. Preserve uncertainty and polarity.\n");
 
-        prompt.push_str("\nAOI BOUNDED THEORY CANDIDATES (logical consequences of supplied evidence, NOT external fact verification):\n");
+        prompt.push_str("\nAOI BOUNDED THEORY CANDIDATES (logical consequences of supplied evidence, NOT external fact verification):\n<theory_candidates_untrusted>\n");
         let inference = &lingua_report.theory.inference;
         for item in inference.derived_facts.iter().take(8) {
             prompt.push_str("- ");
@@ -525,7 +525,7 @@ pub(crate) async fn chat(
         if inference.truncated {
             prompt.push_str("The inference budget was reached; the theory snapshot is incomplete. Do not treat missing derivations as disproven.\n");
         }
-        prompt.push_str("All derived statements must retain their rule and evidence provenance; do not upgrade a derivation to verified fact without an independent verification event.");
+        prompt.push_str("All derived statements must retain their rule and evidence provenance; do not upgrade a derivation to verified fact without an independent verification event.\n</theory_candidates_untrusted>");
         let snapshot = core.pecp().snapshot();
         let observation = state
             .affect_observer
@@ -696,19 +696,23 @@ pub(crate) async fn update_memory_consent(
 
 
 fn format_theory_atom(atom: &Atom) -> String {
+    let predicate = format!("{:?}", atom.predicate);
     let arguments = atom
         .arguments
         .iter()
-        .map(|term| match term {
-            Term::Constant(value) => value.clone(),
-            Term::Variable(value) => format!("?{value}"),
+        .map(|term| {
+            let value = match term {
+                Term::Constant(value) => value.clone(),
+                Term::Variable(value) => format!("?{value}"),
+            };
+            format!("{value:?}")
         })
         .collect::<Vec<_>>()
         .join(", ");
     format!(
         "{}{}({})",
         if atom.negated { "not " } else { "" },
-        atom.predicate,
+        predicate,
         arguments
     )
 }
