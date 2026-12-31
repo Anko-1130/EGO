@@ -1,0 +1,46 @@
+# AOI One-Shot Semantic Learning and Theory Construction
+
+## Purpose
+
+This subsystem gives AOI a bounded path for retaining a useful semantic representation from one exposure, reusing it later, and composing retained evidence into explicit reasoning. It is designed to complement the native language model and EAB/AHC/PECP architecture rather than replace those systems.
+
+## One-exposure learning path
+
+1. LINGUA parses a Japanese or English utterance into bounded morphemes, semantic frames, role arguments, polarity, modality, tense, conditional markers, references, and ambiguity candidates.
+2. The one-shot encoder converts up to two usable frames into stable frame anchors and typed relations. It preserves the distinction between positive, negative, double-negative, uncertain, modal, and conditional forms.
+3. The encoder emits at most 10 concepts and 10 relations for one observation. The resulting record stays within PECP's existing metadata-tag budget.
+4. AoiRuntime commits the structured evidence through the existing PECP experience transaction. EAB updates its concept/relation candidate graph only after the PECP commit succeeds.
+5. EAB reconstructs the semantic graph from PECP's append-only ledger after restart. A single statement therefore does not need to be repeated merely to be available for later retrieval.
+
+The raw utterance is not copied into the EAB cognitive metadata projection. Concept labels and relation endpoints are extracted semantic terms; they remain untrusted evidence, not verified facts.
+
+## Theory construction
+
+The bounded first-order engine accepts explicit ground facts and Horn rules. It supports shared-variable unification, multi-premise rules, multi-hop forward chaining, contradiction detection, and evidence provenance.
+
+The current EAB-to-theory adapter deliberately admits only relations for which a transitivity rule is explicitly defined:
+
+- `is_a`
+- `part_of`
+- `depends_on`
+- `requires`
+
+It does not treat `causes`, `supports`, thematic roles, or arbitrary graph edges as transitive. Negative relations remain signed evidence and are not silently converted to positive facts. A positive/negative pair is surfaced as a conflict rather than resolved by majority vote.
+
+Each derived fact contains the rule identifier, inference depth, confidence attenuation, and bounded evidence IDs. Derived facts are logical consequences of the supplied premises and rules; they are not independent verification of the premises or proof of real-world truth.
+
+## Resource and integrity boundaries
+
+The implementation uses deterministic ordered maps/sets and finite limits for input facts, rules, predicate arity, proof depth, bindings per rule, evidence IDs, and total inference steps. Truncated inference is reported explicitly.
+
+PECP remains the durable commit and governance boundary. EAB does not promote a concept or relation to trusted knowledge by frequency alone. One exposure records a candidate; independent verification is still required before any trust promotion path can accept it.
+
+No external LLM, cloud inference API, hosted AI service, downloaded corpus, or new external runtime dependency is introduced by these modules.
+
+## Meaning of "one-shot"
+
+This is one-shot **semantic memory acquisition**: one clear exposure can be encoded, journaled, reconstructed, and reused without requiring repetition. It is not an online gradient update to Transformer weights, and it does not mean that AOI can correctly learn every arbitrary concept from one ambiguous sentence. Ambiguous or unsupported structures remain partial candidates, and neural parameter learning remains a separate local training process.
+
+## Verification target
+
+The workspace tests cover single-exposure taxonomy encoding, polarity preservation, deterministic frame anchors, bounded fallback encoding, multi-hop transitive inference, evidence propagation, contradiction reporting, rejection of unbound rule variables, and runtime integration through one PECP commit. Full CI validation remains the acceptance gate for changes to the repository.
