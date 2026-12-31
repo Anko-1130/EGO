@@ -863,9 +863,7 @@ fn split_sentences(input: &str) -> Vec<String> {
         } else {
             false
         };
-        if matches!(ch, '。' | '！' | '？' | '!' | '?' | '\n' | ';' | '；')
-            || terminal_period
-        {
+        if matches!(ch, '。' | '！' | '？' | '!' | '?' | '\n' | ';' | '；') || terminal_period {
             if !current.trim().is_empty() {
                 result.push(current.trim().to_owned());
             }
@@ -1592,14 +1590,8 @@ mod tests {
         assert_eq!(result.frames.len(), 2);
         assert_eq!(result.frames[0].predicate, "learns");
         assert_eq!(result.frames[1].predicate, "creates");
-        assert!(result
-            .morphemes
-            .iter()
-            .any(|token| token.surface == "3"));
-        assert!(result
-            .morphemes
-            .iter()
-            .any(|token| token.surface == "14"));
+        assert!(result.morphemes.iter().any(|token| token.surface == "3"));
+        assert!(result.morphemes.iter().any(|token| token.surface == "14"));
     }
 
     #[test]
