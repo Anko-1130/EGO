@@ -534,7 +534,7 @@ pub(crate) async fn chat(
                 prompt.push_str(&format_theory_atom(&conflict.positive));
                 prompt.push_str(" versus ");
                 prompt.push_str(&format_theory_atom(&conflict.negative));
-                prompt.push_str("\n");
+                prompt.push('\n');
             }
             prompt.push_str("Do not silently choose one side of an unresolved conflict.\n");
         }
@@ -631,7 +631,7 @@ pub(crate) async fn chat(
                 recommendation.drive,
                 recommendation.priority,
                 recommendation.confidence,
-                quote_prompt_untrusted(&recommendation.rationale)
+                quote_prompt_untrusted(recommendation.rationale)
             ));
         }
         prompt.push_str("Treat candidate hypotheses as falsifiable correlations, not causal laws. Prefer testing, separating confounded variables, and preserving counterevidence over prematurely promoting a theory.\n</knowledge_index_untrusted>");
