@@ -1964,14 +1964,14 @@ mod tests {
             proof: Box::new(assumption.clone()),
             term: "2".into(),
         };
-        assert!(verify_proof(&valid, &[quantified.clone()]).is_ok());
+        assert!(verify_proof(&valid, std::slice::from_ref(&quantified)).is_ok());
 
         let symbolic = ProofNode::ForallElim {
             proof: Box::new(assumption.clone()),
             term: "x".into(),
         };
         assert_eq!(
-            verify_proof(&symbolic, &[quantified.clone()]),
+            verify_proof(&symbolic, std::slice::from_ref(&quantified)),
             Err(FormalError::ProofRuleMismatch)
         );
         let negative = ProofNode::ForallElim {
