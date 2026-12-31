@@ -1083,11 +1083,14 @@ fn parse_english_frame(sentence: &str, tokens: &[Morpheme]) -> Option<SemanticFr
     // Strip only a leading grammatical article, not arbitrary prefixes.
     // This lets equivalent noun phrases share a stable concept identity:
     // "a language component" and "language component".
-    let subject_start = usize::from(
-        lower
-            .first()
-            .is_some_and(|word| matches!(word.as_str(), "a" | "an" | "the")),
-    );
+    let subject_start = if lower
+        .first()
+        .is_some_and(|word| matches!(word.as_str(), "a" | "an" | "the"))
+    {
+        1
+    } else {
+        0
+    };
     let subject = words[subject_start..auxiliary_index]
         .join(" ")
         .trim()
