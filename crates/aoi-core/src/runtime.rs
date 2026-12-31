@@ -22,7 +22,9 @@ use crate::eab::{
     CalibrationReport, CognitiveObservation, ConceptEvidence, Eab, EabConfig, EabError,
     ObservationSummary, PlanError, PlanTask, RelationEvidence,
 };
-use crate::lingua::{self, LinguaAnalysis, PartOfSpeech, SemanticRole};
+use crate::lingua::{self, LinguaAnalysis, PartOfSpeech};
+use crate::one_shot::{self, OneShotLearningReport};
+use crate::theory::{self, CognitiveTheorySnapshot, TheoryError};
 
 static UTTERANCE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
@@ -45,6 +47,8 @@ fn retain_relations_with_available_concepts(
 pub struct AoiUtteranceReport {
     pub analysis: LinguaAnalysis,
     pub cycle: AoiCycleResult,
+    pub one_shot: OneShotLearningReport,
+    pub theory: CognitiveTheorySnapshot,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +84,7 @@ pub enum AoiRuntimeError {
     Pecp(String),
     ObservationEventMismatch,
     ReservedJournalTag,
+    Theory(TheoryError),
 }
 
 impl Display for AoiRuntimeError {
@@ -97,6 +102,7 @@ impl Display for AoiRuntimeError {
                     "domain tags must not use AOI's reserved cognitive metadata prefixes"
                 )
             }
+            Self::Theory(error) => write!(formatter, "theory construction error: {error}"),
         }
     }
 }
@@ -118,6 +124,12 @@ impl From<AhcError> for AoiRuntimeError {
 impl From<CoreError> for AoiRuntimeError {
     fn from(value: CoreError) -> Self {
         Self::Pecp(value.to_string())
+    }
+}
+
+impl From<TheoryError> for AoiRuntimeError {
+    fn from(value: TheoryError) -> Self {
+        Self::Theory(value)
     }
 }
 
@@ -316,92 +328,16 @@ impl AoiRuntime {
         let confidence =
             (analysis.confidence * (1.0 - ambiguity_ratio.min(1.0) * 0.35)).clamp(0.0, 1.0);
 
-        let mut concepts = Vec::new();
-        let mut relations = Vec::new();
-        let mut seen_concepts = BTreeSet::new();
-        let mut seen_relations = BTreeSet::new();
-        for morpheme in &analysis.morphemes {
-            if matches!(
-                morpheme.pos,
-                PartOfSpeech::Noun
-                    | PartOfSpeech::ProperNoun
-                    | PartOfSpeech::Verb
-                    | PartOfSpeech::Adjective
-            ) && !morpheme.lemma.trim().is_empty()
-            {
-                if let Some(name) = cognitive_label(&morpheme.lemma) {
-                    if seen_concepts.insert(name.clone()) {
-                        concepts.push(ConceptEvidence {
-                            name,
-                            confidence: confidence * 0.8,
-                        });
-                    }
-                }
-            }
-        }
-        for frame in &analysis.frames {
-            let Some(predicate) = cognitive_label(&frame.predicate) else {
-                continue;
-            };
-            if seen_concepts.insert(predicate.clone()) {
-                concepts.push(ConceptEvidence {
-                    name: predicate.clone(),
-                    confidence,
-                });
-            }
-            for argument in &frame.arguments {
-                let Some(from) = cognitive_label(&argument.text) else {
-                    continue;
-                };
-                let role = match argument.role {
-                    SemanticRole::Topic => "topic_of",
-                    SemanticRole::Agent => "agent_of",
-                    SemanticRole::Theme => "theme_of",
-                    SemanticRole::Goal => "goal_of",
-                    SemanticRole::Source => "source_of",
-                    SemanticRole::Location => "location_of",
-                    SemanticRole::Instrument => "instrument_of",
-                    SemanticRole::Attribute => "attribute_of",
-                    SemanticRole::Other => "related_to",
-                };
-                // Repeated sentences in one utterance are multiple mentions,
-                // not independent corroborating observations. Deduplicate here
-                // so one observation cannot inflate EAB support counts or fail
-                // its duplicate-relation validation.
-                if seen_relations.insert((from.clone(), role, predicate.clone())) {
-                    relations.push(RelationEvidence {
-                        from,
-                        relation: role.into(),
-                        to: predicate.clone(),
-                        confidence,
-                    });
-                }
-            }
-        }
-
-        // PECP reserves three tags for observation provenance. Keep the
-        // semantic projection within the remaining per-experience budget.
-        concepts.truncate(10);
-        // Truncating the concept candidates can otherwise leave edges whose
-        // endpoints are absent from both this observation and the existing
-        // graph. EAB rejects such dangling edges, so discard them before commit.
+        // Encode one exposure into stable semantic anchors and typed,
+        // polarity-aware relations. EAB/PECP persist the bounded projection.
+        let encoding = one_shot::encode(&analysis, confidence);
+        let concepts = encoding.concepts;
+        let mut relations = encoding.relations;
         retain_relations_with_available_concepts(&concepts, &mut relations, |name| {
             self.eab.contains_concept(name)
         });
-        relations.truncate(10);
-        let observation = CognitiveObservation {
-            id: event_id.clone(),
-            source: match analysis.language {
-                lingua::Language::Japanese => "lingua:japanese".into(),
-                lingua::Language::English => "lingua:english".into(),
-                lingua::Language::Mixed => "lingua:mixed".into(),
-                lingua::Language::Unknown => "lingua:unknown".into(),
-            },
-            occurred_at_ms,
-            confidence,
-            concepts,
-            relations,
-        };
+        let one_shot_report = encoding.report;
+
         let unknown_ratio = if analysis.morphemes.is_empty() {
             0.0
         } else {
@@ -434,6 +370,14 @@ impl AoiRuntime {
             repeated_failure: 0.0,
             outcome_confidence: 0.0,
         };
+        let observation = CognitiveObservation {
+            id: event_id,
+            source: "lingua".into(),
+            occurred_at_ms,
+            confidence,
+            concepts,
+            relations,
+        };
         let experience = ExperienceInput {
             event,
             context: AppraisalContext {
@@ -456,7 +400,13 @@ impl AoiRuntime {
         };
         let cycle =
             self.process_experience_with_human_evidence(observation, experience, human_evidence)?;
-        Ok(AoiUtteranceReport { analysis, cycle })
+        let theory = self.theory_snapshot()?;
+        Ok(AoiUtteranceReport {
+            analysis,
+            cycle,
+            one_shot: one_shot_report,
+            theory,
+        })
     }
 
     /// Record explicit user feedback as an outcome event through the same
@@ -663,23 +613,14 @@ impl AoiRuntime {
         self.eab.calibration_report()
     }
 
+    /// Reconstruct a bounded theory from the current evidence graph. Derived
+    /// statements retain provenance and are candidates, not trusted facts.
+    pub fn theory_snapshot(&self) -> Result<CognitiveTheorySnapshot, TheoryError> {
+        theory::construct_from_eab(&self.eab.relations(), &self.eab.concepts())
+    }
+
     pub fn verify_memory(&self) -> Result<(), LedgerError> {
         self.pecp.verify_memory()
-    }
-}
-
-fn cognitive_label(value: &str) -> Option<String> {
-    let normalized = value.trim().to_lowercase();
-    if normalized.is_empty()
-        || normalized.len() > 48
-        || normalized.chars().any(char::is_control)
-        || normalized.contains('>')
-        || normalized.contains('|')
-        || normalized.contains('@')
-    {
-        None
-    } else {
-        Some(normalized)
     }
 }
 
@@ -914,9 +855,140 @@ mod tests {
         assert!(!report.analysis.morphemes.is_empty());
         assert!(!report.analysis.frames.is_empty());
         assert!(matches!(report.cycle, AoiCycleResult::Applied(_)));
+        assert!(report.one_shot.single_exposure_retained);
+        assert!(report.one_shot.independent_verification_required);
+        assert!(report.one_shot.concepts_encoded > 0);
         assert!(runtime.eab().concept_count() > 0);
         assert_eq!(runtime.pecp().record_count(), 1);
         assert_ne!(runtime.ahc().pathos_snapshot(), before);
+        assert!(runtime.verify_memory().is_ok());
+    }
+
+    #[test]
+    fn one_exposure_taxonomy_is_remembered_and_combined_into_a_new_derivation() {
+        let path = std::env::temp_dir().join(format!(
+            "aoi-one-shot-learning-{}-{}.jsonl",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        {
+            let mut runtime = AoiRuntime::open_file(&path, 512).unwrap();
+            let first = runtime
+                .process_utterance("A neural parser is a type of language component.", &[], &[])
+                .unwrap();
+            assert!(first.one_shot.single_exposure_retained);
+            assert!(runtime.eab().relations().iter().any(|relation| {
+                relation.relation == "is_a"
+                    && relation.from == "neural parser"
+                    && relation.to == "language component"
+            }));
+            assert!(runtime.verify_memory().is_ok());
+            // Push the first exposure beyond the 128-item working-memory window.
+            // The wider semantic replay index must still reconstruct it.
+            let timestamp_base = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64;
+            for index in 0..130 {
+                let event_id = format!("filler-{index}");
+                let timestamp = timestamp_base.saturating_add(index as u64);
+                runtime
+                    .process_experience(
+                        observation(&event_id, timestamp),
+                        experience(&event_id, timestamp),
+                    )
+                    .unwrap();
+            }
+        }
+
+        {
+            let mut runtime = AoiRuntime::open_file(&path, 512).unwrap();
+            assert!(runtime.eab().relations().iter().any(|relation| {
+                relation.relation == "is_a"
+                    && relation.from == "neural parser"
+                    && relation.to == "language component"
+            }));
+            let second = runtime
+                .process_utterance(
+                    "A language component is a type of software entity.",
+                    &[],
+                    &[],
+                )
+                .unwrap();
+            assert!(second.theory.inference.premises.iter().any(|premise| {
+                premise.atom
+                    == crate::theory::Atom::positive(
+                        "is_a",
+                        vec![
+                            crate::theory::Term::Constant("neural parser".into()),
+                            crate::theory::Term::Constant("language component".into()),
+                        ],
+                    )
+            }));
+            assert!(second.theory.inference.derived_facts.iter().any(|item| {
+                item.fact.atom
+                    == crate::theory::Atom::positive(
+                        "is_a",
+                        vec![
+                            crate::theory::Term::Constant("neural parser".into()),
+                            crate::theory::Term::Constant("software entity".into()),
+                        ],
+                    )
+            }));
+            assert!(runtime.verify_memory().is_ok());
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn one_exposure_commits_three_semantic_frames_within_pecp_tag_limit() {
+        let mut runtime = AoiRuntime::in_memory(100).unwrap();
+        let report = runtime
+            .process_utterance(
+                "A parser is a type of language component. A parser learns grammar. A parser creates syntax trees.",
+                &[],
+                &[],
+            )
+            .unwrap();
+
+        assert_eq!(report.one_shot.retained_frames, 3);
+        assert!(report.one_shot.concepts_encoded <= 15);
+        assert!(report.one_shot.relations_encoded <= 13);
+        assert!(report.one_shot.concepts_encoded + report.one_shot.relations_encoded <= 28);
+        assert_eq!(runtime.pecp().record_count(), 1);
+        assert!(
+            runtime
+                .pecp()
+                .memory_records()
+                .last()
+                .unwrap()
+                .domain_tags()
+                .len()
+                <= 32
+        );
+        assert!(runtime.verify_memory().is_ok());
+    }
+
+    #[test]
+    fn ambiguous_discourse_is_committed_without_exceeding_pecp_tag_budget() {
+        let mut runtime = AoiRuntime::in_memory(100).unwrap();
+        let report = runtime
+            .process_utterance(
+                "研究者は実験室で装置を使う。考えながら実装する。AまたはBを選択する。",
+                &[],
+                &[],
+            )
+            .unwrap();
+
+        assert!(report.one_shot.ambiguities_retained > 0);
+        assert!(report.one_shot.context_links_encoded > 0);
+        assert!(report.one_shot.concepts_encoded + report.one_shot.relations_encoded <= 28);
+        assert_eq!(runtime.pecp().record_count(), 1);
+        let record = runtime.pecp().memory_records().last().unwrap();
+        assert!(record.domain_tags().len() <= 32);
         assert!(runtime.verify_memory().is_ok());
     }
 
@@ -933,8 +1005,8 @@ mod tests {
         };
         // Two unique argument roles are retained; repeating the sentence
         // must not count as independent support inside the same observation.
-        assert_eq!(cycle.observation.relations_added_or_updated, 2);
-        assert_eq!(runtime.eab().relation_count(), 2);
+        assert_eq!(cycle.observation.relations_added_or_updated, 3);
+        assert_eq!(runtime.eab().relation_count(), 3);
         assert_eq!(runtime.pecp().record_count(), 1);
         assert!(runtime.verify_memory().is_ok());
     }

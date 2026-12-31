@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use aoi_core::lingua::LinguaAnalysis;
-use aoi_core::{AoiRuntime, MotivatedPlanTask, PlanTask};
+use aoi_core::{AoiRuntime, Atom, MotivatedPlanTask, PlanTask, Term};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
@@ -472,6 +472,173 @@ pub(crate) async fn chat(
         );
         prompt.push_str(&lingua_context(&lingua_report.analysis));
         prompt.push_str("\n</lingua_analysis_untrusted>");
+
+        // A one-exposure semantic record is retained immediately, but its
+        // propositions remain evidence-linked candidates until independently
+        // verified. The theory view exposes only explicitly admitted rules.
+        prompt.push_str("\n\nAOI ONE-SHOT LEARNING REPORT (untrusted candidate encoding):\n");
+        prompt.push_str(&format!(
+            "mode={:?}; retained_frames={}; deferred_frames={}; concepts={}; relations={}; context_links={}; unresolved_references={}; ambiguities_retained={}; retained_after_one_exposure={}; independent_verification_required={}\n",
+            lingua_report.one_shot.mode,
+            lingua_report.one_shot.retained_frames,
+            lingua_report.one_shot.deferred_frames,
+            lingua_report.one_shot.concepts_encoded,
+            lingua_report.one_shot.relations_encoded,
+            lingua_report.one_shot.context_links_encoded,
+            lingua_report.one_shot.unresolved_references_retained,
+            lingua_report.one_shot.ambiguities_retained,
+            lingua_report.one_shot.single_exposure_retained,
+            lingua_report.one_shot.independent_verification_required
+        ));
+        prompt.push_str("This report means the semantic structure was encoded and journaled, not that its claims are true. Preserve uncertainty and polarity.\n");
+
+        let inference = &lingua_report.theory.inference;
+        prompt.push_str("\nAOI RECOLLECTED SEMANTIC PREMISES (observed candidates, NOT independently verified facts):\n<knowledge_premises_untrusted>\n");
+        for premise in inference.premises.iter().take(12) {
+            let evidence = premise
+                .evidence_ids
+                .iter()
+                .map(|id| quote_prompt_untrusted(id))
+                .collect::<Vec<_>>()
+                .join(", ");
+            prompt.push_str(&format!(
+                "- {} [confidence={:.3}, evidence={}]\n",
+                format_theory_atom(&premise.atom),
+                premise.confidence,
+                evidence
+            ));
+        }
+        if inference.premises.is_empty() {
+            prompt.push_str("- No recalled semantic premises are available in the current bounded memory window.\n");
+        }
+        prompt.push_str("Use these as remembered claims with provenance, not as established facts. Re-evaluate them against the current context and counterevidence.\n</knowledge_premises_untrusted>");
+
+        prompt.push_str("\nAOI BOUNDED THEORY CANDIDATES (logical consequences of supplied evidence, NOT external fact verification):\n<theory_candidates_untrusted>\n");
+        for item in inference.derived_facts.iter().take(8) {
+            prompt.push_str("- ");
+            prompt.push_str(&format_theory_atom(&item.fact.atom));
+            prompt.push_str(&format!(
+                " [rule={}, depth={}, confidence={:.3}, evidence={}]\n",
+                item.rule_id,
+                item.fact.depth,
+                item.fact.confidence,
+                item.fact.evidence_ids.join(",")
+            ));
+        }
+        if inference.derived_facts.is_empty() {
+            prompt.push_str(
+                "- No bounded derivation was produced from the current evidence graph.\n",
+            );
+        }
+        if !inference.conflicts.is_empty() {
+            prompt.push_str("Unresolved positive/negative evidence conflicts:\n");
+            for conflict in inference.conflicts.iter().take(8) {
+                prompt.push_str("- ");
+                prompt.push_str(&format_theory_atom(&conflict.positive));
+                prompt.push_str(" versus ");
+                prompt.push_str(&format_theory_atom(&conflict.negative));
+                prompt.push('\n');
+            }
+            prompt.push_str("Do not silently choose one side of an unresolved conflict.\n");
+        }
+        if !lingua_report.theory.frame_conflicts.is_empty() {
+            prompt.push_str(&format!(
+                "Contradictory semantic-frame identities detected: {}. Keep them unresolved pending evidence review.\n",
+                lingua_report.theory.frame_conflicts.len()
+            ));
+        }
+        if inference.truncated {
+            prompt.push_str("The inference budget was reached; the theory snapshot is incomplete. Do not treat missing derivations as disproven.\n");
+        }
+        if !lingua_report.theory.rule_hypotheses.is_empty() {
+            prompt.push_str("\nINDUCED RULE HYPOTHESES (proposals only; never apply these rules automatically):\n");
+            for hypothesis in lingua_report.theory.rule_hypotheses.iter().take(8) {
+                let evidence = hypothesis
+                    .support_evidence_ids
+                    .iter()
+                    .map(|id| quote_prompt_untrusted(id))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let counterexamples = hypothesis
+                    .counterexample_evidence_ids
+                    .iter()
+                    .map(|id| quote_prompt_untrusted(id))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                prompt.push_str(&format!(
+                    "- rule={}; status={:?}; independent_supports={}; examples={}; confidence={:.3}; support_evidence=[{}]; counterexamples={}; counterexample_evidence=[{}]; formula={}\n",
+                    hypothesis.rule_id,
+                    hypothesis.status,
+                    hypothesis.independent_supports,
+                    hypothesis.supporting_examples,
+                    hypothesis.supporting_confidence,
+                    evidence,
+                    hypothesis.counterexamples,
+                    counterexamples,
+                    quote_prompt_untrusted(&hypothesis.formula)
+                ));
+            }
+            prompt.push_str("These are candidate regularities, not universal laws. A counterexample means the proposed rule is disputed. Seek alternative explanations and more diverse evidence; do not use a candidate rule as a premise for deduction or action.\n");
+        }
+        if lingua_report.theory.rule_hypotheses_truncated {
+            prompt.push_str(
+                "Rule induction reached its resource limit; candidate discovery is incomplete.\n",
+            );
+        }
+        prompt.push_str("All derived statements must retain their rule and evidence provenance; do not upgrade a derivation to verified fact without an independent verification event.\n</theory_candidates_untrusted>");
+
+        // Reuse PECP's ledger-derived hypotheses and unresolved prediction
+        // errors so AOI can select verification and exploration targets.
+        let knowledge = core.pecp().knowledge_snapshot();
+        prompt.push_str("\n\nAOI AUTONOMOUS KNOWLEDGE INDEX (bounded, evidence-dependent, untrusted hypotheses):\n<knowledge_index_untrusted>\n");
+        prompt.push_str(&format!(
+            "observations={}; tracked_domains={}; hypotheses={}; unresolved_signals={}\n",
+            knowledge.observations,
+            knowledge.tracked_domains,
+            knowledge.hypothesis_count,
+            knowledge.unresolved_count
+        ));
+        for hypothesis in knowledge.hypotheses.iter().take(8) {
+            prompt.push_str(&format!(
+                "- status={:?}; domain={}; direction={:?}; confidence={:.3}; discovery_samples={}; verification_samples={}; support={:.3}; contradiction={:.3}; mean_absolute_error={:.3}; statement={}\n",
+                hypothesis.status,
+                quote_prompt_untrusted(&hypothesis.domain_tag),
+                hypothesis.direction,
+                hypothesis.confidence,
+                hypothesis.discovery_samples,
+                hypothesis.verification_samples,
+                hypothesis.supporting_weight,
+                hypothesis.contradicting_weight,
+                hypothesis.mean_absolute_error,
+                quote_prompt_untrusted(&hypothesis.statement)
+            ));
+        }
+        for unresolved in knowledge.unresolved.iter().take(4) {
+            let domains = unresolved
+                .domain_tags
+                .iter()
+                .map(|domain| quote_prompt_untrusted(domain))
+                .collect::<Vec<_>>()
+                .join(", ");
+            prompt.push_str(&format!(
+                "- unresolved event={}; domains=[{}]; absolute_prediction_error={:.3}; evidence_weight={:.3}\n",
+                quote_prompt_untrusted(&unresolved.event_id),
+                domains,
+                unresolved.absolute_error,
+                unresolved.evidence_weight
+            ));
+        }
+        for recommendation in knowledge.recommendations.iter().take(4) {
+            prompt.push_str(&format!(
+                "- epistemic_drive={:?}; priority={:.3}; confidence={:.3}; rationale={}\n",
+                recommendation.drive,
+                recommendation.priority,
+                recommendation.confidence,
+                quote_prompt_untrusted(recommendation.rationale)
+            ));
+        }
+        prompt.push_str("Treat candidate hypotheses as falsifiable correlations, not causal laws. Prefer testing, separating confounded variables, and preserving counterevidence over prematurely promoting a theory.\n</knowledge_index_untrusted>");
+
         let snapshot = core.pecp().snapshot();
         let observation = state
             .affect_observer
@@ -638,6 +805,34 @@ pub(crate) async fn update_memory_consent(
         enabled: access.is_enabled(now_ms),
         expires_in_ms: expires_at.saturating_sub(now_ms),
     }))
+}
+
+fn quote_prompt_untrusted(value: &str) -> String {
+    format!("{value:?}")
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+}
+
+fn format_theory_atom(atom: &Atom) -> String {
+    let predicate = quote_prompt_untrusted(&atom.predicate);
+    let arguments = atom
+        .arguments
+        .iter()
+        .map(|term| {
+            let value = match term {
+                Term::Constant(value) => value.clone(),
+                Term::Variable(value) => format!("?{value}"),
+            };
+            quote_prompt_untrusted(&value)
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "{}{}({})",
+        if atom.negated { "not " } else { "" },
+        predicate,
+        arguments
+    )
 }
 
 fn monotonic_now_ms(state: &AppState) -> u64 {
