@@ -13,7 +13,7 @@ use crate::cognition::ReasoningControl;
 use crate::inference::{InferenceError, LocalLanguageModel};
 use crate::sessions::StoredMessage;
 
-const PLAN_TOKENS: u32 = 768;
+const PLAN_TOKENS: u32 = 2048;
 const ANALYSIS_TOKENS: u32 = 1280;
 const ANSWER_TOKENS: u32 = 3584;
 const REVIEW_TOKENS: u32 = 1024;
@@ -240,7 +240,7 @@ pub async fn generate(
     let plan_prompt = format!(
         "{system_prompt}\n\n{}\n\n{}",
         native_planning_prompt(user_message, &assessment),
-        "FORMAL LOGIC CHECKS: When the request contains a small, explicit set of propositional premises and a conclusion, you may emit up to four formal_checks. Each check must include a short name, premises, and conclusion using only the supported proposition AST (atom, not, and, or, implies, iff). Do not invent premises or convert uncertain natural-language claims into established facts. Leave formal_checks empty when the request is not explicitly formalizable. Never emit a verdict as fact; local code recomputes all results."
+        "FORMAL REASONING: For explicit mathematical or logical tasks, use the formal_proofs and formal_operations schemas described by the native planner. Emit only small, fully specified certificates/operations that can be checked locally. For propositional premises and conclusions, you may emit up to four formal_checks using only atom/not/and/or/implies/iff. Never invent premises, assumptions, domains, or constraints, and never convert uncertain natural-language claims into established facts. Leave formal fields empty when a task is not explicitly formalizable. Never emit a verdict as fact; AOI recomputes every result locally."
     );
     let raw_plan = model
         .complete_with_options(&plan_prompt, history, user_message, PLAN_TOKENS, 0.1)
