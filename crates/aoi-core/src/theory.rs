@@ -423,7 +423,7 @@ struct RulePatternEvidence {
     support_examples: Vec<BTreeSet<String>>,
     support_confidences: Vec<f32>,
     counterexample_ids: BTreeSet<String>,
-    counterexamples: usize,
+    counterexample_keys: BTreeSet<(String, String)>,
 }
 
 /// Propose (but never execute) transitivity rules from repeated, independent
@@ -520,8 +520,24 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
                                 .find(|edge| edge.0.as_str() == destination.as_str())
                         })
                     {
-                        evidence.extend(direct.1.iter().cloned());
-                        if evidence.len() >= 2 {
+                        // Each edge must have its own event provenance. If the
+                        // same PECP event supplied multiple edges, this is one
+                        // observation, not independent replication.
+                        let direct_evidence = &direct.1;
+                        let first_ids: BTreeSet<&str> =
+                            first_evidence.iter().map(String::as_str).collect();
+                        let second_ids: BTreeSet<&str> =
+                            second_evidence.iter().map(String::as_str).collect();
+                        let direct_ids: BTreeSet<&str> =
+                            direct_evidence.iter().map(String::as_str).collect();
+                        let disjoint_edges = !first_ids.is_empty()
+                            && !second_ids.is_empty()
+                            && !direct_ids.is_empty()
+                            && first_ids.is_disjoint(&second_ids)
+                            && first_ids.is_disjoint(&direct_ids)
+                            && second_ids.is_disjoint(&direct_ids);
+                        if disjoint_edges {
+                            evidence.extend(direct_evidence.iter().cloned());
                             pattern.support_examples.push(evidence);
                             pattern
                                 .support_confidences
@@ -530,7 +546,9 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
                     }
                 }
                 if let Some(negative_evidence) = negative_closures.get(&negative_key) {
-                    pattern.counterexamples = pattern.counterexamples.saturating_add(1);
+                    pattern
+                        .counterexample_keys
+                        .insert((origin.clone(), destination.clone()));
                     pattern
                         .counterexample_ids
                         .extend(first_evidence.iter().cloned());
@@ -562,7 +580,8 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
                 independent_confidences.push(*confidence);
             }
         }
-        if independent_supports < 2 && pattern.counterexamples == 0 {
+        let counterexamples = pattern.counterexample_keys.len();
+        if independent_supports < 2 && counterexamples == 0 {
             continue;
         }
         let mean_confidence = if independent_confidences.is_empty() {
@@ -588,7 +607,7 @@ fn hypothesize_transitive_rules(relations: &[RelationRecord]) -> RuleInductionRe
             independent_supports,
             supporting_confidence: mean_confidence,
             support_evidence_ids,
-            counterexamples: pattern.counterexamples,
+            counterexamples,
             counterexample_evidence_ids,
         });
         if candidates.len() > MAX_RULE_HYPOTHESES {
@@ -1122,6 +1141,34 @@ mod tests {
     }
 
     #[test]
+    fn induction_rejects_paths_without_three_distinct_event_sources() {
+        let relations = vec![
+            relation_record("supports", "a", "b", ""),
+            relation_record("supports", "b", "c", "e2"),
+            relation_record("supports", "a", "c", "e3"),
+            relation_record("supports", "d", "e", "e4"),
+            relation_record("supports", "e", "f", "e5"),
+            relation_record("supports", "d", "f", "e6"),
+        ];
+        let report = hypothesize_transitive_rules(&relations);
+        assert!(report.candidates.is_empty());
+    }
+
+    #[test]
+    fn induction_does_not_count_same_event_edges_as_independent_support() {
+        let relations = vec![
+            relation_record("supports", "a", "b", "same-event"),
+            relation_record("supports", "b", "c", "same-event"),
+            relation_record("supports", "a", "c", "same-event"),
+            relation_record("supports", "d", "e", "same-event"),
+            relation_record("supports", "e", "f", "same-event"),
+            relation_record("supports", "d", "f", "same-event"),
+        ];
+        let report = hypothesize_transitive_rules(&relations);
+        assert!(report.candidates.is_empty());
+    }
+
+    #[test]
     fn counterexample_marks_an_induced_rule_as_disputed() {
         let relations = vec![
             relation_record("causes", "a", "b", "e1"),
@@ -1159,6 +1206,29 @@ mod tests {
             .collect::<Vec<_>>();
         let report = hypothesize_transitive_rules(&relations);
         assert!(report.truncated);
+    }
+
+    #[test]
+    fn repeated_paths_to_one_negative_closure_count_one_counterexample() {
+        let relations = vec![
+            relation_record("supports", "a", "b", "e1"),
+            relation_record("supports", "b", "c", "e2"),
+            relation_record("supports", "a", "c", "e3"),
+            relation_record("supports", "a", "x", "e7"),
+            relation_record("supports", "x", "c", "e8"),
+            relation_record("supports", "d", "e", "e4"),
+            relation_record("supports", "e", "f", "e5"),
+            relation_record("supports", "d", "f", "e6"),
+            relation_record("not_supports", "a", "c", "counterexample"),
+        ];
+        let report = hypothesize_transitive_rules(&relations);
+        let candidate = report
+            .candidates
+            .iter()
+            .find(|item| item.relation == "supports")
+            .unwrap();
+        assert_eq!(candidate.status, RuleHypothesisStatus::Disputed);
+        assert_eq!(candidate.counterexamples, 1);
     }
 
     #[test]
