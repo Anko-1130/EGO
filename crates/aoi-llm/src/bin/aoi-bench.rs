@@ -45,16 +45,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     let load_started = Instant::now();
     let (model, tokenizer) = load_inference_checkpoint(&model_path)?;
     let checkpoint_load_ms = load_started.elapsed().as_secs_f64() * 1000.0;
+    let first_encoding_started = Instant::now();
+    let first_encoded = tokenizer.encode(&prompt);
+    let prompt_token_count = first_encoded.len();
     let mut encoding_latencies = Vec::with_capacity(iterations);
-    let mut prompt_ids = Vec::new();
-    let mut prompt_token_count = 0usize;
-    for _ in 0..iterations {
+    encoding_latencies.push(first_encoding_started.elapsed().as_nanos());
+    let mut prompt_ids = vec![BOS_ID];
+    prompt_ids.extend(first_encoded);
+    for _ in 1..iterations {
         let encoding_started = Instant::now();
         let encoded = tokenizer.encode(&prompt);
         encoding_latencies.push(encoding_started.elapsed().as_nanos());
-        prompt_token_count = encoded.len();
-        prompt_ids = vec![BOS_ID];
-        prompt_ids.extend(encoded);
     }
     if prompt_ids.len() >= model.config().max_seq_len {
         return Err("prompt must leave at least one token of model context".into());
