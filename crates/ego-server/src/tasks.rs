@@ -169,6 +169,7 @@ pub struct UpdateTaskRequest {
 pub struct TaskListResponse {
     pub tasks: Vec<ScheduledTask>,
     pub active_limit: usize,
+    pub inference_ready: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -1024,6 +1025,7 @@ pub async fn list_tasks(
     Ok(Json(TaskListResponse {
         tasks: store.list(),
         active_limit: MAX_ACTIVE_TASKS,
+        inference_ready: state.model.is_some(),
     }))
 }
 
