@@ -10,16 +10,16 @@ use std::fs::File;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::{
     DateTime, Datelike, Duration as ChronoDuration, LocalResult, NaiveDate, NaiveTime, TimeZone,
-    Timelike, Utc,
+    Utc,
 };
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
@@ -659,7 +659,7 @@ fn valid_stored_task(task: &ScheduledTask) -> bool {
             let time_valid = parse_local_time(local_time).is_some();
             let weekdays_valid = weekdays.iter().all(|day| (1..=7).contains(day))
                 && weekdays.windows(2).all(|pair| pair[0] < pair[1]);
-            let frequency_valid = match frequency {
+            let frequency_valid = weekdays_valid && match frequency {
                 TaskFrequency::Daily => {
                     weekdays.is_empty() && day_of_month.is_none() && month.is_none()
                 }
@@ -668,13 +668,13 @@ fn valid_stored_task(task: &ScheduledTask) -> bool {
                 }
                 TaskFrequency::Monthly => {
                     weekdays.is_empty()
-                        && day_of_month.map_or(false, |day| (1..=31).contains(&day))
+                        && day_of_month.is_some_and(|day| (1..=31).contains(&day))
                         && month.is_none()
                 }
                 TaskFrequency::Yearly => {
                     weekdays.is_empty()
                         && day_of_month.map_or(false, |day| (1..=31).contains(&day))
-                        && month.map_or(false, |value| (1..=12).contains(&value))
+                        && month.is_some_and(|value| (1..=12).contains(&value))
                 }
             };
             timezone_valid
@@ -810,7 +810,7 @@ fn build_schedule(request: TaskScheduleRequest) -> Result<TaskSchedule, TaskStor
                     }
                 }
                 TaskFrequency::Yearly => {
-                    if day_of_month.is_none_or(|day| !(1..=31).contains(&day))
+                    if day_of_month.map_or(true, |day| !(1..=31).contains(&day))
                         || month.map_or(true, |value| !(1..=12).contains(&value))
                         || !weekdays.is_empty()
                     {
@@ -1144,10 +1144,7 @@ pub async fn scheduler_worker(state: Arc<AppState>) {
             let Ok(mut store) = state.tasks.lock() else {
                 continue;
             };
-            match store.claim_due(now_ms()) {
-                Ok(task) => task,
-                Err(_) => None,
-            }
+            store.claim_due(now_ms()).unwrap_or_default()
         };
         let Some(task) = claimed else {
             continue;
