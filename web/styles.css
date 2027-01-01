@@ -166,7 +166,7 @@ svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .tasks-nav-icon{font-size:18px;line-height:1;color:#d7d7dc}
 .tasks-nav-count{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;margin-left:auto;padding:0 5px;border-radius:10px;background:#dedee4;color:#17171a;font-size:10px;font-weight:700}
 .tasks-scrim{position:fixed;inset:0;z-index:40;background:rgba(0,0,0,.48);backdrop-filter:blur(2px)}
-.tasks-panel{position:fixed;z-index:41;top:0;right:0;width:min(440px,100vw);height:100dvh;display:flex;flex-direction:column;gap:14px;padding:20px 18px calc(18px + env(safe-area-inset-bottom));border-left:1px solid #38383e;background:#151518;color:#ededf0;box-shadow:-18px 0 60px rgba(0,0,0,.32);overflow:hidden}
+.tasks-panel{position:fixed;z-index:41;top:0;right:0;width:min(440px,100vw);height:100vh;height:100dvh;display:flex;flex-direction:column;gap:14px;padding:20px 18px calc(18px + env(safe-area-inset-bottom));border-left:1px solid #38383e;background:#151518;color:#ededf0;box-shadow:-18px 0 60px rgba(0,0,0,.32);overflow:hidden}
 .tasks-panel-head,.task-editor-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
 .tasks-panel-head h2,.task-editor-head h2{margin:0;color:#f5f5f6;font-size:18px;font-weight:650;letter-spacing:-.02em}
 .tasks-panel-head p{margin:5px 0 0;color:#92929b;font-size:11px}
@@ -195,7 +195,7 @@ svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .task-action-danger{border-color:#694848;color:#e1baba}
 .task-ack{margin-top:10px}
 .task-editor-backdrop{position:fixed;z-index:60;inset:0;display:grid;place-items:center;padding:16px;background:rgba(0,0,0,.66);backdrop-filter:blur(3px)}
-.task-editor{width:min(500px,100%);max-height:min(90dvh,860px);overflow:auto;padding:19px;border:1px solid #414148;border-radius:14px;background:#19191d;color:#ededf0;box-shadow:0 24px 90px rgba(0,0,0,.48)}
+.task-editor{width:min(500px,100%);max-height:min(90vh,860px);max-height:min(90dvh,860px);overflow:auto;padding:19px;border:1px solid #414148;border-radius:14px;background:#19191d;color:#ededf0;box-shadow:0 24px 90px rgba(0,0,0,.48)}
 .task-editor-head{align-items:center;margin-bottom:16px}
 #task-form{display:flex;flex-direction:column;gap:13px}
 .task-field{display:flex;flex-direction:column;gap:6px;min-width:0;color:#d7d7dc;font-size:11px}
