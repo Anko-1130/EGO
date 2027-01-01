@@ -19,7 +19,7 @@ Recurring schedules store an IANA time-zone name and a local wall-clock time. Th
 Calendar edge cases are deterministic:
 
 - A monthly day that does not exist in a month (for example, the 31st in February) is skipped; the task is not silently moved to the last day of that month.
-- A yearly February 29 schedule runs only in leap years.
+- A yearly February 29 schedule runs only in leap years. The selected interval is applied to the start year; schedules whose interval can never land on a leap year are rejected at creation.
 - If a local time is skipped by a daylight-saving transition, the occurrence is moved to the first valid local minute after the gap, bounded to a three-hour search.
 - If a local time is ambiguous during a daylight-saving transition, the earlier of the two instants is selected. The later copy is skipped even if the first copy has already passed, preventing two runs for one calendar occurrence.
 
@@ -92,7 +92,7 @@ Weekly example:
       }
     }
 
-Daily schedules require empty weekdays and null day_of_month/month. Monthly schedules require day_of_month and no weekday/month fields. Yearly schedules require both month and day_of_month and no weekday fields. The API rejects malformed dates, unknown time zones, invalid weekdays, out-of-range intervals, and past one-time schedules.
+Daily schedules require empty weekdays and null day_of_month/month. Monthly schedules require day_of_month and no weekday/month fields. Yearly schedules require both month and day_of_month and no weekday fields. The API rejects malformed dates, unknown time zones, invalid weekdays, impossible yearly month/day combinations, out-of-range intervals, and past one-time schedules.
 
 ## Resource and privacy bounds
 
