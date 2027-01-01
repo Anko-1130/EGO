@@ -1463,6 +1463,48 @@ mod tests {
     }
 
     #[test]
+    fn resuming_a_task_cannot_exceed_the_active_task_limit() {
+        let path = std::env::temp_dir().join(format!("aoi-active-limit-{}.json", Uuid::new_v4()));
+        let mut store = TaskStore::open_file(&path).unwrap();
+        let now = now_ms();
+        let at = now.saturating_add(60_000);
+        let create_task = |status| ScheduledTask {
+            id: Uuid::new_v4().to_string(),
+            title: "active limit test".into(),
+            instructions: "test".into(),
+            schedule: TaskSchedule::Once { at_ms: at },
+            status,
+            created_at_ms: now,
+            updated_at_ms: now,
+            next_run_at_ms: Some(at),
+            last_run_at_ms: None,
+            last_result: None,
+            last_error: None,
+            last_run_status: None,
+            unread_result: false,
+            run_history: Vec::new(),
+            running: false,
+            current_run_id: None,
+            current_scheduled_for_ms: None,
+            current_started_at_ms: None,
+            attempts_for_occurrence: 0,
+        };
+        for _ in 0..MAX_ACTIVE_TASKS {
+            store.tasks.push(create_task(TaskStatus::Active));
+        }
+        let paused = create_task(TaskStatus::Paused);
+        let paused_id = paused.id.clone();
+        store.tasks.push(paused);
+        store.persist().unwrap();
+
+        assert_eq!(
+            store.resume(&paused_id),
+            Err(TaskStoreError::CapacityReached)
+        );
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn a_claimed_task_cannot_be_claimed_twice() {
         let path = std::env::temp_dir().join(format!("aoi-claim-{}.json", Uuid::new_v4()));
         let mut store = TaskStore::open_file(&path).unwrap();
