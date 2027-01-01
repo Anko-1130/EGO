@@ -543,7 +543,9 @@ impl TaskStore {
                 if matches!(task.schedule, TaskSchedule::Once { .. }) {
                     task.status = TaskStatus::Completed;
                     task.next_run_at_ms = None;
-                } else if task.status != TaskStatus::Paused {
+                } else {
+                    // Keep the paused state, but advance the calendar cursor after
+                    // a successful occurrence so resume never repeats it.
                     task.next_run_at_ms = next_occurrence_ms(&task.schedule, finished_at_ms);
                 }
             }
@@ -569,7 +571,8 @@ impl TaskStore {
                     if matches!(task.schedule, TaskSchedule::Once { .. }) {
                         task.status = TaskStatus::Failed;
                         task.next_run_at_ms = None;
-                    } else if task.status != TaskStatus::Paused {
+                    } else {
+                        // Even while paused, discard the exhausted occurrence.
                         task.next_run_at_ms =
                             next_occurrence_ms(&task.schedule, finished_at_ms);
                     }
@@ -1056,6 +1059,11 @@ pub async fn scheduler_worker(state: Arc<AppState>) {
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         ticker.tick().await;
+        // A missing checkpoint is a deployment prerequisite, not a task failure.
+        // Keep due work pending instead of spending the retry budget.
+        if state.model.is_none() {
+            continue;
+        }
         let claimed = {
             let Ok(mut store) = state.tasks.lock() else {
                 continue;
@@ -1327,6 +1335,52 @@ mod tests {
         let reopened = TaskStore::open_file(&path).unwrap();
         assert!(!reopened.list()[0].running);
         assert!(reopened.list()[0].next_run_at_ms.unwrap() <= now_ms());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn pausing_during_a_recurring_run_does_not_repeat_a_successful_occurrence() {
+        let path = std::env::temp_dir().join(format!("aoi-paused-recurring-{}.json", Uuid::new_v4()));
+        let mut store = TaskStore::open_file(&path).unwrap();
+        let timezone = "Asia/Tokyo".parse::<Tz>().unwrap();
+        let local_now = Utc::now().with_timezone(&timezone);
+        let start_date = local_now.date_naive().format("%Y-%m-%d").to_string();
+        let past_time = local_now
+            .time()
+            .overflowing_sub_signed(ChronoDuration::minutes(2))
+            .0
+            .format("%H:%M")
+            .to_string();
+        let created = store
+            .create(CreateTaskRequest {
+                title: "一時停止中の定期実行".into(),
+                instructions: "実行".into(),
+                schedule: TaskScheduleRequest::Recurring {
+                    frequency: TaskFrequency::Daily,
+                    interval: 1,
+                    local_time: past_time,
+                    timezone: "Asia/Tokyo".into(),
+                    start_date,
+                    weekdays: vec![],
+                    day_of_month: None,
+                    month: None,
+                },
+            })
+            .unwrap();
+        let index = store.index_of(&created.id).unwrap();
+        store.tasks[index].next_run_at_ms = Some(now_ms() - 1);
+        store.persist().unwrap();
+        let claimed = store.claim_due(now_ms()).unwrap().unwrap();
+        let run_id = claimed.current_run_id.clone().unwrap();
+        store.pause(&created.id).unwrap();
+        store
+            .finish(&created.id, &run_id, Ok("完了".into()), now_ms())
+            .unwrap();
+        let paused = store.list().remove(0);
+        assert_eq!(paused.status, TaskStatus::Paused);
+        assert!(paused.next_run_at_ms.unwrap() > now_ms());
+        store.resume(&created.id).unwrap();
+        assert!(store.list()[0].next_run_at_ms.unwrap() > now_ms());
         fs::remove_file(path).unwrap();
     }
 
