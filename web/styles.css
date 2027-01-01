@@ -188,7 +188,7 @@ svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .task-status-completed{color:#d5d5dc}
 .task-status-failed{border-color:#745050;color:#e0b9b9}
 .task-cadence,.task-next{margin:8px 0 0;color:#a5a5ad;font-size:10px}
-.task-result{max-height:180px;overflow:auto;margin:10px 0 0;padding:10px;border:1px solid #34343a;border-radius:8px;background:#131316;color:#dedee2;font:11px/1.65 inherit;white-space:pre-wrap;overflow-wrap:anywhere}
+.task-result{max-height:180px;overflow:auto;margin:10px 0 0;padding:10px;border:1px solid #34343a;border-radius:8px;background:#131316;color:#dedee2;font:inherit;font-size:11px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}
 .task-error{margin:10px 0 0;color:#e0b9b9;font-size:10px;line-height:1.55;overflow-wrap:anywhere}
 .task-card-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:11px}
 .task-action,.task-ack{min-height:30px;padding:6px 9px;font-size:10px}
