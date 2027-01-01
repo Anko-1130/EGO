@@ -845,6 +845,7 @@
       } else {
         await taskApi("/tasks", "POST", body);
       }
+      state.tasksBusy = false;
       closeTaskEditor();
       await refreshTasks(false);
     } catch (error) {
