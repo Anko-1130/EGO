@@ -33,7 +33,7 @@ The store is AOI_DATA_DIR/scheduled-tasks.json (default data directory: ./data).
 
 A process restart recovers tasks that were marked as running and makes the interrupted occurrence due again. This is an at-least-once execution model across crashes: if the process stops after generating a result but before durably saving it, AOI may generate that same reminder again after restart. Scheduled actions are restricted to local text generation, so this retry cannot repeat an email send, purchase, file mutation, or other external side effect.
 
-A failed generation is retried after 1 minute and then 5 minutes. After the third failed attempt, the occurrence is recorded as failed. A recurring task then advances to its next calendar occurrence; a one-time task enters the failed state. One generation is limited to 10 minutes and 512 output tokens.
+A failed generation is retried after 1 minute and then 5 minutes. After the third failed attempt, the occurrence is recorded as failed. A recurring task then advances to its next calendar occurrence; a one-time task enters the failed state. Each run requests up to 512 output tokens; the actual output and context budget are bounded by the loaded local checkpoint. The worker waits for the local generation to finish instead of abandoning a blocking inference thread on timeout.
 
 When AOI_MODEL_PATH is not loaded, the worker leaves due work pending rather than consuming retry attempts. The task can run after the server is restarted with a valid local AOI checkpoint.
 
