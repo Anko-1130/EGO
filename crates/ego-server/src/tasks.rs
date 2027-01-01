@@ -542,7 +542,7 @@ impl TaskStore {
                     attempts,
                 });
                 task.attempts_for_occurrence = 0;
-                if matches!(&task.schedule, TaskSchedule::Once { .. }) {
+                if matches!(&task.schedule, &TaskSchedule::Once { .. }) {
                     task.status = TaskStatus::Completed;
                     task.next_run_at_ms = None;
                 } else {
@@ -570,7 +570,7 @@ impl TaskStore {
                         attempts,
                     });
                     task.attempts_for_occurrence = 0;
-                    if matches!(&task.schedule, TaskSchedule::Once { .. }) {
+                    if matches!(&task.schedule, &TaskSchedule::Once { .. }) {
                         task.status = TaskStatus::Failed;
                         task.next_run_at_ms = None;
                     } else {
