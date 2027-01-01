@@ -625,7 +625,7 @@ impl TaskStore {
         file.write_all(&bytes).map_err(|_| TaskStoreError::Io)?;
         file.sync_all().map_err(|_| TaskStoreError::Io)?;
         drop(file);
-        fs::rename(&temporary, &self.path).map_err(|_| TaskStoreError::Io)?;
+        atomic_replace_file(&temporary, &self.path).map_err(|_| TaskStoreError::Io)?;
         #[cfg(unix)]
         File::open(parent)
             .and_then(|directory| directory.sync_all())
@@ -930,11 +930,13 @@ fn local_datetime_after(
             let millis = value.timestamp_millis();
             (millis > after_ms).then_some(millis)
         }
-        LocalResult::Ambiguous(first, second) => [first, second]
-            .into_iter()
-            .map(|value| value.timestamp_millis())
-            .filter(|value| *value > after_ms)
-            .min(),
+        LocalResult::Ambiguous(first, second) => {
+            // A repeated wall-clock time is still one calendar occurrence.
+            // Always choose the earlier instant; never schedule the second copy
+            // if the first one has already passed.
+            let earliest = first.timestamp_millis().min(second.timestamp_millis());
+            (earliest > after_ms).then_some(earliest)
+        }
         LocalResult::None => {
             // A wall-clock time may not exist on a daylight-saving transition.
             // Move forward to the first valid minute, bounded to avoid bad zones.
@@ -954,6 +956,51 @@ fn local_datetime_after(
             None
         }
     }
+}
+
+
+#[cfg(windows)]
+fn atomic_replace_file(source: &Path, destination: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+
+    #[link(name = "Kernel32")]
+    extern "system" {
+        fn MoveFileExW(
+            existing_file_name: *const u16,
+            new_file_name: *const u16,
+            flags: u32,
+        ) -> i32;
+    }
+
+    let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+    let destination: Vec<u16> = destination
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+
+    // Both paths are NUL-terminated UTF-16 strings owned for the duration
+    // of the Win32 call; flags request replacement and write-through.
+    let succeeded = unsafe {
+        MoveFileExW(
+            source.as_ptr(),
+            destination.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if succeeded == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn atomic_replace_file(source: &Path, destination: &Path) -> std::io::Result<()> {
+    fs::rename(source, destination)
 }
 
 fn truncate_utf8(value: &str, max_bytes: usize) -> String {
@@ -1246,6 +1293,44 @@ mod tests {
                 .unwrap()
                 .with_timezone(&"Asia/Tokyo".parse::<Tz>().unwrap());
         assert_eq!((next.year(), next.month(), next.day()), (2028, 2, 29));
+    }
+
+    #[test]
+    fn ambiguous_daylight_time_fires_only_once_per_local_date() {
+        let schedule = TaskSchedule::Recurring {
+            frequency: TaskFrequency::Yearly,
+            interval: 1,
+            local_time: "01:30".into(),
+            timezone: "America/New_York".into(),
+            start_date: "2024-11-03".into(),
+            weekdays: vec![],
+            day_of_month: Some(3),
+            month: Some(11),
+        };
+        let before_first = Utc
+            .with_ymd_and_hms(2024, 11, 3, 5, 29, 0)
+            .single()
+            .unwrap()
+            .timestamp_millis();
+        let first = next_occurrence_ms(&schedule, before_first).unwrap();
+        let expected_first = Utc
+            .with_ymd_and_hms(2024, 11, 3, 5, 30, 0)
+            .single()
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(first, expected_first);
+
+        let after_first = Utc
+            .with_ymd_and_hms(2024, 11, 3, 5, 31, 0)
+            .single()
+            .unwrap()
+            .timestamp_millis();
+        let next_year = DateTime::<Utc>::from_timestamp_millis(
+            next_occurrence_ms(&schedule, after_first).unwrap(),
+        )
+        .unwrap()
+        .with_timezone(&"America/New_York".parse::<Tz>().unwrap());
+        assert_eq!((next_year.year(), next_year.month(), next_year.day()), (2025, 11, 3));
     }
 
     #[test]
