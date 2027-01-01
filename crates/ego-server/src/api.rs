@@ -1134,7 +1134,9 @@ mod tests {
             memory_access: Mutex::new(MemoryAccessController::default()),
             runtime_started_at: std::time::Instant::now(),
             sessions: SessionStore::load(root.join("conversations")).unwrap(),
-            tasks: Mutex::new(crate::tasks::TaskStore::open_file(root.join("scheduled-tasks.json")).unwrap()),
+            tasks: Mutex::new(
+                crate::tasks::TaskStore::open_file(root.join("scheduled-tasks.json")).unwrap(),
+            ),
         });
         let response = health(State(state)).await;
         assert_eq!(response.0.status, "ok");
