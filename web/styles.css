@@ -158,3 +158,66 @@ svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .connection[data-state="busy"] #connection-label{font-size:0}
 @media(prefers-reduced-motion:reduce){.thinking-dot{animation:none}}
 @media(max-width:640px){.message-text table{font-size:11px}.code-shell pre{padding:11px}.code-shell pre code{font-size:11px}}
+
+
+/* AOI Scheduled Tasks */
+.tasks-nav{width:100%;display:flex;align-items:center;gap:10px;margin-top:9px;padding:10px 12px;border:1px solid #303035;border-radius:9px;background:#18181b;color:#e8e8eb;text-align:left;font:inherit;font-size:13px;cursor:pointer;transition:background .16s,border-color .16s}
+.tasks-nav:hover{background:#222226;border-color:#4b4b52}
+.tasks-nav-icon{font-size:18px;line-height:1;color:#d7d7dc}
+.tasks-nav-count{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;margin-left:auto;padding:0 5px;border-radius:10px;background:#dedee4;color:#17171a;font-size:10px;font-weight:700}
+.tasks-scrim{position:fixed;inset:0;z-index:40;background:rgba(0,0,0,.48);backdrop-filter:blur(2px)}
+.tasks-panel{position:fixed;z-index:41;top:0;right:0;width:min(440px,100vw);height:100dvh;display:flex;flex-direction:column;gap:14px;padding:20px 18px calc(18px + env(safe-area-inset-bottom));border-left:1px solid #38383e;background:#151518;color:#ededf0;box-shadow:-18px 0 60px rgba(0,0,0,.32);overflow:hidden}
+.tasks-panel-head,.task-editor-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.tasks-panel-head h2,.task-editor-head h2{margin:0;color:#f5f5f6;font-size:18px;font-weight:650;letter-spacing:-.02em}
+.tasks-panel-head p{margin:5px 0 0;color:#92929b;font-size:11px}
+.tasks-close{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border:1px solid #414148;border-radius:8px;background:#202024;color:#e7e7eb;font-size:21px;line-height:1;cursor:pointer}
+.tasks-toolbar{display:flex;gap:8px}
+.task-primary,.task-secondary,.task-action,.task-ack{min-height:36px;padding:8px 12px;border:1px solid #494950;border-radius:8px;background:#ededf1;color:#17171a;font:inherit;font-size:12px;font-weight:600;cursor:pointer}
+.task-primary:hover{background:#fff}
+.task-secondary,.task-action,.task-ack{background:#202024;color:#dedee3}
+.task-secondary:hover,.task-action:hover,.task-ack:hover{background:#2b2b30}
+.task-primary:disabled,.task-secondary:disabled,.task-action:disabled,.task-ack:disabled{opacity:.45;cursor:not-allowed}
+.tasks-list{display:flex;flex-direction:column;gap:10px;min-height:0;flex:1;overflow-y:auto;padding:1px 2px 12px 0;overscroll-behavior:contain}
+.tasks-empty{margin:auto 0;color:#a1a1aa;text-align:center;font-size:13px;line-height:1.7}
+.tasks-footnote{margin:0;color:#85858e;font-size:10px;line-height:1.6}
+.task-card{padding:13px;border:1px solid #36363c;border-radius:11px;background:#1b1b1f}
+.task-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:9px}
+.task-card-head h3{margin:0;color:#f0f0f2;font-size:13px;font-weight:650;line-height:1.5;overflow-wrap:anywhere}
+.task-status{flex:none;padding:3px 7px;border:1px solid #484850;border-radius:20px;color:#c8c8cf;font-size:9px;white-space:nowrap}
+.task-status-paused{color:#aaaab3}
+.task-status-completed{color:#d5d5dc}
+.task-status-failed{border-color:#745050;color:#e0b9b9}
+.task-cadence,.task-next{margin:8px 0 0;color:#a5a5ad;font-size:10px}
+.task-result{max-height:180px;overflow:auto;margin:10px 0 0;padding:10px;border:1px solid #34343a;border-radius:8px;background:#131316;color:#dedee2;font:11px/1.65 inherit;white-space:pre-wrap;overflow-wrap:anywhere}
+.task-error{margin:10px 0 0;color:#e0b9b9;font-size:10px;line-height:1.55;overflow-wrap:anywhere}
+.task-card-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:11px}
+.task-action,.task-ack{min-height:30px;padding:6px 9px;font-size:10px}
+.task-action-danger{border-color:#694848;color:#e1baba}
+.task-ack{margin-top:10px}
+.task-editor-backdrop{position:fixed;z-index:60;inset:0;display:grid;place-items:center;padding:16px;background:rgba(0,0,0,.66);backdrop-filter:blur(3px)}
+.task-editor{width:min(500px,100%);max-height:min(90dvh,860px);overflow:auto;padding:19px;border:1px solid #414148;border-radius:14px;background:#19191d;color:#ededf0;box-shadow:0 24px 90px rgba(0,0,0,.48)}
+.task-editor-head{align-items:center;margin-bottom:16px}
+#task-form{display:flex;flex-direction:column;gap:13px}
+.task-field{display:flex;flex-direction:column;gap:6px;min-width:0;color:#d7d7dc;font-size:11px}
+.task-field>span,.task-field>label,.task-field>legend{color:#d7d7dc;font-size:11px;font-weight:600}
+.task-field input,.task-field textarea,.task-field select,#task-frequency{width:100%;min-width:0;min-height:39px;padding:9px 10px;border:1px solid #414148;border-radius:8px;outline:none;background:#111114;color:#ededf0;font:inherit;font-size:12px}
+.task-field textarea{min-height:94px;resize:vertical;line-height:1.6}
+.task-field input:focus,.task-field textarea:focus,.task-field select:focus,#task-frequency:focus{border-color:#aaaab4;box-shadow:0 0 0 2px rgba(220,220,230,.1)}
+.task-inline{display:flex;align-items:center;gap:9px;color:#a8a8b0;font-size:11px}
+.task-inline input{width:88px}
+.task-weekdays{margin:0;padding:10px;border:1px solid #393940;border-radius:8px}
+.weekday-options{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px}
+.weekday-options label{display:flex;align-items:center;justify-content:center;gap:3px;padding:6px 2px;border:1px solid #38383e;border-radius:6px;color:#d4d4da;font-size:10px}
+.weekday-options input{width:13px;min-height:13px;margin:0;accent-color:#ddd}
+.task-form-error{margin:0;color:#e3aaaa;font-size:11px;line-height:1.5}
+.task-editor-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:5px;padding-top:13px;border-top:1px solid #34343a}
+body.tasks-open{overflow:hidden}
+[hidden]{display:none!important}
+@media(max-width:640px){
+  .tasks-panel{width:100vw;padding:calc(15px + env(safe-area-inset-top)) 13px calc(14px + env(safe-area-inset-bottom));border-left:0}
+  .tasks-toolbar{gap:7px}
+  .task-editor-backdrop{padding:10px}
+  .task-editor{max-height:calc(100dvh - 20px);padding:15px;border-radius:12px}
+  .weekday-options{gap:3px}
+}
+@media(prefers-reduced-motion:reduce){.tasks-nav{transition:none}}
