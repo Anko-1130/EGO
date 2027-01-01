@@ -14,6 +14,8 @@ path = "src/main.rs"
 aoi-core = { path = "../aoi-core" }
 aoi-llm = { path = "../aoi-llm" }
 axum = { version = "0.7", features = ["json"] }
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = { version = "0.10", features = ["serde"] }
 pathos = { package = "pathos-core", path = "../pathos" }
 pecp = { package = "pecp-core", path = "../pecp" }
 serde = { version = "1", features = ["derive"] }
