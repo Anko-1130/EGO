@@ -4,6 +4,7 @@ mod inference;
 mod learning;
 mod reasoning;
 mod sessions;
+mod tasks;
 
 use std::env;
 use std::error::Error;
@@ -38,6 +39,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let cognitive = AoiRuntime::open_file(ledger_path, 100_000)?;
     let learning_memory = LearningMemoryStore::open_file(data_dir.join("learning-memory.json"))?;
     let sessions = SessionStore::load(data_dir.join("conversations"))?;
+    let tasks = tasks::TaskStore::open_file(data_dir.join("scheduled-tasks.json"))?;
     let model = LocalLanguageModel::from_env()?;
     let reasoning_policy = ReasoningPolicy::from_env()?;
 
@@ -57,6 +59,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         memory_access: Mutex::new(MemoryAccessController::default()),
         runtime_started_at: Instant::now(),
         sessions,
+        tasks: Mutex::new(tasks),
     });
 
     let web_dir = env::var("AOI_WEB_DIR").unwrap_or_else(|_| "web".to_owned());
@@ -64,6 +67,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/api/v1/health", get(api::health))
         .route("/api/v1/chat", post(api::chat))
         .route("/api/v1/feedback", post(api::feedback))
+        .merge(tasks::router())
         .route(
             "/api/v1/memory/consent/challenge",
             post(api::memory_consent_challenge),
@@ -74,6 +78,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .with_state(state.clone());
 
     let listener = TcpListener::bind(address).await?;
+    tokio::spawn(tasks::scheduler_worker(state.clone()));
+
     println!("AOI runtime listening on http://{address}");
     println!("Reasoning policy: {}", state.reasoning_policy.name());
     println!(
