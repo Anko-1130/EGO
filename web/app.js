@@ -522,6 +522,7 @@
   }
 
   function taskStatusLabel(task) {
+    if (task.running && task.status === "paused") return "実行中（完了後に一時停止）";
     if (task.running) return "実行中";
     const labels = {
       active: "有効",
@@ -768,7 +769,15 @@
         const intervalLabel = interval === 1
           ? (frequencyLabels[schedule.frequency] || "定期")
           : "毎" + interval + ({ daily: "日", weekly: "週", monthly: "か月", yearly: "年" }[schedule.frequency] || "周期");
-        cadence.textContent = intervalLabel + " ・ " + (schedule.local_time || "");
+        const weekdayNames = ["月", "火", "水", "木", "金", "土", "日"];
+        const detail = schedule.frequency === "weekly"
+          ? " ・ " + (schedule.weekdays || []).map((day) => weekdayNames[Number(day) - 1]).filter(Boolean).join("・")
+          : schedule.frequency === "monthly"
+            ? " ・ " + schedule.day_of_month + "日"
+            : schedule.frequency === "yearly"
+              ? " ・ " + schedule.month + "月" + schedule.day_of_month + "日"
+              : "";
+        cadence.textContent = intervalLabel + detail + " ・ " + (schedule.local_time || "");
       }
       const next = document.createElement("p");
       next.className = "task-next";
@@ -784,10 +793,11 @@
         result.className = "task-result";
         result.textContent = task.last_result;
         card.append(result);
-      } else if (task.last_error) {
+      }
+      if (task.last_error) {
         const error = document.createElement("p");
         error.className = "task-error";
-        error.textContent = "前回の実行: " + task.last_error;
+        error.textContent = "直近の実行エラー: " + task.last_error;
         card.append(error);
       }
       if (task.unread_result) {
