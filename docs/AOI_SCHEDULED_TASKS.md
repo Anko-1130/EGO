@@ -21,7 +21,7 @@ Calendar edge cases are deterministic:
 - A monthly day that does not exist in a month (for example, the 31st in February) is skipped; the task is not silently moved to the last day of that month.
 - A yearly February 29 schedule runs only in leap years.
 - If a local time is skipped by a daylight-saving transition, the occurrence is moved to the first valid local minute after the gap, bounded to a three-hour search.
-- If a local time is ambiguous during a daylight-saving transition, the earliest future instant matching that local time is selected.
+- If a local time is ambiguous during a daylight-saving transition, the earlier of the two instants is selected. The later copy is skipped even if the first copy has already passed, preventing two runs for one calendar occurrence.
 
 The recurrence anchor is the selected start date. An interval of 2 means every two days, weeks, months, or years. Intervals are bounded to 1–366.
 
@@ -29,7 +29,7 @@ The recurrence anchor is the selected start date. An interval of 2 means every t
 
 The scheduler is a single Tokio worker owned by the AOI server process. It claims one due task under the task-store mutex, persists the claim, executes it, then persists the outcome before claiming another task. This prevents overlapping duplicate claims within one process and avoids concurrent inference jobs from the scheduler.
 
-The store is AOI_DATA_DIR/scheduled-tasks.json (default data directory: ./data). Writes use a temporary file, file synchronization, atomic rename, and parent-directory synchronization on Unix. The store has a versioned schema and bounded size. The active task limit is 100 and the total saved-task limit is 256.
+The store is AOI_DATA_DIR/scheduled-tasks.json (default data directory: ./data). Writes use a temporary file, file synchronization, and atomic replacement. Unix synchronizes the parent directory; Windows uses the Win32 replacement operation with write-through semantics. The store has a versioned schema and bounded size. The active task limit is 100 and the total saved-task limit is 256.
 
 A process restart recovers tasks that were marked as running and makes the interrupted occurrence due again. This is an at-least-once execution model across crashes: if the process stops after generating a result but before durably saving it, AOI may generate that same reminder again after restart. Scheduled actions are restricted to local text generation, so this retry cannot repeat an email send, purchase, file mutation, or other external side effect.
 
@@ -104,4 +104,4 @@ Daily schedules require empty weekdays and null day_of_month/month. Monthly sche
 - 20 run-history records per task.
 - Single scheduler worker; one scheduled inference at a time.
 
-Task data is stored locally in JSON under AOI_DATA_DIR. The file is not encrypted by this feature. The server currently binds to loopback only; do not expose its API directly to untrusted networks.
+Task data is stored locally in JSON under AOI_DATA_DIR. The file is not encrypted by this feature. Only one AOI server process should use a given AOI_DATA_DIR at a time. The server currently binds to loopback only; do not expose its API directly to untrusted networks.
