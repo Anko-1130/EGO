@@ -855,10 +855,26 @@ fn next_occurrence_ms(schedule: &TaskSchedule, after_ms: i64) -> Option<i64> {
             let after_utc = Utc.timestamp_millis_opt(after_ms).single()?;
             let after_local = after_utc.with_timezone(&timezone);
             let first_day = after_local.date_naive().max(anchor);
-            let search_days = (*interval as i64)
-                .saturating_mul(366)
-                .saturating_add(370)
-                .min(366 * 367);
+            // A yearly February 29 schedule can legitimately skip several
+            // calendar years (for example, an interval-1 task after 2025
+            // next fires in 2028). Cover the Gregorian leap cycle, including
+            // century exceptions, without expanding the common-case search.
+            let search_days = if *frequency == TaskFrequency::Yearly
+                && *month == Some(2)
+                && *day_of_month == Some(29)
+            {
+                (*interval as i64)
+                    .saturating_mul(4)
+                    .saturating_add(8)
+                    .saturating_mul(366)
+                    .saturating_add(370)
+                    .min(366 * 1_466)
+            } else {
+                (*interval as i64)
+                    .saturating_mul(366)
+                    .saturating_add(370)
+                    .min(366 * 367)
+            };
             for offset in 0..=search_days {
                 let date = first_day.checked_add_signed(ChronoDuration::days(offset))?;
                 if date < anchor
@@ -1339,6 +1355,31 @@ mod tests {
             (next_year.year(), next_year.month(), next_year.day()),
             (2025, 11, 3)
         );
+    }
+
+    #[test]
+    fn yearly_leap_day_skips_non_leap_century_years() {
+        let schedule = TaskSchedule::Recurring {
+            frequency: TaskFrequency::Yearly,
+            interval: 1,
+            local_time: "10:00".into(),
+            timezone: "Asia/Tokyo".into(),
+            start_date: "2096-02-29".into(),
+            weekdays: vec![],
+            day_of_month: Some(29),
+            month: Some(2),
+        };
+        let after = Utc
+            .with_ymd_and_hms(2100, 1, 1, 0, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp_millis();
+        let next = DateTime::<Utc>::from_timestamp_millis(
+            next_occurrence_ms(&schedule, after).unwrap(),
+        )
+        .unwrap()
+        .with_timezone(&"Asia/Tokyo".parse::<Tz>().unwrap());
+        assert_eq!((next.year(), next.month(), next.day()), (2104, 2, 29));
     }
 
     #[test]
