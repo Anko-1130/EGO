@@ -659,7 +659,8 @@ fn valid_stored_task(task: &ScheduledTask) -> bool {
             let time_valid = parse_local_time(local_time).is_some();
             let weekdays_valid = weekdays.iter().all(|day| (1..=7).contains(day))
                 && weekdays.windows(2).all(|pair| pair[0] < pair[1]);
-            let frequency_valid = weekdays_valid && match frequency {
+            let frequency_valid = weekdays_valid
+                && match frequency {
                 TaskFrequency::Daily => {
                     weekdays.is_empty() && day_of_month.is_none() && month.is_none()
                 }
@@ -673,7 +674,7 @@ fn valid_stored_task(task: &ScheduledTask) -> bool {
                 }
                 TaskFrequency::Yearly => {
                     weekdays.is_empty()
-                        && day_of_month.map_or(false, |day| (1..=31).contains(&day))
+                        && day_of_month.is_some_and(|day| (1..=31).contains(&day))
                         && month.is_some_and(|value| (1..=12).contains(&value))
                 }
             };
