@@ -1374,11 +1374,10 @@ mod tests {
             .single()
             .unwrap()
             .timestamp_millis();
-        let next = DateTime::<Utc>::from_timestamp_millis(
-            next_occurrence_ms(&schedule, after).unwrap(),
-        )
-        .unwrap()
-        .with_timezone(&"Asia/Tokyo".parse::<Tz>().unwrap());
+        let next =
+            DateTime::<Utc>::from_timestamp_millis(next_occurrence_ms(&schedule, after).unwrap())
+                .unwrap()
+                .with_timezone(&"Asia/Tokyo".parse::<Tz>().unwrap());
         assert_eq!((next.year(), next.month(), next.day()), (2104, 2, 29));
     }
 
