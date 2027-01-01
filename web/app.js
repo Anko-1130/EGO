@@ -40,7 +40,37 @@
     connectionLabel: document.getElementById("connection-label"),
     pathosCaption: document.getElementById("pathos-caption"),
     memoryConsentToggle: document.getElementById("memory-consent-toggle"),
-    memoryConsentLabel: document.getElementById("memory-consent-label")
+    memoryConsentLabel: document.getElementById("memory-consent-label"),
+    openTasks: document.getElementById("open-tasks"),
+    tasksPanel: document.getElementById("tasks-panel"),
+    tasksScrim: document.getElementById("tasks-scrim"),
+    closeTasks: document.getElementById("close-tasks"),
+    tasksList: document.getElementById("tasks-list"),
+    taskReadiness: document.getElementById("task-readiness"),
+    taskCount: document.getElementById("task-nav-count"),
+    newTask: document.getElementById("new-task"),
+    taskNotifications: document.getElementById("task-notifications"),
+    taskEditor: document.getElementById("task-editor"),
+    taskEditorTitle: document.getElementById("task-editor-title"),
+    closeTaskEditor: document.getElementById("close-task-editor"),
+    cancelTask: document.getElementById("cancel-task"),
+    taskForm: document.getElementById("task-form"),
+    taskTitle: document.getElementById("task-title"),
+    taskInstructions: document.getElementById("task-instructions"),
+    taskFrequency: document.getElementById("task-frequency"),
+    taskIntervalField: document.getElementById("task-interval-field"),
+    taskInterval: document.getElementById("task-interval"),
+    taskIntervalUnit: document.getElementById("task-interval-unit"),
+    taskDate: document.getElementById("task-date"),
+    taskTime: document.getElementById("task-time"),
+    taskDateLabel: document.getElementById("task-date-label"),
+    taskWeekdaysField: document.getElementById("task-weekdays-field"),
+    taskMonthDayField: document.getElementById("task-month-day-field"),
+    taskMonthDay: document.getElementById("task-month-day"),
+    taskYearMonthField: document.getElementById("task-year-month-field"),
+    taskYearMonth: document.getElementById("task-year-month"),
+    taskFormError: document.getElementById("task-form-error"),
+    saveTask: document.getElementById("save-task")
   };
 
   const state = {
@@ -49,7 +79,12 @@
     busy: false,
     online: false,
     memoryAccessEnabled: false,
-    memoryConsentBusy: false
+    memoryConsentBusy: false,
+    tasks: [],
+    tasksLoaded: false,
+    taskRunIds: new Set(),
+    tasksBusy: false,
+    editingTaskId: null
   };
 
   function makeId() {
@@ -449,6 +484,411 @@
     }
   }
 
+  function openTasksPanel() {
+    elements.tasksPanel.hidden = false;
+    elements.tasksScrim.hidden = false;
+    elements.tasksPanel.setAttribute("aria-hidden", "false");
+    document.body.classList.add("tasks-open");
+    void refreshTasks(false);
+  }
+
+  function closeTasksPanel() {
+    elements.tasksPanel.hidden = true;
+    elements.tasksScrim.hidden = true;
+    elements.tasksPanel.setAttribute("aria-hidden", "true");
+    document.body.classList.remove("tasks-open");
+  }
+
+  function localDateString(date) {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, "0");
+    const day = String(date.getDate()).padStart(2, "0");
+    return year + "-" + month + "-" + day;
+  }
+
+  function localTimeString(date) {
+    return String(date.getHours()).padStart(2, "0") + ":" + String(date.getMinutes()).padStart(2, "0");
+  }
+
+  function formatTaskTime(timestamp) {
+    if (!Number.isFinite(timestamp)) return "未設定";
+    try {
+      return new Intl.DateTimeFormat("ja-JP", {
+        year: "numeric", month: "short", day: "numeric",
+        weekday: "short", hour: "2-digit", minute: "2-digit"
+      }).format(new Date(timestamp));
+    } catch {
+      return new Date(timestamp).toLocaleString();
+    }
+  }
+
+  function taskStatusLabel(task) {
+    if (task.running && task.status === "paused") return "実行中（完了後に一時停止）";
+    if (task.running) return "実行中";
+    const labels = {
+      active: "有効",
+      paused: "一時停止",
+      completed: "完了",
+      failed: "失敗"
+    };
+    return labels[task.status] || "状態不明";
+  }
+
+  function updateTaskFrequencyFields() {
+    const frequency = elements.taskFrequency.value;
+    elements.taskIntervalField.hidden = frequency === "once";
+    elements.taskWeekdaysField.hidden = frequency !== "weekly";
+    elements.taskMonthDayField.hidden = frequency !== "monthly" && frequency !== "yearly";
+    elements.taskYearMonthField.hidden = frequency !== "yearly";
+    elements.taskIntervalUnit.textContent = ({
+      daily: "日",
+      weekly: "週",
+      monthly: "か月",
+      yearly: "年"
+    })[frequency] || "";
+    elements.taskDateLabel.textContent = frequency === "once" ? "実行日" : "繰り返し開始日";
+  }
+
+  function setTaskFormError(message) {
+    elements.taskFormError.textContent = message || "";
+    elements.taskFormError.hidden = !message;
+  }
+
+  function openTaskEditor(task = null) {
+    state.editingTaskId = task ? task.id : null;
+    elements.taskEditorTitle.textContent = task ? "タスクを編集" : "新しいタスク";
+    elements.saveTask.textContent = task ? "変更を保存" : "タスクを作成";
+    elements.taskTitle.value = task ? task.title : "";
+    elements.taskInstructions.value = task ? task.instructions : "";
+    elements.taskInterval.value = "1";
+
+    const now = new Date();
+    const defaultDate = new Date(now.getTime() + 60 * 60 * 1000);
+    elements.taskDate.value = localDateString(defaultDate);
+    elements.taskTime.value = localTimeString(defaultDate);
+
+    for (const checkbox of elements.taskWeekdaysField.querySelectorAll("input[type=checkbox]")) {
+      const today = now.getDay() === 0 ? 7 : now.getDay();
+      checkbox.checked = checkbox.value === String(today);
+    }
+    elements.taskMonthDay.value = String(now.getDate());
+    elements.taskYearMonth.value = String(now.getMonth() + 1);
+    elements.taskFrequency.value = "once";
+
+    if (task) {
+      const schedule = task.schedule || {};
+      if (schedule.kind === "once") {
+        const date = new Date(schedule.at_ms);
+        elements.taskFrequency.value = "once";
+        elements.taskDate.value = localDateString(date);
+        elements.taskTime.value = localTimeString(date);
+      } else {
+        elements.taskFrequency.value = schedule.frequency;
+        elements.taskInterval.value = String(schedule.interval || 1);
+        elements.taskDate.value = schedule.start_date || localDateString(now);
+        elements.taskTime.value = schedule.local_time || "09:00";
+        elements.taskMonthDay.value = String(schedule.day_of_month || 1);
+        elements.taskYearMonth.value = String(schedule.month || 1);
+        const selected = new Set((schedule.weekdays || []).map(String));
+        for (const checkbox of elements.taskWeekdaysField.querySelectorAll("input[type=checkbox]")) {
+          checkbox.checked = selected.has(checkbox.value);
+        }
+      }
+    }
+    updateTaskFrequencyFields();
+    setTaskFormError("");
+    elements.taskEditor.hidden = false;
+    elements.taskTitle.focus();
+  }
+
+  function closeTaskEditor() {
+    elements.taskEditor.hidden = true;
+    state.editingTaskId = null;
+    setTaskFormError("");
+  }
+
+  function buildTaskRequest() {
+    const title = elements.taskTitle.value.trim();
+    const instructions = elements.taskInstructions.value.trim();
+    if (!title || !instructions) throw new Error("タスク名と実行内容を入力してください。");
+
+    const frequency = elements.taskFrequency.value;
+    const localTime = elements.taskTime.value;
+    const date = elements.taskDate.value;
+    if (!date || !localTime) throw new Error("実行日と時刻を指定してください。");
+
+    let schedule;
+    if (frequency === "once") {
+      const runAt = new Date(date + "T" + localTime + ":00");
+      if (!Number.isFinite(runAt.getTime()) || runAt.getTime() <= Date.now()) {
+        throw new Error("1回のみのタスクには、未来の日時を指定してください。");
+      }
+      schedule = { kind: "once", at: runAt.toISOString() };
+    } else {
+      const interval = Number(elements.taskInterval.value);
+      if (!Number.isInteger(interval) || interval < 1 || interval > 366) {
+        throw new Error("繰り返し間隔は1〜366で指定してください。");
+      }
+      const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+      schedule = {
+        kind: "recurring",
+        frequency,
+        interval,
+        local_time: localTime,
+        timezone,
+        start_date: date,
+        weekdays: [],
+        day_of_month: null,
+        month: null
+      };
+      if (frequency === "weekly") {
+        schedule.weekdays = Array.from(
+          elements.taskWeekdaysField.querySelectorAll("input[type=checkbox]:checked"),
+          (checkbox) => Number(checkbox.value)
+        );
+        if (!schedule.weekdays.length) throw new Error("週次タスクには実行する曜日を1つ以上選択してください。");
+      } else if (frequency === "monthly") {
+        schedule.day_of_month = Number(elements.taskMonthDay.value);
+      } else if (frequency === "yearly") {
+        schedule.day_of_month = Number(elements.taskMonthDay.value);
+        schedule.month = Number(elements.taskYearMonth.value);
+      }
+    }
+    return { title, instructions, schedule };
+  }
+
+  async function taskApi(path, method = "GET", body = undefined) {
+    const options = {
+      method,
+      headers: { "Accept": "application/json" },
+      cache: "no-store"
+    };
+    if (body !== undefined) {
+      options.headers["Content-Type"] = "application/json";
+      options.body = JSON.stringify(body);
+    }
+    const response = await fetch(API_BASE + path, options);
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) {
+      throw new Error(payload && typeof payload.error === "string"
+        ? payload.error
+        : "タスクAPIでエラーが発生しました (HTTP " + response.status + ")。");
+    }
+    return payload;
+  }
+
+  function notifyTaskRun(task, run) {
+    if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+    if (run.status !== "succeeded") return;
+    const body = typeof run.result === "string" ? run.result.slice(0, 180) : "タスクが完了しました。";
+    try {
+      const notification = new Notification("AOI: " + task.title, { body, tag: "aoi-task-" + run.run_id });
+      notification.onclick = () => {
+        window.focus();
+        openTasksPanel();
+        notification.close();
+      };
+    } catch {
+      // The task result remains available in Scheduled even if the OS blocks notifications.
+    }
+  }
+
+  async function refreshTasks(announceErrors = false) {
+    if (state.tasksBusy) return;
+    state.tasksBusy = true;
+    try {
+      const payload = await taskApi("/tasks");
+      const tasks = Array.isArray(payload.tasks) ? payload.tasks : [];
+      elements.taskReadiness.hidden = payload.inference_ready !== false;
+      elements.taskReadiness.textContent = payload.inference_ready === false
+        ? "ローカルAOIモデルが未ロードです。タスクは保存されますが、AOI_MODEL_PATHを設定してサーバーを再起動するまで実行待ちになります。"
+        : "";
+      const currentRunIds = new Set();
+      for (const task of tasks) {
+        for (const run of Array.isArray(task.run_history) ? task.run_history : []) {
+          currentRunIds.add(run.run_id);
+          if (!state.taskRunIds.has(run.run_id)) {
+            if (state.tasksLoaded) notifyTaskRun(task, run);
+          }
+        }
+      }
+      state.taskRunIds = currentRunIds;
+      state.tasks = tasks;
+      state.tasksLoaded = true;
+      renderTasks();
+    } catch (error) {
+      if (announceErrors) {
+        elements.tasksList.replaceChildren();
+        const empty = document.createElement("p");
+        empty.className = "tasks-empty";
+        empty.textContent = error instanceof Error ? error.message : "タスクを読み込めませんでした。";
+        elements.tasksList.append(empty);
+      }
+    } finally {
+      state.tasksBusy = false;
+    }
+  }
+
+  function makeTaskButton(label, className, handler, disabled = false) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = className;
+    button.textContent = label;
+    button.disabled = disabled;
+    button.addEventListener("click", handler);
+    return button;
+  }
+
+  function renderTasks() {
+    const unreadCount = state.tasks.filter((task) => task.unread_result).length;
+    elements.taskCount.textContent = String(unreadCount);
+    elements.taskCount.hidden = unreadCount === 0;
+    elements.tasksList.replaceChildren();
+
+    if (!state.tasks.length) {
+      const empty = document.createElement("p");
+      empty.className = "tasks-empty";
+      empty.textContent = "スケジュール済みタスクはありません。";
+      elements.tasksList.append(empty);
+      return;
+    }
+
+    for (const task of state.tasks) {
+      const card = document.createElement("article");
+      card.className = "task-card";
+      const header = document.createElement("div");
+      header.className = "task-card-head";
+      const heading = document.createElement("h3");
+      heading.textContent = task.title;
+      const status = document.createElement("span");
+      status.className = "task-status task-status-" + String(task.status || "unknown");
+      status.textContent = taskStatusLabel(task);
+      header.append(heading, status);
+
+      const schedule = task.schedule || {};
+      const cadence = document.createElement("p");
+      cadence.className = "task-cadence";
+      if (schedule.kind === "once") {
+        cadence.textContent = "1回のみ";
+      } else {
+        const frequencyLabels = { daily: "毎日", weekly: "毎週", monthly: "毎月", yearly: "毎年" };
+        const interval = Number(schedule.interval || 1);
+        const intervalLabel = interval === 1
+          ? (frequencyLabels[schedule.frequency] || "定期")
+          : "毎" + interval + ({ daily: "日", weekly: "週", monthly: "か月", yearly: "年" }[schedule.frequency] || "周期");
+        const weekdayNames = ["月", "火", "水", "木", "金", "土", "日"];
+        const detail = schedule.frequency === "weekly"
+          ? " ・ " + (schedule.weekdays || []).map((day) => weekdayNames[Number(day) - 1]).filter(Boolean).join("・")
+          : schedule.frequency === "monthly"
+            ? " ・ " + schedule.day_of_month + "日"
+            : schedule.frequency === "yearly"
+              ? " ・ " + schedule.month + "月" + schedule.day_of_month + "日"
+              : "";
+        cadence.textContent = intervalLabel + detail + " ・ " + (schedule.local_time || "");
+      }
+      const next = document.createElement("p");
+      next.className = "task-next";
+      next.textContent = task.running
+        ? "実行中"
+        : task.next_run_at_ms
+          ? "次回: " + formatTaskTime(task.next_run_at_ms)
+          : "次回予定なし";
+
+      card.append(header, cadence, next);
+      if (task.last_result) {
+        const result = document.createElement("pre");
+        result.className = "task-result";
+        result.textContent = task.last_result;
+        card.append(result);
+      }
+      if (task.last_error) {
+        const error = document.createElement("p");
+        error.className = "task-error";
+        error.textContent = "直近の実行エラー: " + task.last_error;
+        card.append(error);
+      }
+      if (task.unread_result) {
+        card.append(makeTaskButton("結果を確認済みにする", "task-ack", () => {
+          void taskApi("/tasks/" + encodeURIComponent(task.id) + "/acknowledge", "POST")
+            .then(() => refreshTasks(false))
+            .catch((error) => showNotice(error.message));
+        }));
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "task-card-actions";
+      actions.append(makeTaskButton("編集", "task-action", () => openTaskEditor(task), task.running || ["completed", "failed"].includes(task.status)));
+      if (task.status === "paused") {
+        actions.append(makeTaskButton("再開", "task-action", () => {
+          void taskApi("/tasks/" + encodeURIComponent(task.id) + "/resume", "POST")
+            .then(() => refreshTasks(false))
+            .catch((error) => showNotice(error.message));
+        }));
+      } else if (task.status === "active") {
+        actions.append(makeTaskButton("一時停止", "task-action", () => {
+          void taskApi("/tasks/" + encodeURIComponent(task.id) + "/pause", "POST")
+            .then(() => refreshTasks(false))
+            .catch((error) => showNotice(error.message));
+        }));
+      }
+      actions.append(makeTaskButton("削除", "task-action task-action-danger", () => {
+        if (!window.confirm("「" + task.title + "」を削除しますか？")) return;
+        void taskApi("/tasks/" + encodeURIComponent(task.id), "DELETE")
+          .then(() => refreshTasks(false))
+          .catch((error) => showNotice(error.message));
+      }, task.running));
+      card.append(actions);
+      elements.tasksList.append(card);
+    }
+  }
+
+  async function submitTaskForm(event) {
+    event.preventDefault();
+    if (state.tasksBusy) return;
+    let body;
+    try {
+      body = buildTaskRequest();
+    } catch (error) {
+      setTaskFormError(error instanceof Error ? error.message : "入力内容を確認してください。");
+      return;
+    }
+
+    state.tasksBusy = true;
+    elements.saveTask.disabled = true;
+    setTaskFormError("");
+    try {
+      if (state.editingTaskId) {
+        await taskApi("/tasks/" + encodeURIComponent(state.editingTaskId), "PATCH", body);
+      } else {
+        await taskApi("/tasks", "POST", body);
+      }
+      state.tasksBusy = false;
+      closeTaskEditor();
+      await refreshTasks(false);
+    } catch (error) {
+      setTaskFormError(error instanceof Error ? error.message : "タスクを保存できませんでした。");
+    } finally {
+      state.tasksBusy = false;
+      elements.saveTask.disabled = false;
+    }
+  }
+
+  async function enableTaskNotifications() {
+    if (typeof Notification === "undefined") {
+      showNotice("このブラウザーは通知APIに対応していません。タスク結果はScheduledから確認できます。");
+      return;
+    }
+    try {
+      const permission = await Notification.requestPermission();
+      elements.taskNotifications.textContent = permission === "granted" ? "通知は有効です" : "通知を有効にする";
+      if (permission !== "granted") {
+        showNotice("通知が許可されませんでした。実行結果はScheduledに保存されます。");
+      }
+    } catch {
+      showNotice("通知の許可を取得できませんでした。実行結果はScheduledから確認できます。");
+    }
+  }
+
   function renderMemoryConsent(enabled) {
     state.memoryAccessEnabled = enabled === true;
     if (!elements.memoryConsentToggle || !elements.memoryConsentLabel) return;
@@ -609,6 +1049,16 @@
     elements.send.disabled = state.busy || !elements.input.value.trim();
   }
 
+  elements.openTasks.addEventListener("click", openTasksPanel);
+  elements.closeTasks.addEventListener("click", closeTasksPanel);
+  elements.tasksScrim.addEventListener("click", closeTasksPanel);
+  elements.newTask.addEventListener("click", () => openTaskEditor());
+  elements.closeTaskEditor.addEventListener("click", closeTaskEditor);
+  elements.cancelTask.addEventListener("click", closeTaskEditor);
+  elements.taskFrequency.addEventListener("change", updateTaskFrequencyFields);
+  elements.taskForm.addEventListener("submit", (event) => void submitTaskForm(event));
+  elements.taskNotifications.addEventListener("click", () => void enableTaskNotifications());
+
   if (elements.memoryConsentToggle) {
     elements.memoryConsentToggle.addEventListener("click", () => void toggleMemoryConsent());
   }
@@ -643,7 +1093,11 @@
   });
 
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") closeSidebar();
+    if (event.key === "Escape") {
+      closeSidebar();
+      closeTasksPanel();
+      closeTaskEditor();
+    }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
       event.preventDefault();
       createThread();
@@ -653,4 +1107,6 @@
   render();
   resizeInput();
   void checkHealth();
+  void refreshTasks(false);
+  window.setInterval(() => { void refreshTasks(false); }, 10000);
 })();

@@ -14,6 +14,12 @@ AOI_MODEL_PATH=./models/aoi.aoi cargo run -p aoi-server
 
 ブラウザーで \`http://127.0.0.1:3030\` を開きます。推論はAOI独自Transformerとローカルチェックポイントだけで実行します。外部API・外部LLM・APIキー・リモート推論URLは使用しません。チェックポイントが指定されていない場合、サーバーは起動できますがチャットAPIは503を返し、外部モデルへフォールバックしません。
 
+## Scheduled Tasks
+
+AOIのサイドバーにある「Scheduled」から、1回のみ・毎日・毎週・毎月・毎年のタスクを登録・編集・一時停止・再開・削除できます。タスクは AOI_DATA_DIR/scheduled-tasks.json にローカル保存され、AOIサーバーのプロセスが動作している間に実行されます。実行結果は画面から確認できます。ブラウザー通知はAOI画面を開いている間だけ受け取れます。
+
+実行はAOI独自のローカルLLMによるテキスト生成に限定され、メール送信、外部API呼び出し、Web閲覧、OS操作などは実行しません。設計、タイムゾーン、リトライ、再起動復旧、HTTP APIは [AOI Scheduled Tasks](../docs/AOI_SCHEDULED_TASKS.md) を参照してください。
+
 ## API
 
 ### Health
