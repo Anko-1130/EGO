@@ -698,14 +698,16 @@
     try {
       const payload = await taskApi("/tasks");
       const tasks = Array.isArray(payload.tasks) ? payload.tasks : [];
+      const currentRunIds = new Set();
       for (const task of tasks) {
         for (const run of Array.isArray(task.run_history) ? task.run_history : []) {
+          currentRunIds.add(run.run_id);
           if (!state.taskRunIds.has(run.run_id)) {
             if (state.tasksLoaded) notifyTaskRun(task, run);
-            state.taskRunIds.add(run.run_id);
           }
         }
       }
+      state.taskRunIds = currentRunIds;
       state.tasks = tasks;
       state.tasksLoaded = true;
       renderTasks();
