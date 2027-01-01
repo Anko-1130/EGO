@@ -21,6 +21,10 @@
         </button>
       </div>
       <button class="new-chat" id="new-chat" type="button"><span class="plus" aria-hidden="true">＋</span><span>New Chat</span></button>
+      <button class="tasks-nav" id="open-tasks" type="button" aria-label="スケジュール済みタスクを開く">
+        <span class="tasks-nav-icon" aria-hidden="true">◷</span><span>Scheduled</span>
+        <span class="tasks-nav-count" id="task-nav-count" hidden>0</span>
+      </button>
     </div>
     <nav class="history-list" id="history-list" aria-label="会話履歴"></nav>
     <div class="sidebar-spacer"></div>
@@ -37,6 +41,85 @@
     </div>
   </aside>
   <div class="overlay" id="sidebar-scrim"></div>
+  <div class="tasks-scrim" id="tasks-scrim" hidden></div>
+  <aside class="tasks-panel" id="tasks-panel" aria-label="スケジュール済みタスク" aria-hidden="true" hidden>
+    <div class="tasks-panel-head">
+      <div><h2>Scheduled</h2><p>AOIのローカル定期タスク</p></div>
+      <button class="tasks-close" id="close-tasks" type="button" aria-label="タスク一覧を閉じる">×</button>
+    </div>
+    <div class="tasks-toolbar">
+      <button class="task-primary" id="new-task" type="button">＋ 新しいタスク</button>
+      <button class="task-secondary" id="task-notifications" type="button">通知を有効にする</button>
+    </div>
+    <div class="tasks-list" id="tasks-list" aria-live="polite">
+      <p class="tasks-empty">タスクを読み込んでいます。</p>
+    </div>
+    <p class="tasks-footnote">タスクはこの端末のAOIデータ領域に保存されます。実行にはAOIサーバーの起動が必要です。</p>
+  </aside>
+  <div class="task-editor-backdrop" id="task-editor" hidden>
+    <section class="task-editor" role="dialog" aria-modal="true" aria-labelledby="task-editor-title">
+      <header class="task-editor-head">
+        <h2 id="task-editor-title">新しいタスク</h2>
+        <button class="tasks-close" id="close-task-editor" type="button" aria-label="編集を閉じる">×</button>
+      </header>
+      <form id="task-form">
+        <label class="task-field"><span>タスク名</span><input id="task-title" name="title" maxlength="100" required placeholder="例：毎朝の予定を確認"></label>
+        <label class="task-field"><span>AOIに実行させる内容</span><textarea id="task-instructions" name="instructions" rows="4" maxlength="12000" required placeholder="実行時にAOIが行う内容を具体的に入力"></textarea></label>
+        <div class="task-field">
+          <label for="task-frequency">繰り返し</label>
+          <select id="task-frequency" name="frequency">
+            <option value="once">1回のみ</option>
+            <option value="daily">毎日</option>
+            <option value="weekly">毎週</option>
+            <option value="monthly">毎月</option>
+            <option value="yearly">毎年</option>
+          </select>
+        </div>
+        <div class="task-field" id="task-interval-field" hidden>
+          <label for="task-interval">繰り返す間隔</label>
+          <div class="task-inline"><span>毎</span><input id="task-interval" type="number" min="1" max="366" value="1"><span id="task-interval-unit">日</span></div>
+        </div>
+        <div class="task-field">
+          <label for="task-date" id="task-date-label">実行日</label>
+          <input id="task-date" type="date" required>
+        </div>
+        <div class="task-field">
+          <label for="task-time">実行時刻</label>
+          <input id="task-time" type="time" value="09:00" required>
+        </div>
+        <fieldset class="task-field task-weekdays" id="task-weekdays-field" hidden>
+          <legend>実行する曜日</legend>
+          <div class="weekday-options">
+            <label><input type="checkbox" value="1">月</label>
+            <label><input type="checkbox" value="2">火</label>
+            <label><input type="checkbox" value="3">水</label>
+            <label><input type="checkbox" value="4">木</label>
+            <label><input type="checkbox" value="5">金</label>
+            <label><input type="checkbox" value="6">土</label>
+            <label><input type="checkbox" value="7">日</label>
+          </div>
+        </fieldset>
+        <div class="task-field" id="task-month-day-field" hidden>
+          <label for="task-month-day">毎月・毎年の実行日</label>
+          <input id="task-month-day" type="number" min="1" max="31" value="1">
+        </div>
+        <div class="task-field" id="task-year-month-field" hidden>
+          <label for="task-year-month">実行する月</label>
+          <select id="task-year-month">
+            <option value="1">1月</option><option value="2">2月</option><option value="3">3月</option>
+            <option value="4">4月</option><option value="5">5月</option><option value="6">6月</option>
+            <option value="7">7月</option><option value="8">8月</option><option value="9">9月</option>
+            <option value="10">10月</option><option value="11">11月</option><option value="12">12月</option>
+          </select>
+        </div>
+        <p class="task-form-error" id="task-form-error" role="alert" hidden></p>
+        <div class="task-editor-actions">
+          <button class="task-secondary" id="cancel-task" type="button">キャンセル</button>
+          <button class="task-primary" id="save-task" type="submit">保存</button>
+        </div>
+      </form>
+    </section>
+  </div>
   <main class="main">
     <header class="topbar">
       <div class="top-left">
