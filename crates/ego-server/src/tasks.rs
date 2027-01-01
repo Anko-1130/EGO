@@ -409,7 +409,11 @@ impl TaskStore {
         if self.tasks[index].status != TaskStatus::Paused {
             return Err(TaskStoreError::Conflict);
         }
-        if self.tasks.iter().filter(|task| task.status == TaskStatus::Active).count()
+        if self
+            .tasks
+            .iter()
+            .filter(|task| task.status == TaskStatus::Active)
+            .count()
             >= MAX_ACTIVE_TASKS
         {
             return Err(TaskStoreError::CapacityReached);
@@ -959,7 +963,6 @@ fn local_datetime_after(
     }
 }
 
-
 #[cfg(windows)]
 fn atomic_replace_file(source: &Path, destination: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
@@ -1332,7 +1335,10 @@ mod tests {
         )
         .unwrap()
         .with_timezone(&"America/New_York".parse::<Tz>().unwrap());
-        assert_eq!((next_year.year(), next_year.month(), next_year.day()), (2025, 11, 3));
+        assert_eq!(
+            (next_year.year(), next_year.month(), next_year.day()),
+            (2025, 11, 3)
+        );
     }
 
     #[test]
