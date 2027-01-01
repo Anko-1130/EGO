@@ -1220,6 +1220,7 @@ fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Timelike;
 
     fn local_day_schedule(
         frequency: TaskFrequency,
