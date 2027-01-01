@@ -231,7 +231,7 @@ pub struct TaskStore {
 impl TaskStore {
     pub fn open_file(path: impl AsRef<Path>) -> Result<Self, TaskStoreError> {
         let path = path.as_ref().to_path_buf();
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = path.parent().filter(|value| !value.as_os_str().is_empty()) {
             fs::create_dir_all(parent).map_err(|_| TaskStoreError::Io)?;
         }
 
@@ -246,7 +246,8 @@ impl TaskStore {
             let schema_version = decoded
                 .get("schema_version")
                 .and_then(serde_json::Value::as_u64)
-                .ok_or(TaskStoreError::CorruptStore)? as u32;
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or(TaskStoreError::CorruptStore)?;
             if schema_version != STORE_SCHEMA_VERSION {
                 return Err(TaskStoreError::CorruptStore);
             }
@@ -410,8 +411,17 @@ impl TaskStore {
             return Err(TaskStoreError::Conflict);
         }
         let now = now_ms();
+        let stored_due = self.tasks[index].next_run_at_ms;
         let next = if self.tasks[index].running {
-            self.tasks[index].next_run_at_ms
+            stored_due
+        } else if stored_due.is_some_and(|due| due <= now) {
+            // A paused occurrence that elapsed while paused is delivered once on resume.
+            Some(now)
+        } else if self.tasks[index].attempts_for_occurrence > 0
+            && self.tasks[index].last_run_status == Some(TaskRunStatus::Failed)
+        {
+            // Preserve the bounded retry backoff instead of resetting it on resume.
+            stored_due
         } else {
             next_occurrence_ms(&self.tasks[index].schedule, now)
         };
@@ -596,7 +606,11 @@ impl TaskStore {
         if bytes.len() as u64 > MAX_STORE_BYTES {
             return Err(TaskStoreError::CapacityReached);
         }
-        let parent = self.path.parent().ok_or(TaskStoreError::Io)?;
+        let parent = self
+            .path
+            .parent()
+            .filter(|value| !value.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
         let temporary = self.path.with_extension("json.tmp");
         let mut file = OpenOptions::new()
             .create(true)
@@ -619,16 +633,83 @@ impl TaskStore {
 }
 
 fn valid_stored_task(task: &ScheduledTask) -> bool {
+    let schedule_valid = match &task.schedule {
+        TaskSchedule::Once { at_ms } => *at_ms > 0,
+        TaskSchedule::Recurring {
+            frequency,
+            interval,
+            local_time,
+            timezone,
+            start_date,
+            weekdays,
+            day_of_month,
+            month,
+        } => {
+            let timezone_valid = timezone.parse::<Tz>().is_ok();
+            let date_valid = NaiveDate::parse_from_str(start_date, "%Y-%m-%d").is_ok();
+            let time_valid = parse_local_time(local_time).is_some();
+            let weekdays_valid = weekdays.iter().all(|day| (1..=7).contains(day))
+                && weekdays.windows(2).all(|pair| pair[0] < pair[1]);
+            let frequency_valid = match frequency {
+                TaskFrequency::Daily => {
+                    weekdays.is_empty() && day_of_month.is_none() && month.is_none()
+                }
+                TaskFrequency::Weekly => {
+                    !weekdays.is_empty() && day_of_month.is_none() && month.is_none()
+                }
+                TaskFrequency::Monthly => {
+                    weekdays.is_empty()
+                        && day_of_month.map_or(false, |day| (1..=31).contains(&day))
+                        && month.is_none()
+                }
+                TaskFrequency::Yearly => {
+                    weekdays.is_empty()
+                        && day_of_month.map_or(false, |day| (1..=31).contains(&day))
+                        && month.map_or(false, |value| (1..=12).contains(&value))
+                }
+            };
+            timezone_valid
+                && date_valid
+                && time_valid
+                && frequency_valid
+                && (1..=MAX_RECURRING_INTERVAL).contains(interval)
+        }
+    };
+    let schedule_state_valid = match task.status {
+        TaskStatus::Active | TaskStatus::Paused => task.next_run_at_ms.is_some(),
+        TaskStatus::Completed | TaskStatus::Failed => task.next_run_at_ms.is_none(),
+    };
+    let run_state_valid = if task.running {
+        task.current_run_id
+            .as_deref()
+            .is_some_and(|id| Uuid::parse_str(id).is_ok())
+            && task.current_scheduled_for_ms.is_some()
+            && task.current_started_at_ms.is_some()
+            && matches!(task.status, TaskStatus::Active | TaskStatus::Paused)
+    } else {
+        task.current_run_id.is_none()
+            && task.current_scheduled_for_ms.is_none()
+            && task.current_started_at_ms.is_none()
+    };
+
     Uuid::parse_str(&task.id).is_ok()
         && task.title.chars().count() <= MAX_TITLE_CHARS
         && !task.title.trim().is_empty()
         && task.instructions.len() <= MAX_INSTRUCTIONS_BYTES
         && !task.instructions.trim().is_empty()
+        && task.last_result.as_ref().map_or(true, |value| value.len() <= MAX_RESULT_BYTES)
+        && task.last_error.as_ref().map_or(true, |value| value.len() <= 2_000)
         && task.run_history.len() <= MAX_RUN_HISTORY
-        && task
-            .run_history
-            .iter()
-            .all(|run| Uuid::parse_str(&run.run_id).is_ok())
+        && task.run_history.iter().all(|run| {
+            Uuid::parse_str(&run.run_id).is_ok()
+                && run.result.as_ref().map_or(true, |value| value.len() <= MAX_RESULT_BYTES)
+                && run.error.as_ref().map_or(true, |value| value.len() <= 2_000)
+                && run.started_at_ms <= run.finished_at_ms
+                && run.attempts >= 1
+        })
+        && schedule_valid
+        && schedule_state_valid
+        && run_state_valid
 }
 
 fn validate_title(value: &str) -> Result<String, TaskStoreError> {
