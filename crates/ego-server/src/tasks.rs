@@ -5,9 +5,9 @@
 //! Execution is at-least-once across process crashes; task actions are
 //! generation-only and never invoke external tools or services.
 
-use std::fs::{self, OpenOptions};
 #[cfg(unix)]
 use std::fs::File;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -15,11 +15,11 @@ use std::time::Duration;
 
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
-use axum::routing::{get, post, patch, delete};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use chrono::{
-    DateTime, Datelike, Duration as ChronoDuration, LocalResult, NaiveDate, NaiveTime,
-    TimeZone, Timelike, Utc,
+    DateTime, Datelike, Duration as ChronoDuration, LocalResult, NaiveDate, NaiveTime, TimeZone,
+    Timelike, Utc,
 };
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
@@ -217,7 +217,9 @@ impl TaskStoreError {
             Self::NotFound => "指定されたタスクが見つかりません。",
             Self::CapacityReached => "AOIの保存可能なタスク数の上限に達しました。",
             Self::Conflict => "現在のタスク状態では、この操作を実行できません。",
-            Self::CorruptStore => "タスク保存データが破損しているため、安全のため処理を停止しました。",
+            Self::CorruptStore => {
+                "タスク保存データが破損しているため、安全のため処理を停止しました。"
+            }
             Self::Io => "タスクを永続ストレージへ保存できませんでした。",
         }
     }
@@ -302,10 +304,7 @@ impl TaskStore {
         tasks
     }
 
-    pub fn create(
-        &mut self,
-        request: CreateTaskRequest,
-    ) -> Result<ScheduledTask, TaskStoreError> {
+    pub fn create(&mut self, request: CreateTaskRequest) -> Result<ScheduledTask, TaskStoreError> {
         if self.tasks.len() >= MAX_TASKS {
             return Err(TaskStoreError::CapacityReached);
         }
@@ -369,8 +368,8 @@ impl TaskStore {
         let title = validate_title(&request.title)?;
         let instructions = validate_instructions(&request.instructions)?;
         let schedule = build_schedule(request.schedule)?;
-        let next_run = next_occurrence_ms(&schedule, now_ms())
-            .ok_or(TaskStoreError::InvalidInput)?;
+        let next_run =
+            next_occurrence_ms(&schedule, now_ms()).ok_or(TaskStoreError::InvalidInput)?;
         let original = self.tasks[index].clone();
         let task = &mut self.tasks[index];
         task.title = title;
@@ -505,8 +504,7 @@ impl TaskStore {
         finished_at_ms: i64,
     ) -> Result<(), TaskStoreError> {
         let index = self.index_of(id)?;
-        if !self.tasks[index].running
-            || self.tasks[index].current_run_id.as_deref() != Some(run_id)
+        if !self.tasks[index].running || self.tasks[index].current_run_id.as_deref() != Some(run_id)
         {
             return Err(TaskStoreError::Conflict);
         }
@@ -573,8 +571,7 @@ impl TaskStore {
                         task.next_run_at_ms = None;
                     } else {
                         // Even while paused, discard the exhausted occurrence.
-                        task.next_run_at_ms =
-                            next_occurrence_ms(&task.schedule, finished_at_ms);
+                        task.next_run_at_ms = next_occurrence_ms(&task.schedule, finished_at_ms);
                     }
                 }
             }
@@ -700,13 +697,25 @@ fn valid_stored_task(task: &ScheduledTask) -> bool {
         && !task.title.trim().is_empty()
         && task.instructions.len() <= MAX_INSTRUCTIONS_BYTES
         && !task.instructions.trim().is_empty()
-        && task.last_result.as_ref().map_or(true, |value| value.len() <= MAX_RESULT_BYTES)
-        && task.last_error.as_ref().map_or(true, |value| value.len() <= 2_000)
+        && task
+            .last_result
+            .as_ref()
+            .map_or(true, |value| value.len() <= MAX_RESULT_BYTES)
+        && task
+            .last_error
+            .as_ref()
+            .map_or(true, |value| value.len() <= 2_000)
         && task.run_history.len() <= MAX_RUN_HISTORY
         && task.run_history.iter().all(|run| {
             Uuid::parse_str(&run.run_id).is_ok()
-                && run.result.as_ref().map_or(true, |value| value.len() <= MAX_RESULT_BYTES)
-                && run.error.as_ref().map_or(true, |value| value.len() <= 2_000)
+                && run
+                    .result
+                    .as_ref()
+                    .map_or(true, |value| value.len() <= MAX_RESULT_BYTES)
+                && run
+                    .error
+                    .as_ref()
+                    .map_or(true, |value| value.len() <= 2_000)
                 && run.started_at_ms <= run.finished_at_ms
                 && run.attempts >= 1
         })
@@ -843,15 +852,17 @@ fn next_occurrence_ms(schedule: &TaskSchedule, after_ms: i64) -> Option<i64> {
                 .min(366 * 367);
             for offset in 0..=search_days {
                 let date = first_day.checked_add_signed(ChronoDuration::days(offset))?;
-                if date < anchor || !matches_recurrence_date(
-                    date,
-                    anchor,
-                    *frequency,
-                    *interval,
-                    weekdays,
-                    *day_of_month,
-                    *month,
-                ) {
+                if date < anchor
+                    || !matches_recurrence_date(
+                        date,
+                        anchor,
+                        *frequency,
+                        *interval,
+                        weekdays,
+                        *day_of_month,
+                        *month,
+                    )
+                {
                     continue;
                 }
                 if let Some(candidate) = local_datetime_after(date, time, timezone, after_ms) {
@@ -889,8 +900,7 @@ fn matches_recurrence_date(
                 && weekdays.contains(&date.weekday().number_from_monday())
         }
         TaskFrequency::Monthly => {
-            let months = (date.year() - anchor.year()) as i64 * 12
-                + date.month() as i64
+            let months = (date.year() - anchor.year()) as i64 * 12 + date.month() as i64
                 - anchor.month() as i64;
             months >= 0 && months % interval == 0 && Some(date.day()) == day_of_month
         }
@@ -916,13 +926,11 @@ fn local_datetime_after(
             let millis = value.timestamp_millis();
             (millis > after_ms).then_some(millis)
         }
-        LocalResult::Ambiguous(first, second) => {
-            [first, second]
-                .into_iter()
-                .map(|value| value.timestamp_millis())
-                .filter(|value| *value > after_ms)
-                .min()
-        }
+        LocalResult::Ambiguous(first, second) => [first, second]
+            .into_iter()
+            .map(|value| value.timestamp_millis())
+            .filter(|value| *value > after_ms)
+            .min(),
         LocalResult::None => {
             // A wall-clock time may not exist on a daylight-saving transition.
             // Move forward to the first valid minute, bounded to avoid bad zones.
@@ -930,11 +938,9 @@ fn local_datetime_after(
                 let adjusted = local.checked_add_signed(ChronoDuration::minutes(shift))?;
                 let candidate = match timezone.from_local_datetime(&adjusted) {
                     LocalResult::Single(value) => Some(value.timestamp_millis()),
-                    LocalResult::Ambiguous(first, second) => Some(
-                        first
-                            .timestamp_millis()
-                            .min(second.timestamp_millis()),
-                    ),
+                    LocalResult::Ambiguous(first, second) => {
+                        Some(first.timestamp_millis().min(second.timestamp_millis()))
+                    }
                     LocalResult::None => None,
                 };
                 if let Some(millis) = candidate.filter(|value| *value > after_ms) {
@@ -1043,9 +1049,7 @@ pub async fn acknowledge_task(
     Ok(Json(TaskMutationResponse { updated: true }))
 }
 
-fn task_api_error(
-    error: TaskStoreError,
-) -> (StatusCode, Json<TaskApiError>) {
+fn task_api_error(error: TaskStoreError) -> (StatusCode, Json<TaskApiError>) {
     (
         error.status_code(),
         Json(TaskApiError {
@@ -1084,12 +1088,7 @@ pub async fn scheduler_worker(state: Arc<AppState>) {
                 .tasks
                 .lock()
                 .map(|mut store| {
-                    store.finish(
-                        &task.id,
-                        &run_id,
-                        output.clone(),
-                        now_ms().max(started_at),
-                    )
+                    store.finish(&task.id, &run_id, output.clone(), now_ms().max(started_at))
                 })
                 .unwrap_or(Err(TaskStoreError::Io));
             if persisted.is_ok() {
@@ -1123,13 +1122,7 @@ async fn execute_task(state: &AppState, task: &ScheduledTask) -> Result<String, 
     );
     let result = tokio::time::timeout(
         Duration::from_secs(TASK_TIMEOUT_SECONDS),
-        model.complete_with_options(
-            system_prompt,
-            &[] as &[StoredMessage],
-            &prompt,
-            512,
-            0.35,
-        ),
+        model.complete_with_options(system_prompt, &[] as &[StoredMessage], &prompt, 512, 0.35),
     )
     .await
     .map_err(|_| "AOI_TASK_TIMEOUT: ローカル推論が制限時間を超えました。".to_owned())?
@@ -1143,10 +1136,7 @@ async fn execute_task(state: &AppState, task: &ScheduledTask) -> Result<String, 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/v1/tasks", get(list_tasks).post(create_task))
-        .route(
-            "/api/v1/tasks/:id",
-            patch(update_task).delete(delete_task),
-        )
+        .route("/api/v1/tasks/:id", patch(update_task).delete(delete_task))
         .route("/api/v1/tasks/:id/pause", post(pause_task))
         .route("/api/v1/tasks/:id/resume", post(resume_task))
         .route("/api/v1/tasks/:id/acknowledge", post(acknowledge_task))
@@ -1197,11 +1187,10 @@ mod tests {
             .single()
             .unwrap()
             .timestamp_millis();
-        let next = DateTime::<Utc>::from_timestamp_millis(
-            next_occurrence_ms(&schedule, after).unwrap(),
-        )
-        .unwrap()
-        .with_timezone(&"Asia/Tokyo".parse::<Tz>().unwrap());
+        let next =
+            DateTime::<Utc>::from_timestamp_millis(next_occurrence_ms(&schedule, after).unwrap())
+                .unwrap()
+                .with_timezone(&"Asia/Tokyo".parse::<Tz>().unwrap());
         assert_eq!((next.year(), next.month(), next.day()), (2027, 3, 31));
         assert_eq!((next.hour(), next.minute()), (9, 0));
     }
@@ -1273,11 +1262,10 @@ mod tests {
             .single()
             .unwrap()
             .timestamp_millis();
-        let next = DateTime::<Utc>::from_timestamp_millis(
-            next_occurrence_ms(&schedule, after).unwrap(),
-        )
-        .unwrap()
-        .with_timezone(&"America/New_York".parse::<Tz>().unwrap());
+        let next =
+            DateTime::<Utc>::from_timestamp_millis(next_occurrence_ms(&schedule, after).unwrap())
+                .unwrap()
+                .with_timezone(&"America/New_York".parse::<Tz>().unwrap());
         assert_eq!((next.hour(), next.minute()), (3, 0));
     }
 
@@ -1340,7 +1328,8 @@ mod tests {
 
     #[test]
     fn pausing_during_a_recurring_run_does_not_repeat_a_successful_occurrence() {
-        let path = std::env::temp_dir().join(format!("aoi-paused-recurring-{}.json", Uuid::new_v4()));
+        let path =
+            std::env::temp_dir().join(format!("aoi-paused-recurring-{}.json", Uuid::new_v4()));
         let mut store = TaskStore::open_file(&path).unwrap();
         let timezone = "Asia/Tokyo".parse::<Tz>().unwrap();
         let local_now = Utc::now().with_timezone(&timezone);
