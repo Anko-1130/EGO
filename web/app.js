@@ -46,6 +46,7 @@
     tasksScrim: document.getElementById("tasks-scrim"),
     closeTasks: document.getElementById("close-tasks"),
     tasksList: document.getElementById("tasks-list"),
+    taskReadiness: document.getElementById("task-readiness"),
     taskCount: document.getElementById("task-nav-count"),
     newTask: document.getElementById("new-task"),
     taskNotifications: document.getElementById("task-notifications"),
@@ -698,6 +699,10 @@
     try {
       const payload = await taskApi("/tasks");
       const tasks = Array.isArray(payload.tasks) ? payload.tasks : [];
+      elements.taskReadiness.hidden = payload.inference_ready !== false;
+      elements.taskReadiness.textContent = payload.inference_ready === false
+        ? "ローカルAOIモデルが未ロードです。タスクは保存されますが、AOI_MODEL_PATHを設定してサーバーを再起動するまで実行待ちになります。"
+        : "";
       const currentRunIds = new Set();
       for (const task of tasks) {
         for (const run of Array.isArray(task.run_history) ? task.run_history : []) {
