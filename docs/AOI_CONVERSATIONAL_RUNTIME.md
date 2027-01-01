@@ -110,6 +110,10 @@ AOI_MODEL_PATH=./models/aoi.aoi cargo run -p aoi-server
 
 学習済みチェックポイントはローカルファイルとしてロードします。モデル未設定時、\`GET /api/v1/health\` は \`inference_ready: false\` を返し、\`POST /api/v1/chat\` は503を返します。外部サービスへの自動切替はありません。
 
+## Scheduled tasks
+
+The local one-time and recurring scheduler is documented in [AOI Scheduled Tasks](AOI_SCHEDULED_TASKS.md). It persists tasks under AOI_DATA_DIR/scheduled-tasks.json and executes them through the AOI-owned local model only. The AOI server process must remain running. Browser notifications require the AOI page to be open and notification permission; there is no remote push service. No external API, LLM, remote scheduler, or action provider is used.
+
 ## API
 
 - \`GET /api/v1/health\`
