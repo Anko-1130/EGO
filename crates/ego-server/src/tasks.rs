@@ -540,7 +540,7 @@ impl TaskStore {
                     attempts,
                 });
                 task.attempts_for_occurrence = 0;
-                if matches!(task.schedule, TaskSchedule::Once { .. }) {
+                if matches!(&task.schedule, TaskSchedule::Once { .. }) {
                     task.status = TaskStatus::Completed;
                     task.next_run_at_ms = None;
                 } else {
@@ -568,7 +568,7 @@ impl TaskStore {
                         attempts,
                     });
                     task.attempts_for_occurrence = 0;
-                    if matches!(task.schedule, TaskSchedule::Once { .. }) {
+                    if matches!(&task.schedule, TaskSchedule::Once { .. }) {
                         task.status = TaskStatus::Failed;
                         task.next_run_at_ms = None;
                     } else {
@@ -1376,7 +1376,8 @@ mod tests {
         store
             .finish(&created.id, &run_id, Ok("完了".into()), now_ms())
             .unwrap();
-        let paused = store.list().remove(0);
+        let mut paused_tasks = store.list();
+        let paused = paused_tasks.remove(0);
         assert_eq!(paused.status, TaskStatus::Paused);
         assert!(paused.next_run_at_ms.unwrap() > now_ms());
         store.resume(&created.id).unwrap();
