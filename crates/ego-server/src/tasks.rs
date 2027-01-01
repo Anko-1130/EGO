@@ -40,7 +40,6 @@ const MAX_RUN_HISTORY: usize = 20;
 const MAX_RECURRING_INTERVAL: u32 = 366;
 const MAX_DST_GAP_MINUTES: i64 = 180;
 const WORKER_POLL_SECONDS: u64 = 1;
-const TASK_TIMEOUT_SECONDS: u64 = 600;
 const RETRY_DELAYS_MS: [i64; 2] = [60_000, 300_000];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -408,6 +407,11 @@ impl TaskStore {
         let index = self.index_of(id)?;
         if self.tasks[index].status != TaskStatus::Paused {
             return Err(TaskStoreError::Conflict);
+        }
+        if self.tasks.iter().filter(|task| task.status == TaskStatus::Active).count()
+            >= MAX_ACTIVE_TASKS
+        {
+            return Err(TaskStoreError::CapacityReached);
         }
         let now = now_ms();
         let stored_due = self.tasks[index].next_run_at_ms;
@@ -1120,13 +1124,14 @@ async fn execute_task(state: &AppState, task: &ScheduledTask) -> Result<String, 
         "Scheduled task: {}\n\nInstructions:\n{}",
         task.title, task.instructions
     );
-    let result = tokio::time::timeout(
-        Duration::from_secs(TASK_TIMEOUT_SECONDS),
-        model.complete_with_options(system_prompt, &[] as &[StoredMessage], &prompt, 512, 0.35),
-    )
-    .await
-    .map_err(|_| "AOI_TASK_TIMEOUT: ローカル推論が制限時間を超えました。".to_owned())?
-    .map_err(|error| format!("AOI_TASK_INFERENCE_FAILED: {error:?}"))?;
+    // Do not wrap this spawn_blocking-backed inference in tokio::time::timeout:
+    // dropping its JoinHandle would not stop the blocking worker and could cause
+    // overlapping retries. The token budget bounds the generation; process restart
+    // recovers a still-running occurrence.
+    let result = model
+        .complete_with_options(system_prompt, &[] as &[StoredMessage], &prompt, 512, 0.35)
+        .await
+        .map_err(|error| format!("AOI_TASK_INFERENCE_FAILED: {error:?}"))?;
     if result.trim().is_empty() {
         return Err("AOI_TASK_EMPTY_RESULT: AOIが有効な結果を生成しませんでした。".into());
     }
@@ -1212,11 +1217,10 @@ mod tests {
             .single()
             .unwrap()
             .timestamp_millis();
-        let next = DateTime::<Utc>::from_timestamp_millis(
-            next_occurrence_ms(&schedule, after).unwrap(),
-        )
-        .unwrap()
-        .with_timezone(&"Asia/Tokyo".parse::<Tz>().unwrap());
+        let next =
+            DateTime::<Utc>::from_timestamp_millis(next_occurrence_ms(&schedule, after).unwrap())
+                .unwrap()
+                .with_timezone(&"Asia/Tokyo".parse::<Tz>().unwrap());
         assert_eq!((next.year(), next.month(), next.day()), (2027, 1, 6));
     }
 
@@ -1237,11 +1241,10 @@ mod tests {
             .single()
             .unwrap()
             .timestamp_millis();
-        let next = DateTime::<Utc>::from_timestamp_millis(
-            next_occurrence_ms(&schedule, after).unwrap(),
-        )
-        .unwrap()
-        .with_timezone(&"Asia/Tokyo".parse::<Tz>().unwrap());
+        let next =
+            DateTime::<Utc>::from_timestamp_millis(next_occurrence_ms(&schedule, after).unwrap())
+                .unwrap()
+                .with_timezone(&"Asia/Tokyo".parse::<Tz>().unwrap());
         assert_eq!((next.year(), next.month(), next.day()), (2028, 2, 29));
     }
 
