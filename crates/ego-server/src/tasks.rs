@@ -5,7 +5,9 @@
 //! Execution is at-least-once across process crashes; task actions are
 //! generation-only and never invoke external tools or services.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
+#[cfg(unix)]
+use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -190,6 +192,14 @@ pub enum TaskStoreError {
     Io,
 }
 
+impl std::fmt::Display for TaskStoreError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.message())
+    }
+}
+
+impl std::error::Error for TaskStoreError {}
+
 impl TaskStoreError {
     fn status_code(self) -> StatusCode {
         match self {
@@ -211,11 +221,6 @@ impl TaskStoreError {
             Self::Io => "タスクを永続ストレージへ保存できませんでした。",
         }
     }
-}
-
-struct TaskStoreData {
-    schema_version: u32,
-    tasks: Vec<ScheduledTask>,
 }
 
 pub struct TaskStore {
@@ -603,9 +608,12 @@ impl TaskStore {
         file.sync_all().map_err(|_| TaskStoreError::Io)?;
         drop(file);
         fs::rename(&temporary, &self.path).map_err(|_| TaskStoreError::Io)?;
+        #[cfg(unix)]
         File::open(parent)
             .and_then(|directory| directory.sync_all())
             .map_err(|_| TaskStoreError::Io)?;
+        #[cfg(not(unix))]
+        let _ = parent;
         Ok(())
     }
 }
@@ -692,7 +700,7 @@ fn build_schedule(request: TaskScheduleRequest) -> Result<TaskSchedule, TaskStor
                     weekdays.dedup();
                 }
                 TaskFrequency::Monthly => {
-                    if day_of_month.is_none_or(|day| !(1..=31).contains(&day))
+                    if day_of_month.map_or(true, |day| !(1..=31).contains(&day))
                         || !weekdays.is_empty()
                         || month.is_some()
                     {
@@ -701,7 +709,7 @@ fn build_schedule(request: TaskScheduleRequest) -> Result<TaskSchedule, TaskStor
                 }
                 TaskFrequency::Yearly => {
                     if day_of_month.is_none_or(|day| !(1..=31).contains(&day))
-                        || month.is_none_or(|value| !(1..=12).contains(&value))
+                        || month.map_or(true, |value| !(1..=12).contains(&value))
                         || !weekdays.is_empty()
                     {
                         return Err(TaskStoreError::InvalidInput);
@@ -982,8 +990,25 @@ pub async fn scheduler_worker(state: Arc<AppState>) {
         let run_id = task.current_run_id.clone().unwrap_or_default();
         let started_at = task.current_started_at_ms.unwrap_or_else(now_ms);
         let output = execute_task(&state, &task).await;
-        if let Ok(mut store) = state.tasks.lock() {
-            let _ = store.finish(&task.id, &run_id, output, now_ms().max(started_at));
+        loop {
+            let persisted = state
+                .tasks
+                .lock()
+                .map(|mut store| {
+                    store.finish(
+                        &task.id,
+                        &run_id,
+                        output.clone(),
+                        now_ms().max(started_at),
+                    )
+                })
+                .unwrap_or(Err(TaskStoreError::Io));
+            if persisted.is_ok() {
+                break;
+            }
+            // Do not release the claimed occurrence until its outcome is durable.
+            // Retrying storage is safer than allowing another worker to duplicate it.
+            tokio::time::sleep(Duration::from_secs(5)).await;
         }
     }
 }
@@ -1045,7 +1070,6 @@ fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn local_day_schedule(
         frequency: TaskFrequency,
