@@ -655,7 +655,8 @@ fn valid_stored_task(task: &ScheduledTask) -> bool {
             month,
         } => {
             let timezone_valid = timezone.parse::<Tz>().is_ok();
-            let date_valid = NaiveDate::parse_from_str(start_date, "%Y-%m-%d").is_ok();
+            let anchor = NaiveDate::parse_from_str(start_date, "%Y-%m-%d").ok();
+            let date_valid = anchor.is_some();
             let time_valid = parse_local_time(local_time).is_some();
             let weekdays_valid = weekdays.iter().all(|day| (1..=7).contains(day))
                 && weekdays.windows(2).all(|pair| pair[0] < pair[1]);
@@ -674,8 +675,19 @@ fn valid_stored_task(task: &ScheduledTask) -> bool {
                     }
                     TaskFrequency::Yearly => {
                         weekdays.is_empty()
-                            && day_of_month.is_some_and(|day| (1..=31).contains(&day))
-                            && month.is_some_and(|value| (1..=12).contains(&value))
+                            && match (anchor, month, day_of_month) {
+                                (Some(anchor), Some(month), Some(day)) => {
+                                    (1..=12).contains(month)
+                                        && (1..=31).contains(day)
+                                        && yearly_schedule_has_occurrence(
+                                            anchor.year(),
+                                            *interval,
+                                            *month,
+                                            *day,
+                                        )
+                                }
+                                _ => false,
+                            }
                     }
                 };
             timezone_valid
@@ -782,7 +794,7 @@ fn build_schedule(request: TaskScheduleRequest) -> Result<TaskSchedule, TaskStor
             }
             parse_local_time(&local_time).ok_or(TaskStoreError::InvalidInput)?;
             let _: Tz = timezone.parse().map_err(|_| TaskStoreError::InvalidInput)?;
-            NaiveDate::parse_from_str(&start_date, "%Y-%m-%d")
+            let anchor = NaiveDate::parse_from_str(&start_date, "%Y-%m-%d")
                 .map_err(|_| TaskStoreError::InvalidInput)?;
 
             match frequency {
@@ -811,10 +823,15 @@ fn build_schedule(request: TaskScheduleRequest) -> Result<TaskSchedule, TaskStor
                     }
                 }
                 TaskFrequency::Yearly => {
-                    if day_of_month.map_or(true, |day| !(1..=31).contains(&day))
-                        || month.map_or(true, |value| !(1..=12).contains(&value))
-                        || !weekdays.is_empty()
-                    {
+                    let has_occurrence = match (month, day_of_month) {
+                        (Some(month), Some(day))
+                            if (1..=12).contains(&month) && (1..=31).contains(&day) =>
+                        {
+                            yearly_schedule_has_occurrence(anchor.year(), interval, month, day)
+                        }
+                        _ => false,
+                    };
+                    if !has_occurrence || !weekdays.is_empty() {
                         return Err(TaskStoreError::InvalidInput);
                     }
                 }
@@ -855,27 +872,22 @@ fn next_occurrence_ms(schedule: &TaskSchedule, after_ms: i64) -> Option<i64> {
             let anchor = NaiveDate::parse_from_str(start_date, "%Y-%m-%d").ok()?;
             let after_utc = Utc.timestamp_millis_opt(after_ms).single()?;
             let after_local = after_utc.with_timezone(&timezone);
+            if *frequency == TaskFrequency::Yearly {
+                return next_yearly_occurrence(
+                    anchor,
+                    time,
+                    timezone,
+                    after_ms,
+                    *interval,
+                    (*month)?,
+                    (*day_of_month)?,
+                );
+            }
             let first_day = after_local.date_naive().max(anchor);
-            // A yearly February 29 schedule can legitimately skip several
-            // calendar years (for example, an interval-1 task after 2025
-            // next fires in 2028). Cover the Gregorian leap cycle, including
-            // century exceptions, without expanding the common-case search.
-            let search_days = if *frequency == TaskFrequency::Yearly
-                && *month == Some(2)
-                && *day_of_month == Some(29)
-            {
-                (*interval as i64)
-                    .saturating_mul(4)
-                    .saturating_add(8)
-                    .saturating_mul(366)
-                    .saturating_add(370)
-                    .min(366 * 1_466)
-            } else {
-                (*interval as i64)
-                    .saturating_mul(366)
-                    .saturating_add(370)
-                    .min(366 * 367)
-            };
+            let search_days = (*interval as i64)
+                .saturating_mul(366)
+                .saturating_add(370)
+                .min(366 * 367);
             for offset in 0..=search_days {
                 let date = first_day.checked_add_signed(ChronoDuration::days(offset))?;
                 if date < anchor
@@ -898,6 +910,73 @@ fn next_occurrence_ms(schedule: &TaskSchedule, after_ms: i64) -> Option<i64> {
             None
         }
     }
+}
+
+
+fn greatest_common_divisor(mut left: u32, mut right: u32) -> u32 {
+    while right != 0 {
+        let remainder = left % right;
+        left = right;
+        right = remainder;
+    }
+    left
+}
+
+fn yearly_schedule_has_occurrence(
+    anchor_year: i32,
+    interval: u32,
+    month: u32,
+    day: u32,
+) -> bool {
+    if interval == 0 || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return false;
+    }
+
+    // Calendar validity repeats every 400 Gregorian years. The year sequence
+    // advances by the selected interval, so only one modular cycle is needed.
+    let cycle_steps = 400 / greatest_common_divisor(interval, 400);
+    (0..=cycle_steps).any(|step| {
+        let year = i64::from(anchor_year) + i64::from(step) * i64::from(interval);
+        i32::try_from(year)
+            .ok()
+            .and_then(|year| NaiveDate::from_ymd_opt(year, month, day))
+            .is_some()
+    })
+}
+
+fn next_yearly_occurrence(
+    anchor: NaiveDate,
+    time: NaiveTime,
+    timezone: Tz,
+    after_ms: i64,
+    interval: u32,
+    month: u32,
+    day: u32,
+) -> Option<i64> {
+    if interval == 0 {
+        return None;
+    }
+    let after_utc = Utc.timestamp_millis_opt(after_ms).single()?;
+    let after_local = after_utc.with_timezone(&timezone);
+    let years_since_anchor = (after_local.year() - anchor.year()).max(0) as i64;
+    let interval = i64::from(interval);
+    let first_step = years_since_anchor / interval;
+    let cycle_steps = i64::from(400 / greatest_common_divisor(interval as u32, 400));
+
+    for step in first_step..=first_step.saturating_add(cycle_steps) {
+        let year = i64::from(anchor.year()).saturating_add(step.saturating_mul(interval));
+        let year = i32::try_from(year).ok()?;
+        let Some(date) = NaiveDate::from_ymd_opt(year, month, day) else {
+            continue;
+        };
+        if date < anchor {
+            continue;
+        }
+        if let Some(candidate) = local_datetime_after(date, time, timezone, after_ms) {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 fn matches_recurrence_date(
@@ -1354,6 +1433,44 @@ mod tests {
             (next_year.year(), next_year.month(), next_year.day()),
             (2025, 11, 3)
         );
+    }
+
+
+    #[test]
+    fn yearly_leap_day_respects_long_intervals_and_the_gregorian_cycle() {
+        let schedule = TaskSchedule::Recurring {
+            frequency: TaskFrequency::Yearly,
+            interval: 325,
+            local_time: "10:00".into(),
+            timezone: "Asia/Tokyo".into(),
+            start_date: "2000-02-29".into(),
+            weekdays: vec![],
+            day_of_month: Some(29),
+            month: Some(2),
+        };
+        let after = Utc
+            .with_ymd_and_hms(2001, 1, 1, 0, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp_millis();
+        let next = DateTime::<Utc>::from_timestamp_millis(
+            next_occurrence_ms(&schedule, after).unwrap(),
+        )
+        .unwrap()
+        .with_timezone(&"Asia/Tokyo".parse::<Tz>().unwrap());
+        assert_eq!((next.year(), next.month(), next.day()), (7200, 2, 29));
+
+        assert!(build_schedule(TaskScheduleRequest::Recurring {
+            frequency: TaskFrequency::Yearly,
+            interval: 2,
+            local_time: "10:00".into(),
+            timezone: "Asia/Tokyo".into(),
+            start_date: "2025-01-01".into(),
+            weekdays: vec![],
+            day_of_month: Some(29),
+            month: Some(2),
+        })
+        .is_err());
     }
 
     #[test]
