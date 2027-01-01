@@ -912,7 +912,6 @@ fn next_occurrence_ms(schedule: &TaskSchedule, after_ms: i64) -> Option<i64> {
     }
 }
 
-
 fn greatest_common_divisor(mut left: u32, mut right: u32) -> u32 {
     while right != 0 {
         let remainder = left % right;
@@ -922,12 +921,7 @@ fn greatest_common_divisor(mut left: u32, mut right: u32) -> u32 {
     left
 }
 
-fn yearly_schedule_has_occurrence(
-    anchor_year: i32,
-    interval: u32,
-    month: u32,
-    day: u32,
-) -> bool {
+fn yearly_schedule_has_occurrence(anchor_year: i32, interval: u32, month: u32, day: u32) -> bool {
     if interval == 0 || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return false;
     }
@@ -1435,7 +1429,6 @@ mod tests {
         );
     }
 
-
     #[test]
     fn yearly_leap_day_respects_long_intervals_and_the_gregorian_cycle() {
         let schedule = TaskSchedule::Recurring {
@@ -1453,11 +1446,10 @@ mod tests {
             .single()
             .unwrap()
             .timestamp_millis();
-        let next = DateTime::<Utc>::from_timestamp_millis(
-            next_occurrence_ms(&schedule, after).unwrap(),
-        )
-        .unwrap()
-        .with_timezone(&"Asia/Tokyo".parse::<Tz>().unwrap());
+        let next =
+            DateTime::<Utc>::from_timestamp_millis(next_occurrence_ms(&schedule, after).unwrap())
+                .unwrap()
+                .with_timezone(&"Asia/Tokyo".parse::<Tz>().unwrap());
         assert_eq!((next.year(), next.month(), next.day()), (7200, 2, 29));
 
         assert!(build_schedule(TaskScheduleRequest::Recurring {
